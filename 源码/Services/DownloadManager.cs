@@ -238,7 +238,7 @@ public static class DownloadManager
         Tasks.Insert(0, task);
 
         var folder = effectiveDir.Length > 0 ? effectiveDir : TaoCatPaths.DownloadRoot();
-        var item = new HttpDownloadItem(url, Interlocked.Increment(ref _seqNextId), folder, task.FileName)
+        var item = new HttpDownloadItem(url, NextFreeJobId(folder), folder, task.FileName)
         {
             PreferredConnectionCount = workers,
         };
@@ -247,6 +247,21 @@ public static class DownloadManager
         Enqueue(task);
         SaveTasks();
         return task;
+    }
+
+    /// <summary>
+    /// 分配任务 id 时跳过磁盘上已存在断点状态文件的编号：
+    /// id 是跨会话复用的小整数，若撞上历史会话遗留的 .abdm-part-{id}.json（任务已不在列表里），
+    /// 新任务会被 LoadPartState 误恢复成别人的段布局，下载出超出总长的幽灵数据且永不完成。
+    /// </summary>
+    private static long NextFreeJobId(string folder)
+    {
+        long id;
+        do
+        {
+            id = Interlocked.Increment(ref _seqNextId);
+        } while (File.Exists(Path.Combine(folder, $".abdm-part-{id}.json")));
+        return id;
     }
 
     /// <summary>全部暂停。</summary>

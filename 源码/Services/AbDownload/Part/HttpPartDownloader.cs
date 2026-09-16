@@ -12,7 +12,7 @@ namespace RomExtractor.AbDownload.Part;
 public sealed class HttpPartDownloader : PartDownloader<RangedPart>
 {
     private readonly IHttpDownloadCredentials _credentials;
-    private readonly HttpDownloaderClient _client;
+    private readonly Func<HttpDownloaderClient> _clientProvider;
     private readonly IReadOnlyList<SpeedLimiter> _speedLimiters;
     private readonly bool _strictMode;
     private readonly PartSplitSupport _partSplitSupport;
@@ -21,14 +21,14 @@ public sealed class HttpPartDownloader : PartDownloader<RangedPart>
         IHttpDownloadCredentials credentials,
         Func<DestWriter> getDestWriter,
         RangedPart part,
-        HttpDownloaderClient client,
+        Func<HttpDownloaderClient> clientProvider,
         IReadOnlyList<SpeedLimiter> speedLimiters,
         bool strictMode,
         object partSplitLock)
         : base(part, getDestWriter)
     {
         _credentials = credentials;
-        _client = client;
+        _clientProvider = clientProvider;
         _speedLimiters = speedLimiters;
         _strictMode = strictMode;
         _partSplitSupport = new PartSplitSupport(part, partSplitLock);
@@ -47,7 +47,8 @@ public sealed class HttpPartDownloader : PartDownloader<RangedPart>
         var partCopy = Part.Clone();
 
         Part.SetStatus(new PartDownloadStatus.Connecting());
-        using var conn = await _client.ConnectAsync(_credentials, partCopy.Current, partCopy.To, ct)
+        // 每次重连都现取 client：代理设置变更后重连自动走新客户端，不会抱死旧实例
+        using var conn = await _clientProvider().ConnectAsync(_credentials, partCopy.Current, partCopy.To, ct)
             .ConfigureAwait(false);
 
         var contentLength = conn.ContentLength < 0 ? (long?)null : conn.ContentLength;

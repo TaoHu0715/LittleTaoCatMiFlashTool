@@ -29,6 +29,7 @@ public sealed class AbDownloadManager : IHttpJobHost
     int IHttpJobHost.MaxDownloadRetryCount => Settings.MaxDownloadRetryCount;
     bool IHttpJobHost.DynamicPartCreationMode => Settings.DynamicPartCreationMode;
     bool IHttpJobHost.UseServerLastModifiedTime => Settings.UseServerLastModifiedTime;
+    HttpDownloaderClient IHttpJobHost.Client => _client;
 
     private HttpClient _http;
     private HttpDownloaderClient _client;
@@ -41,14 +42,25 @@ public sealed class AbDownloadManager : IHttpJobHost
 
     public HttpDownloaderClient Client => _client;
 
-    /// <summary>更新代理设置并重建 HttpClient。</summary>
+    /// <summary>
+    /// 更新代理设置并重建 HttpClient。
+    /// 设置没变时直接返回（DownloadPage 每次导航都会用保存的设置调一次，不能每次都换客户端）。
+    /// 旧 HttpClient 不 dispose：正在下载的 job/分段可能还握着它发起的连接，
+    /// dispose 会把 ObjectDisposedException 砸进下载循环；交给 GC + PooledConnectionLifetime 自然回收。
+    /// </summary>
     public void UpdateProxy(ProxySettings proxy)
     {
-        CurrentProxy = proxy ?? new ProxySettings();
-        var old = _http;
+        var p = proxy ?? new ProxySettings();
+        if (p.Type == CurrentProxy.Type
+            && p.Port == CurrentProxy.Port
+            && string.Equals(p.Address, CurrentProxy.Address, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(p.Username, CurrentProxy.Username, StringComparison.Ordinal)
+            && string.Equals(p.Password, CurrentProxy.Password, StringComparison.Ordinal))
+            return;
+
+        CurrentProxy = p;
         _http = CreateHttpClient();
         _client = new HttpClientDownloaderClient(_http);
-        try { old.Dispose(); } catch { }
     }
 
     private HttpClient CreateHttpClient()
@@ -98,5 +110,5 @@ public sealed class AbDownloadManager : IHttpJobHost
     }
 
     /// <summary>创建下载任务（对齐原版 HttpDownloader/DownloadManager 的建任务流程）。</summary>
-    public HttpDownloadJob CreateJob(HttpDownloadItem item) => new(item, this, _client);
+    public HttpDownloadJob CreateJob(HttpDownloadItem item) => new(item, this);
 }

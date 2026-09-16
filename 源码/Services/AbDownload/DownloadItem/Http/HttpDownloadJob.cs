@@ -19,6 +19,9 @@ public interface IHttpJobHost
     int MaxDownloadRetryCount { get; }
     bool DynamicPartCreationMode { get; }
     bool UseServerLastModifiedTime { get; }
+
+    /// <summary>当前生效的下载客户端（代理设置变化后宿主会换新实例，job 每次取值都应拿最新的）。</summary>
+    HttpDownloaderClient Client { get; }
 }
 
 /// <summary>
@@ -30,7 +33,12 @@ public sealed class HttpDownloadJob
 {
     public HttpDownloadItem DownloadItem { get; }
     private readonly IHttpJobHost _host;
-    private readonly HttpDownloaderClient _client;
+
+    /// <summary>
+    /// 每次都从宿主取当前 client，不存构造时的快照：UpdateProxy 重建客户端后，
+    /// 旧 HttpClient 已不再被管理器引用，job 若还握着旧实例就会 ObjectDisposedException。
+    /// </summary>
+    private HttpDownloaderClient Client => _host.Client;
 
     private readonly List<RangedPart> _parts = new();
     private SimpleDownloadDestination? _destination;
@@ -65,11 +73,10 @@ public sealed class HttpDownloadJob
     /// <summary>状态变化（Downloading/PreparingFile/Retrying/Canceled/Idle/Finished）。</summary>
     public event Action<DownloadJobStatus>? StatusChanged;
 
-    public HttpDownloadJob(HttpDownloadItem downloadItem, IHttpJobHost host, HttpDownloaderClient client)
+    public HttpDownloadJob(HttpDownloadItem downloadItem, IHttpJobHost host)
     {
         DownloadItem = downloadItem;
         _host = host;
-        _client = client;
         _jobThrottler.BytesPerSecond(DownloadItem.SpeedLimit);
     }
 
@@ -117,8 +124,10 @@ public sealed class HttpDownloadJob
         DeletePartsStateFile();
     }
 
-    /// <summary>开始/恢复下载（对齐原版 resume）。</summary>
-    public async Task ResumeAsync()
+    /// <summary>开始/恢复下载（对齐原版 resume）。用户/队列主动恢复，重试计数清零。</summary>
+    public Task ResumeAsync() => ResumeCoreAsync(resetRetryState: true);
+
+    private async Task ResumeCoreAsync(bool resetRetryState)
     {
         AbLog.I("job.ResumeAsync", $"进入 id={DownloadItem.Id} name={DownloadItem.Name}");
         // 用生命周期锁串行化，保证上一次 Resume 完全退出后新的 Resume 才进入，
@@ -127,6 +136,13 @@ public sealed class HttpDownloadJob
         AbLog.I("job.ResumeAsync", "已拿到生命周期锁");
         try
         {
+            if (resetRetryState)
+            {
+                // 只有主动恢复才清零重试计数；自动重试路径若也清零，
+                // _failedDownloadTries 永远到不了 MaxDownloadRetryCount → 每秒无限重试
+                _failedDownloadTries = 0;
+                _downloadedSizeBeforeRetry = 0;
+            }
             await ResumeInternalAsync().ConfigureAwait(false);
         }
         finally
@@ -141,8 +157,6 @@ public sealed class HttpDownloadJob
         if (IsDownloadActive) { AbLog.W("job.ResumeInternal", "已激活，跳过本次"); return; }
         IsDownloadActive = true;
         LastError = null;
-        _failedDownloadTries = 0;
-        _downloadedSizeBeforeRetry = 0;
 
         _activeCts = new CancellationTokenSource();
         var ct = _activeCts.Token;
@@ -353,7 +367,7 @@ public sealed class HttpDownloadJob
 
     private async Task FetchDownloadInfoAndValidateAsync(CancellationToken ct)
     {
-        var response = await _client.TestAsync(DownloadItem, ct).ConfigureAwait(false);
+        var response = await Client.TestAsync(DownloadItem, ct).ConfigureAwait(false);
         if (!response.IsSuccessFul)
         {
             var hint = response.StatusCode is 401 or 403 or 404
@@ -432,7 +446,22 @@ public sealed class HttpDownloadJob
     {
         lock (_partListLock)
         {
-            if (_parts.Count > 0) return;
+            if (_parts.Count > 0)
+            {
+                // 断点段布局必须与本次探测的总长一致；不一致说明恢复的断点不是本任务的
+                // （如跨会话 id 撞上遗留断点文件），照旧下载会写出超总长的幽灵数据且永不完成
+                var total = DownloadItem.ContentLength;
+                if (total > 0 && _parts.Any(p => p.From >= total || ((p.To ?? total - 1) + 1) > total))
+                {
+                    AbLog.W("job.CreateParts",
+                        $"分段布局与总长不符（总长={total}，段数={_parts.Count}），放弃旧断点重建分段");
+                    _parts.Clear();
+                }
+                else
+                {
+                    return;
+                }
+            }
 
             if (DownloadItem.ContentLength == IDownloadItem.LengthUnknown)
             {
@@ -506,7 +535,7 @@ public sealed class HttpDownloadJob
                 DownloadItem,
                 () => dest.GetWriterFor(part),
                 part,
-                _client,
+                () => Client,
                 new List<SpeedLimiter> { _host.GlobalSpeedLimiter, _jobThrottler },
                 _strictDownload,
                 _partSplitLock);
@@ -676,7 +705,8 @@ public sealed class HttpDownloadJob
     {
         if (isInFirstResume && _failedDownloadTries == 0)
         {
-            if (ExceptionUtils.IsNetworkError(e) || ExceptionUtils.IsResponseError(e))
+            // ObjectDisposedException 意味着底层资源已被释放，重试不可能自愈，与网络错误一样快速失败
+            if (ExceptionUtils.IsNetworkError(e) || ExceptionUtils.IsResponseError(e) || e is ObjectDisposedException)
             {
                 LastError = e.Message;
                 Pause();
@@ -715,7 +745,8 @@ public sealed class HttpDownloadJob
             await StopAllPartsAsync().ConfigureAwait(false);
             await Task.Delay((int)PartDownloaderConst.RetryDelay).ConfigureAwait(false);
             IsDownloadActive = false;
-            await ResumeAsync().ConfigureAwait(false);
+            // 自动重试不清重试计数，保证 _failedDownloadTries 能累加到 MaxDownloadRetryCount 上限
+            await ResumeCoreAsync(resetRetryState: false).ConfigureAwait(false);
         }
         catch { }
     }
