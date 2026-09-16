@@ -1,0 +1,126 @@
+﻿<Page
+    x:Class="RomExtractor.Pages.LocalFwPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctl="using:RomExtractor.Controls" NavigationCacheMode="Required">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="本地固件解析（payload.bin / super.img）" Style="{StaticResource PageTitleTextStyle}"/>
+
+        <Grid Grid.Row="1" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    CornerRadius="8" Padding="16">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="1. payload.bin / OTA zip 分区提取" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                    <Grid Grid.Row="1" ColumnSpacing="8" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="PayloadBox" PlaceholderText="payload.bin 或内含 payload.bin 的 OTA zip" IsReadOnly="True"/>
+                        <Button Grid.Column="1" Content="选文件…" Click="OnPickPayload"/>
+                        <Button Grid.Column="2" x:Name="ListBtn" Content="解析分区" Click="OnListPayload" Style="{StaticResource AccentButtonStyle}" Margin="8,0,0,0"/>
+                    </Grid>
+                    <Grid Grid.Row="2" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ListView x:Name="PayloadList" SelectionMode="Multiple" MinHeight="140"/>
+                        <Button Grid.Column="1" Content="全选" Click="OnPayloadSelectAll" VerticalAlignment="Top"/>
+                        <Button Grid.Column="2" Content="清空" Click="OnPayloadClearSel" VerticalAlignment="Top"/>
+                    </Grid>
+                    <Grid Grid.Row="3" ColumnSpacing="8" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="PayloadOutBox" PlaceholderText="输出目录" IsReadOnly="True"/>
+                        <Button Grid.Column="1" Content="浏览…" Click="OnPickPayloadOut"/>
+                        <Button Grid.Column="2" x:Name="ExtractBtn" Content="提取所选分区" Click="OnExtractPayload" Margin="8,0,0,0"/>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    CornerRadius="8" Padding="16">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="2. super.img 动态分区提取" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                    <Grid Grid.Row="1" ColumnSpacing="8" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="SuperBox" PlaceholderText="super.img（raw 或 sparse）" IsReadOnly="True"/>
+                        <Button Grid.Column="1" Content="选文件…" Click="OnPickSuper"/>
+                    </Grid>
+                    <Grid Grid.Row="2" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ListView x:Name="SuperList" SelectionMode="Multiple" MinHeight="140"/>
+                        <Button Grid.Column="1" Content="全选" Click="OnSuperSelectAll" VerticalAlignment="Top"/>
+                        <Button Grid.Column="2" Content="清空" Click="OnSuperClearSel" VerticalAlignment="Top"/>
+                    </Grid>
+                    <Grid Grid.Row="3" ColumnSpacing="8" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="SuperOutBox" PlaceholderText="输出目录" IsReadOnly="True"/>
+                        <Button Grid.Column="1" Content="浏览…" Click="OnPickSuperOut"/>
+                        <Button Grid.Column="2" x:Name="SuperExtractBtn" Content="提取所选分区" Click="OnExtractSuper" Margin="8,0,0,0"/>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <Grid Grid.Row="2" Margin="0,0,0,12" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <ProgressBar x:Name="ProgressBar" Height="14" Minimum="0" Maximum="100" Value="0"
+                         Visibility="Collapsed" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" x:Name="ProgressText" FontSize="12" Visibility="Collapsed"
+                       VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0%"/>
+            <TextBlock Grid.Column="2" x:Name="StatusText" FontSize="12" VerticalAlignment="Center"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text=" "/>
+        </Grid>
+
+
+    </Grid>
+</Page>

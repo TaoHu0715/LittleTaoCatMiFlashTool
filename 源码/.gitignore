@@ -1,0 +1,18 @@
+# 构建产物
+bin/
+obj/
+
+# 手动备份残留
+*.bak
+*.orig
+*.tmp
+
+# 安装包输出
+../安装包/
+
+# 编辑器 / 系统
+.vs/
+.vscode/
+*.user
+Thumbs.db
+desktop.ini

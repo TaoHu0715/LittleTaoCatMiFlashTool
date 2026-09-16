@@ -1,0 +1,178 @@
+﻿<Page
+    x:Class="RomExtractor.Pages.DeviceInfoPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctl="using:RomExtractor.Controls"
+    NavigationCacheMode="Required">
+
+    <Grid RowSpacing="0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Spacing="0">
+        <TextBlock Text="设备详情" Style="{StaticResource PageTitleTextStyle}"/>
+
+        <!-- 设备信息卡片 -->
+        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="16" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="设备信息" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10"/>
+
+                <Grid x:Name="DeviceInfoGrid" ColumnSpacing="24" RowSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="品牌：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="0" Grid.Column="1" x:Name="BrandText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Row="0" Grid.Column="2" Text="型号：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="0" Grid.Column="3" x:Name="ModelText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+
+                    <TextBlock Grid.Row="1" Grid.Column="0" Text="代号：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="CodenameText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Row="1" Grid.Column="2" Text="系统版本：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="1" Grid.Column="3" x:Name="AndroidText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+
+                    <TextBlock Grid.Row="2" Grid.Column="0" Text="架构：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="CpuAbiText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Row="2" Grid.Column="2" Text="CPU代号：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="2" Grid.Column="3" x:Name="CpuCodenameText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+
+                    <TextBlock Grid.Row="3" Grid.Column="0" Text="平台：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="3" Grid.Column="1" x:Name="PlatformText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Row="3" Grid.Column="2" Text="内核版本：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="3" Grid.Column="3" x:Name="KernelText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+
+                    <TextBlock Grid.Row="4" Grid.Column="0" Text="编译版本：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="4" Grid.Column="1" x:Name="BuildIdText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Grid.Row="4" Grid.Column="2" Text="主板ID：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="4" Grid.Column="3" x:Name="BoardText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+
+                    <TextBlock Grid.Row="5" Grid.Column="0" Text="闪存类型：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="5" Grid.Column="1" x:Name="FlashTypeText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Row="5" Grid.Column="2" Text="存储信息：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="5" Grid.Column="3" x:Name="StorageText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+
+                    <TextBlock Grid.Row="6" Grid.Column="0" Text="BL锁：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="6" Grid.Column="1" x:Name="BlStatusText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Row="6" Grid.Column="2" Text="A/B槽位：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="6" Grid.Column="3" x:Name="AbSlotText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+
+                    <TextBlock Grid.Row="7" Grid.Column="0" Text="分辨率：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="7" Grid.Column="1" x:Name="ResolutionText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <TextBlock Grid.Row="7" Grid.Column="2" Text="电池信息：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="7" Grid.Column="3" x:Name="BatteryText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+
+                    <TextBlock Grid.Row="8" Grid.Column="0" Text="连接状态：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="8" Grid.Column="1" x:Name="AdbStatusText" Text="-" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- 驱动安装 & 重启设备（并排） -->
+        <Grid ColumnSpacing="12" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <Grid Grid.Column="0">
+                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                        CornerRadius="8" Padding="16" VerticalAlignment="Stretch">
+                    <StackPanel>
+                        <TextBlock Text="驱动安装" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,6">
+                            <Button x:Name="InstallDriverBtn" Content="安装 ADB 和 Fastboot 驱动" Click="OnInstallDriver" HorizontalContentAlignment="Stretch"/>
+                            <TextBlock Text="高通/联发科 · 免重启" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="小米 USB3.0 补丁：" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                            <Button x:Name="Usb3PatchBtn" Content="应用" Click="OnUsb3Patch"/>
+                            <Button x:Name="Usb3RestoreBtn" Content="还原" Click="OnUsb3Restore"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <Grid Grid.Column="1">
+                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                        CornerRadius="8" Padding="16" VerticalAlignment="Stretch">
+                    <StackPanel>
+                        <TextBlock Text="重启设备" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <Grid ColumnSpacing="8" RowSpacing="6" HorizontalAlignment="Stretch">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Button Grid.Row="0" Grid.Column="0" x:Name="RebootSystemBtn" Content="系统" Click="OnRebootSystem" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="32"/>
+                            <Button Grid.Row="0" Grid.Column="1" x:Name="RebootRecBtn" Content="Recovery" Click="OnRebootRecovery" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="32"/>
+                            <Button Grid.Row="0" Grid.Column="2" x:Name="RebootBootloaderBtn" Content="Bootloader" Click="OnRebootBootloader" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="32"/>
+                            <Button Grid.Row="1" Grid.Column="0" x:Name="RebootFastbootdBtn" Content="Fastbootd" Click="OnRebootFastbootd" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="32"/>
+                            <Button Grid.Row="1" Grid.Column="1" x:Name="RebootEdlBtn" Content="EDL (9008)" Click="OnRebootEdl" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="32"/>
+                            <Button Grid.Row="1" Grid.Column="2" x:Name="PowerOffBtn" Content="关机" Click="OnPowerOff" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="32"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- 无线调试 -->
+        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="16" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="无线调试" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+
+                <!-- 有线转无线（USB 已连接时一键转 WiFi） -->
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
+                    <Button x:Name="UsbToWifiBtn" Content="有线转无线（USB 连接后一键切 WiFi）" Click="OnUsbToWifi" Style="{StaticResource AccentButtonStyle}"/>
+                    <TextBlock Text="手机先用 USB 连电脑，点此按钮自动切到无线连接" FontSize="11" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </StackPanel>
+
+                <!-- 手动连接 -->
+                <TextBlock Text="手动连接：填 IP 和端口（手机无线调试主页面查看）" FontSize="11"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBox x:Name="WirelessIpBox" PlaceholderText="IP（如 192.168.1.100）" MinWidth="150"/>
+                    <TextBlock Text=":" VerticalAlignment="Center"/>
+                    <TextBox x:Name="WirelessPortBox" PlaceholderText="端口" MinWidth="90"/>
+                    <Button x:Name="WirelessConnectBtn" Content="连接" Click="OnWirelessConnect"/>
+                    <Button x:Name="WirelessDisconnectBtn" Content="断开" Click="OnWirelessDisconnect"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- 日志 -->
+        <TextBlock x:Name="StatusText" Text=" " FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,0,0,4"/>
+    </StackPanel>
+    </ScrollViewer>
+
+    </Grid>
+</Page>

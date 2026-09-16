@@ -1,0 +1,776 @@
+﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
+using RomExtractor.Services;
+using System.Text.RegularExpressions;
+using Windows.Storage.Pickers;
+
+namespace RomExtractor.Pages;
+
+public sealed partial class FastbootReadPage : Page
+{
+    private RomExtractor.Controls.LogView Logs => MainWindow.GlobalLogs!;
+
+    private readonly List<FbPartVm> _parts = new();
+    private string? _serial;
+    private bool _adbMode;
+    private string? _autoLoadedSerial;
+    private string _filter = "";
+    private bool _pageActive;
+    private string? _suSerial;
+    private bool _hasSu;
+    private readonly DispatcherTimer _autoTimer;
+
+    private ProgressRing? _busyRing;
+
+    public FastbootReadPage()
+    {
+        InitializeComponent();
+        ReadInfoBtn.Click += OnReadInfo;
+        ReadSelectAllBtn.Click += (_, _) => { foreach (var p in VisibleParts()) p.IsSelected = true; BuildReadList(); };
+        ReadUnselectBtn.Click += (_, _) => { foreach (var p in VisibleParts()) p.IsSelected = false; BuildReadList(); };
+        ReadActionBtn.Click += OnBatchAction;
+        ReadBackBatchBtn.Click += OnBatchReadBack;
+        ReadRebootBtn.Click += OnReboot;
+        BuildReadList();
+        _autoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _autoTimer.Tick += async (_, _) =>
+        {
+            if (!_pageActive || _busy) return;
+            try
+            {
+                // 纯内存读共享缓存：设备管理器每 2s 全局探测，拔插/模式切换 2s 内自动同步
+                await RefreshDeviceListAsync();
+            }
+            catch { /* 静默 */ }
+        };
+        _autoTimer.Start();
+    }
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        _pageActive = true;
+        if (!_autoTimer.IsEnabled) _autoTimer.Start();
+        _autoLoadedSerial = null;
+        _ = RefreshDeviceListAsync();
+    }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        _pageActive = false;
+        _autoTimer.Stop();
+    }
+
+    private bool _busy;
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        EnsureBusyRing();
+        if (_busyRing is not null)
+            _busyRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        ReadInfoBtn.IsEnabled = !busy;
+        ReadSelectAllBtn.IsEnabled = !busy;
+        ReadUnselectBtn.IsEnabled = !busy;
+        ReadActionBtn.IsEnabled = !busy;
+        ReadBackBatchBtn.IsEnabled = !busy && _adbMode;
+        ReadRebootBtn.IsEnabled = !busy;
+        ReadRebootBox.IsEnabled = !busy;
+    }
+
+    /// <summary>设备选项：序列号 + 所属模式（adb/fastboot）。</summary>
+    private sealed record DeviceItem(string Serial, bool IsAdb);
+
+    private void EnsureBusyRing()
+    {
+        if (_busyRing is not null) return;
+        _busyRing = new ProgressRing { IsIndeterminate = true, Width = 16, Height = 16, Visibility = Visibility.Collapsed };
+        var toolbar = ReadStatusText.Parent as StackPanel;
+        if (toolbar is not null)
+        {
+            var idx = toolbar.Children.IndexOf(ReadStatusText);
+            if (idx >= 0) toolbar.Children.Insert(idx, _busyRing);
+        }
+    }
+
+    /// <summary>从全局设备选择器同步当前设备。</summary>
+    private Task RefreshDeviceListAsync()
+    {
+        var devices = DeviceMonitor.Devices.ToList();
+        var globalSerial = MainWindow.SelectedSerial;
+
+        if (string.IsNullOrEmpty(globalSerial) || devices.Count == 0)
+        {
+            if (_serial is not null)
+            {
+                _serial = null;
+                _adbMode = false;
+                _autoLoadedSerial = null;
+                UpdateModeUi();
+                UpdateDeviceStatusText();
+            }
+            return Task.CompletedTask;
+        }
+
+        var dev = devices.FirstOrDefault(d => d.Serial == globalSerial);
+        if (dev.Serial is null) return Task.CompletedTask;
+
+        var newAdb = DeviceMonitor.IsAdbMode(dev.Mode);
+        var modeChanged = _adbMode != newAdb;
+        var serialChanged = _serial != dev.Serial;
+        _adbMode = newAdb;
+        _serial = dev.Serial;
+
+        if (modeChanged || serialChanged)
+        {
+            _autoLoadedSerial = null;
+            _suSerial = null;
+            UpdateModeUi();
+            UpdateDeviceStatusText();
+            _ = TryAutoReadAsync();
+        }
+
+        return Task.CompletedTask;
+    }
+    /// <summary>按当前选中设备更新实时连接状态文本，并联动全局侧边栏（型号码/BL/A-B 槽位用设备详情页读到的真实值）。
+    /// 无设备时必须传 "-"，否则侧边栏会显示「状态=未连接 但代号/BL/A-B 还是旧值」的矛盾信息。</summary>
+    private void UpdateDeviceStatusText()
+    {
+        if (_serial is null)
+        {
+            RefreshSidebar("未连接", "-", "-", "-");
+        }
+        else
+        {
+            RefreshSidebar(
+                $"{(_adbMode ? "ADB" : "Fastboot")} 已连接",
+                DeviceMonitor.Codename,
+                DeviceMonitor.BlStatus,
+                DeviceMonitor.AbSlot);
+        }
+    }
+
+    private void RefreshSidebar(string status, string codename, string bl, string ab)
+    {
+        try { (App.MainWindowInstance as MainWindow)?.UpdateSidebarDevice(status, codename, bl, ab); } catch { }
+    }
+
+    private async void OnReadDetect(object sender, RoutedEventArgs e)
+    {
+        if (_serial is null) { ReadStatusText.Text = "请先在顶部选择设备"; return; }
+        _autoLoadedSerial = null;
+        ReadStatusText.Text = _adbMode ? $"已连接 (adb): {_serial}" : $"已连接 (fastboot): {_serial}";
+        await LoadReadAsync();
+    }
+
+    private void UpdateModeUi()
+    {
+        _parts.Clear();
+        BuildReadList();
+        ReadActionBtn.Content = _adbMode ? "刷入勾选分区（adb dd）" : "刷入勾选分区";
+        ReadBackBatchBtn.IsEnabled = !_busy && _adbMode;
+        ReadActionHintText.Text = _adbMode
+            ? "刷写：push 镜像到设备后以 dd 写入分区（需 root）；回读：将分区镜像导出到电脑（默认 下载/TaoCat/分区回读/）"
+            : "刷写：为勾选的分区选择镜像文件后批量 fastboot 刷入";
+        ReadStatusText.Text = _serial is null ? "请选择设备" : (_adbMode ? "adb 设备：支持刷写（dd）与回读" : "fastboot 设备：支持刷写");
+        ReadInfoBtn.Content = "重新读取";
+    }
+
+    private async void OnReadInfo(object sender, RoutedEventArgs e)
+    {
+        if (_serial is null) { ReadStatusText.Text = "请先选择设备"; return; }
+        _autoLoadedSerial = null;
+        await LoadReadAsync();
+    }
+
+    /// <summary>自动读取入口：设备在线且未自动读取过该设备时自动读分区。</summary>
+    private async Task TryAutoReadAsync()
+    {
+        if (_busy) return;
+        if (_serial is null) return;
+        if (_autoLoadedSerial == _serial) return;
+        _autoLoadedSerial = _serial;
+        await LoadReadAsync();
+    }
+
+    private async Task LoadReadAsync()
+    {
+        SetBusy(true);
+        ReadStatusText.Text = _adbMode ? "列出 adb 分区..." : "读取分区...";
+        try
+        {
+            if (_adbMode)
+            {
+                var adb = AndroidTools.ToolPath("adb.exe");
+                if (adb is null) { ReadStatusText.Text = "缺少 adb"; return; }
+                var serial = await EnsureSerialAsync(probe: false);
+                if (serial is null) { ReadStatusText.Text = "未检测到设备"; return; }
+                var spfx = $"-s {serial} ";
+                _parts.Clear();
+                var phy = await AndroidTools.RunToolLines(adb, $"{spfx}shell ls /dev/block/by-name", timeout: TimeSpan.FromSeconds(20));
+                LogLines("adb ls by-name", phy);
+                foreach (var n in phy.Where(x => x.Length > 0 && !x.StartsWith(".")))
+                    _parts.Add(new FbPartVm { Name = n, SizeText = "物理分区" });
+                var virt = await AndroidTools.RunToolLines(adb, $"{spfx}shell ls /dev/block/mapper", timeout: TimeSpan.FromSeconds(20));
+                LogLines("adb ls mapper", virt);
+                foreach (var n in virt.Where(x => x.Length > 0 && !x.StartsWith(".")))
+                    _parts.Add(new FbPartVm { Name = n, SizeText = "虚拟分区" });
+                BuildReadList();
+                ReadStatusText.Text = $"共 {_parts.Count} 个分区（物理 + 虚拟）";
+            }
+            else
+            {
+                var fb = AndroidTools.ToolPath("fastboot.exe");
+                if (fb is null) { ReadStatusText.Text = "缺少 fastboot"; return; }
+                var serial = await EnsureSerialAsync(probe: false);
+                if (serial is null) { ReadStatusText.Text = "未检测到设备"; return; }
+                var pfx = $"-s {serial} ";
+                var lines = await ReadGetvarAllAsync(fb, pfx);
+                var count = ParseParts(lines);
+                BuildReadList();
+                ReadStatusText.Text = count > 0 ? $"共 {count} 个分区" : $"已连接 {serial}，但未读取到分区（共 {lines.Count} 行输出）";
+            }
+        }
+        catch (Exception ex) { ReadStatusText.Text = $"失败: {ex.Message}"; Logs.Log("err", $"[-] 读取失败: {ex.Message}"); }
+        finally { SetBusy(false); }
+    }
+
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        _filter = ReadSearchBox.Text.Trim();
+        BuildReadList();
+    }
+
+    private IEnumerable<FbPartVm> VisibleParts()
+    {
+        if (_filter.Length == 0) return _parts;
+        return _parts.Where(p =>
+            p.Name.Contains(_filter, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void BuildReadList()
+    {
+        ReadPartGrid.Children.Clear();
+        ReadPartGrid.ColumnDefinitions.Clear();
+        ReadPartGrid.RowDefinitions.Clear();
+        ReadPartGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        ReadPartGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var parts = VisibleParts().ToList();
+        int rows = (parts.Count + 1) / 2;
+        for (int i = 0; i < rows; i++)
+            ReadPartGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        for (int idx = 0; idx < parts.Count; idx++)
+        {
+            var p = parts[idx];
+            int col = idx % 2;
+            int row = idx / 2;
+
+            var cell = new Grid { Padding = new Thickness(6, 2, 6, 2), Margin = new Thickness(0, 2, 0, 2) };
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+
+            var cb = new CheckBox { IsChecked = p.IsSelected, VerticalAlignment = VerticalAlignment.Center, FontSize = 11, Tag = p };
+            cb.Checked += (_, _) => { p.IsSelected = true; UpdateReadCount(); };
+            cb.Unchecked += (_, _) => { p.IsSelected = false; UpdateReadCount(); };
+            Grid.SetColumn(cb, 0);
+
+            var name = new TextBlock
+            {
+                Text = p.SizeText.Length > 0 ? $"{p.Name}（{p.SizeText}）" : p.Name,
+                FontSize = 11, VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = Microsoft.UI.Xaml.TextTrimming.CharacterEllipsis
+            };
+            Grid.SetColumn(name, 1);
+
+            var filePath = new TextBox { IsReadOnly = true, FontSize = 10, VerticalAlignment = VerticalAlignment.Center,
+                PlaceholderText = "未选择文件", Margin = new Thickness(0, 0, 6, 0) };
+            Grid.SetColumn(filePath, 2);
+
+            var part = p;
+            var tb = filePath;
+
+            var fileBtn = new Button { Content = "文件", FontSize = 10, MinWidth = 42, Padding = new Thickness(4, 2, 4, 2),
+                Margin = new Thickness(0, 0, 4, 0) };
+            fileBtn.Click += async (_, _) =>
+            {
+                var window = App.MainWindowInstance;
+                if (window is null) return;
+                var file = await PickerHelper.NewFilePicker(window, $"选择 {part.Name} 镜像", new[] { ".img", ".bin", ".elf" }).PickSingleFileAsync();
+                if (file != null)
+                {
+                    part.FilePath = file.Path;
+                    tb.Text = file.Path;
+                    if (!part.IsSelected) { part.IsSelected = true; cb.IsChecked = true; }
+                    UpdateReadCount();
+                }
+            };
+            Grid.SetColumn(fileBtn, 3);
+
+            var flashBtn = new Button { Content = "刷入", FontSize = 10, MinWidth = 42, Padding = new Thickness(4, 2, 4, 2) };
+            flashBtn.Click += async (_, _) =>
+            {
+                if (_busy) return;
+                await FlashOneAsync(part);
+            };
+            Grid.SetColumn(flashBtn, 4);
+
+            cell.Children.Add(cb); cell.Children.Add(name); cell.Children.Add(filePath); cell.Children.Add(fileBtn); cell.Children.Add(flashBtn);
+            Grid.SetRow(cell, row);
+            Grid.SetColumn(cell, col);
+            ReadPartGrid.Children.Add(cell);
+        }
+
+        UpdateReadCount();
+        if (_filter.Length > 0 && parts.Count == 0)
+            ReadStatusText.Text = $"没有匹配 \"{_filter}\" 的分区";
+    }
+
+    private void UpdateReadCount()
+    {
+        var selected = _parts.Count(p => p.IsSelected);
+        if (_filter.Length > 0)
+        {
+            var shown = VisibleParts().Count();
+            ReadCountText.Text = $"已选择: {selected} / 显示 {shown} / 共 {_parts.Count}";
+        }
+        else
+        {
+            ReadCountText.Text = $"已选择: {selected} / 共 {_parts.Count}";
+        }
+    }
+
+    private async Task FlashOneAsync(FbPartVm part)
+    {
+        var serial = await EnsureSerialAsync(probe: false);
+        if (serial is null) { ReadStatusText.Text = "请先选择设备"; return; }
+        if (string.IsNullOrEmpty(part.FilePath)) { ReadStatusText.Text = $"请先选择 {part.Name} 文件"; return; }
+        var dlg = new ContentDialog { Title = "确认刷入", Content = $"刷入 {part.Name} 分区？",
+            PrimaryButtonText = "刷入", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        SetBusy(true);
+        try
+        {
+            if (_adbMode)
+            {
+                var adb = AndroidTools.ToolPath("adb.exe"); if (adb is null) return;
+                var pfx = $"-s {serial} ";
+                ReadStatusText.Text = $"刷入 {part.Name} (adb dd)...";
+                // 1) push 镜像到设备临时目录
+                Logs.Log("info", $"> adb {pfx}push {part.FilePath} → /data/local/tmp/{part.Name}.img");
+                var pushOut = await AndroidTools.RunToolLines(adb, $"{pfx}push \"{part.FilePath}\" /data/local/tmp/{part.Name}.img",
+                    timeout: TimeSpan.FromMinutes(5));
+                LogLines($"push {part.Name}", pushOut);
+                var pushed = pushOut.Any(l => l.Contains("pushed", StringComparison.OrdinalIgnoreCase) || l.Contains("1 file", StringComparison.OrdinalIgnoreCase));
+                if (!pushed) { ReadStatusText.Text = $"{part.Name} push 失败，无法刷入"; return; }
+                // 2) su dd 写入分区（需 root）
+                if (!await HasSuAsync(adb, pfx)) { ReadStatusText.Text = $"{part.Name} 刷入需要 root（未检测到 su）"; return; }
+                var ddCmd = AndroidTools.SuCommand(pfx, $"dd if=/data/local/tmp/{part.Name}.img of=/dev/block/by-name/{part.Name} bs=1M");
+                Logs.Log("info", $"> adb {pfx}shell {ddCmd.TrimStart()}");
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var ddOut = await AndroidTools.RunToolLines(adb, ddCmd, timeout: TimeSpan.FromMinutes(5));
+                sw.Stop();
+                LogLines($"dd write {part.Name}", ddOut);
+                try { EncryptedLogger.LogCommand(ddCmd, string.Join("\n", ddOut), 0, sw.Elapsed); } catch { }
+                // 3) 清理设备临时文件
+                await AndroidTools.RunToolLines(adb, $"{pfx}shell rm -f /data/local/tmp/{part.Name}.img", timeout: TimeSpan.FromSeconds(15));
+                var ok = IsDdOk(ddOut);
+                ReadStatusText.Text = ok ? $"{part.Name} 成功" : $"{part.Name} 失败";
+                if (ok) Logs.Log("ok", $"[+] {part.Name} 刷写完成（adb dd）");
+            }
+            else
+            {
+                var fb = AndroidTools.ToolPath("fastboot.exe"); if (fb is null) return;
+                var pfx = $"-s {serial} ";
+                ReadStatusText.Text = $"刷入 {part.Name}...";
+                Logs.Log("info", $"> fastboot {pfx}flash {part.Name}");
+                var lines = await AndroidTools.RunToolLines(fb, $"{pfx}flash {part.Name} \"{part.FilePath}\"", timeout: TimeSpan.FromMinutes(5));
+                LogLines($"flash {part.Name}", lines);
+                ReadStatusText.Text = HasOkay(lines) ? $"{part.Name} 成功" : $"{part.Name} 失败";
+            }
+        }
+        finally { SetBusy(false); }
+    }
+
+    private async Task ReadBackOneAsync(FbPartVm part)
+    {
+        var serial = await EnsureSerialAsync(probe: false);
+        if (serial is null) { ReadStatusText.Text = "请先选择设备"; return; }
+        var adb = AndroidTools.ToolPath("adb.exe"); if (adb is null) { ReadStatusText.Text = "缺少 adb"; return; }
+        var spfx = $"-s {serial} ";
+        var dlg = new ContentDialog { Title = "确认回读", Content = $"回读 {part.Name} 分区镜像到电脑？",
+            PrimaryButtonText = "回读", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var savePath = await PickSavePathAsync(serial, part.Name);
+        if (savePath is null) return;
+
+        SetBusy(true);
+        try
+        {
+            ReadStatusText.Text = $"回读 {part.Name}...";
+            var dump = await DumpToDeviceAsync(adb, spfx, part.Name);
+            if (!dump.Ok)
+            {
+                ReadStatusText.Text = $"{part.Name} 读取失败：{dump.Err}";
+                Logs.Log("err", $"[-] {part.Name} 回读失败：{dump.Err}");
+                return;
+            }
+            Logs.Log("info", $"> adb {spfx}pull /data/local/tmp/{part.Name}.img → {savePath}");
+            var pullOut = await AndroidTools.RunToolLines(adb, $"{spfx}pull /data/local/tmp/{part.Name}.img \"{savePath}\"",
+                timeout: TimeSpan.FromMinutes(5));
+            LogLines($"pull {part.Name}", pullOut);
+            await AndroidTools.RunToolLines(adb, $"{spfx}shell rm -f /data/local/tmp/{part.Name}.img", timeout: TimeSpan.FromSeconds(15));
+            var ok = pullOut.Any(l => l.Contains("pulled", StringComparison.OrdinalIgnoreCase));
+            ReadStatusText.Text = ok ? $"{part.Name} 回读完成" : $"{part.Name} 回读失败（见日志）";
+            if (ok) Logs.Log("ok", $"[+] 已保存: {savePath}");
+        }
+        finally { SetBusy(false); }
+    }
+
+    /// <summary>探测 su 是否可用（root）；结果按设备缓存。</summary>
+    private async Task<bool> HasSuAsync(string adb, string spfx)
+    {
+        if (_suSerial == _serial) return _hasSu;
+        _suSerial = _serial;
+        var su = await AndroidTools.DetectSuPrefix(adb, spfx);
+        var lines = await AndroidTools.RunToolLines(adb, $"{spfx}shell {su}id", timeout: TimeSpan.FromSeconds(10));
+        _hasSu = lines.Any(l =>
+            l.Contains("uid=0", StringComparison.OrdinalIgnoreCase) ||
+            (l.Contains("uid=", StringComparison.OrdinalIgnoreCase) && l.Contains("root", StringComparison.OrdinalIgnoreCase)));
+        Logs.Log(_hasSu ? "ok" : "warn", _hasSu
+            ? "[+] 检测到 su（root），将以 root 权限读取分区"
+            : "[!] 未检测到 su（无 root），将以普通 shell 尝试读取（部分分区可能权限不足）");
+        try { EncryptedLogger.Log("INFO", "su检测(ReadPage)", $"hasSu={_hasSu}, serial={_serial}"); } catch { }
+        return _hasSu;
+    }
+
+    /// <summary>将设备分区 dd 到 /data/local/tmp/xxx.img。优先 su，失败自动降级普通 shell。返回是否成功。</summary>
+    private async Task<(bool Ok, string Err)> DumpToDeviceAsync(string adb, string spfx, string partName)
+    {
+        // 1) 有 root：su <style> "dd ..."
+        if (await HasSuAsync(adb, spfx))
+        {
+            var ddCmd = AndroidTools.SuCommand(spfx, $"dd if=/dev/block/by-name/{partName} of=/data/local/tmp/{partName}.img bs=1M");
+            Logs.Log("info", $"> adb {spfx}shell {ddCmd.TrimStart()}");
+            var ddOut = await AndroidTools.RunToolLines(adb, ddCmd, timeout: TimeSpan.FromMinutes(3));
+            LogLines($"dd {partName} (su)", ddOut);
+            if (IsDdOk(ddOut)) return (true, "");
+            if (ddOut.Any(l => l.Contains("denied", StringComparison.OrdinalIgnoreCase) || l.Contains("not found", StringComparison.OrdinalIgnoreCase)))
+            {
+                return (false, string.Join(" ", ddOut.Take(3)));
+            }
+            // su 有输出但没 records（可能仍失败）→ 继续普通 shell 兜底
+        }
+
+        // 2) 无 root / su 失败兜底：普通 shell dd
+        Logs.Log("info", $"> adb {spfx}shell dd ... {partName}（普通 shell）");
+        var ddOut2 = await AndroidTools.RunToolLines(adb,
+            $"{spfx}shell dd if=/dev/block/by-name/{partName} of=/data/local/tmp/{partName}.img bs=1M",
+            timeout: TimeSpan.FromMinutes(3));
+        LogLines($"dd {partName} (shell)", ddOut2);
+        if (IsDdOk(ddOut2)) return (true, "");
+        return (false, string.Join(" ", ddOut2.Take(3)));
+    }
+
+    private static bool IsDdOk(List<string> lines) => lines.Any(l => l.Contains("records", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>选择保存位置；取消/失败时回退到默认目录（下载/TaoCat/分区回读/）。</summary>
+    private async Task<string?> PickSavePathAsync(string serial, string partName)
+    {
+        try
+        {
+            var picker = new FileSavePicker { SuggestedFileName = $"{partName}.img" };
+            picker.FileTypeChoices.Add("镜像文件", new List<string> { ".img" });
+            var window = App.MainWindowInstance;
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var file = await picker.PickSaveFileAsync();
+            if (file is not null) return file.Path;
+        }
+        catch { /* 用户取消或 API 异常 */ }
+
+        var downloads = Windows.Storage.UserDataPaths.GetDefault().Downloads;
+        var dir = System.IO.Path.Combine(downloads, "TaoCat", "分区回读");
+        Directory.CreateDirectory(dir);
+        return System.IO.Path.Combine(dir, $"{serial}_{partName}.img");
+    }
+
+    private async void OnBatchAction(object sender, RoutedEventArgs e)
+    {
+        if (_busy) return;
+        var serial = await EnsureSerialAsync(probe: false);
+        if (serial is null) { ReadStatusText.Text = "请先选择设备"; Logs.Log("warn", "[!] 未选择设备"); return; }
+
+        var sel = _parts.Where(p => p.IsSelected).ToList();
+        if (sel.Count == 0) { ReadStatusText.Text = "请先勾选分区"; Logs.Log("warn", "[!] 未勾选任何分区"); return; }
+
+        await BatchFlashAsync(sel);
+    }
+
+    private async void OnBatchReadBack(object sender, RoutedEventArgs e)
+    {
+        if (_busy) return;
+        if (!_adbMode) { ReadStatusText.Text = "回读仅 adb 设备可用"; return; }
+        var serial = await EnsureSerialAsync(probe: false);
+        if (serial is null) { ReadStatusText.Text = "请先选择设备"; Logs.Log("warn", "[!] 未选择设备"); return; }
+
+        var sel = _parts.Where(p => p.IsSelected).ToList();
+        if (sel.Count == 0) { ReadStatusText.Text = "请先勾选分区"; Logs.Log("warn", "[!] 未勾选任何分区"); return; }
+
+        await BatchReadBackAsync(sel);
+    }
+
+    /// <summary>重启当前设备到所选目标（adb/fastboot 按当前模式调用）。</summary>
+    private async void OnReboot(object sender, RoutedEventArgs e)
+    {
+        if (_busy) return;
+        var tag = (ReadRebootBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "system";
+        var targetName = tag switch { "recovery" => "Recovery", "bootloader" => "Bootloader", "fastboot" => "Fastbootd", _ => "System" };
+        var dlg = new ContentDialog { Title = "确认重启", Content = $"重启到 {targetName}？", PrimaryButtonText = "重启", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        var serial = await EnsureSerialAsync(probe: true);
+        if (serial is null) { ReadStatusText.Text = "请先选择设备"; Logs.Log("warn", "[!] 未检测到设备"); return; }
+        SetBusy(true);
+        try
+        {
+            if (_adbMode)
+            {
+                var adb = AndroidTools.ToolPath("adb.exe"); if (adb is null) return;
+                var pfx = $"-s {serial} ";
+                ReadStatusText.Text = $"重启至 {targetName}...";
+                Logs.Log("info", $"> adb {pfx}reboot {(tag == "system" ? "" : tag)}");
+                var rLines = await AndroidTools.RunToolLines(adb, $"{pfx}reboot {(tag == "system" ? "" : tag)}", timeout: TimeSpan.FromSeconds(15));
+                LogLines($"adb reboot {tag}", rLines);
+            }
+            else
+            {
+                var fb = AndroidTools.ToolPath("fastboot.exe"); if (fb is null) return;
+                var pfx = $"-s {serial} ";
+                ReadStatusText.Text = $"重启至 {targetName}...";
+                Logs.Log("info", $"> fastboot {pfx}reboot {(tag == "system" ? "" : tag)}");
+                var rLines = await AndroidTools.RunToolLines(fb, $"{pfx}reboot {(tag == "system" ? "" : tag)}", timeout: TimeSpan.FromSeconds(15));
+                LogLines($"reboot {tag}", rLines);
+            }
+            ReadStatusText.Text = "已发送";
+            Logs.Log("ok", "[+] 重启命令已发送");
+        }
+        catch (Exception ex)
+        {
+            ReadStatusText.Text = $"重启失败: {ex.Message}";
+            Logs.Log("err", $"[-] 重启失败: {ex.Message}");
+        }
+        finally { SetBusy(false); }
+    }
+
+    private async Task BatchFlashAsync(List<FbPartVm> sel)
+    {
+        var withFile = sel.Where(p => !string.IsNullOrEmpty(p.FilePath)).ToList();
+        if (withFile.Count == 0)
+        {
+            var missing = sel.Count(p => string.IsNullOrEmpty(p.FilePath));
+            ReadStatusText.Text = missing > 0 ? $"有 {missing} 个勾选分区未指定文件" : "请先勾选分区并选择镜像文件";
+            return;
+        }
+        var skipped = sel.Count - withFile.Count;
+        var dlgContent = skipped > 0 ? $"刷入 {withFile.Count} 个分区？（另有 {skipped} 个勾选但未指定文件的分区将被跳过）" : $"刷入 {withFile.Count} 个分区？";
+        var dlg = new ContentDialog { Title = "确认刷入", Content = dlgContent, PrimaryButtonText = "刷入", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var pfx = $"-s {_serial} "; var ok = 0;
+        SetBusy(true);
+        try
+        {
+            if (_adbMode)
+            {
+                var adb = AndroidTools.ToolPath("adb.exe"); if (adb is null) return;
+                // dd 写入分区必须 root：先门禁，避免白 push 一遍再失败（与单分区刷入路径保持一致）
+                if (!await HasSuAsync(adb, pfx))
+                {
+                    Logs.Log("err", "[!] adb dd 模式刷入需要 root（未检测到 su），已取消");
+                    ReadStatusText.Text = "批量刷入需要 root（未检测到 su）";
+                    return;
+                }
+                foreach (var p in withFile)
+                {
+                    ReadStatusText.Text = $"刷入 {p.Name} (adb dd)...";
+                    Logs.Log("info", $"> adb {pfx}push {p.FilePath} → /data/local/tmp/{p.Name}.img");
+                    var pushOut = await AndroidTools.RunToolLines(adb, $"{pfx}push \"{p.FilePath}\" /data/local/tmp/{p.Name}.img",
+                        timeout: TimeSpan.FromMinutes(5));
+                    LogLines($"push {p.Name}", pushOut);
+                    if (!pushOut.Any(l => l.Contains("pushed", StringComparison.OrdinalIgnoreCase) || l.Contains("1 file", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        Logs.Log("err", $"[!] {p.Name} push 失败，跳过");
+                        continue;
+                    }
+                    var ddCmd = AndroidTools.SuCommand(pfx, $"dd if=/data/local/tmp/{p.Name}.img of=/dev/block/by-name/{p.Name} bs=1M");
+                    Logs.Log("info", $"> adb {pfx}shell {ddCmd.TrimStart()}");
+                    var ddOut = await AndroidTools.RunToolLines(adb, ddCmd, timeout: TimeSpan.FromMinutes(5));
+                    LogLines($"dd write {p.Name}", ddOut);
+                    await AndroidTools.RunToolLines(adb, $"{pfx}shell rm -f /data/local/tmp/{p.Name}.img", timeout: TimeSpan.FromSeconds(15));
+                    if (IsDdOk(ddOut)) ok++;
+                    else Logs.Log("err", $"[!] {p.Name} 刷入失败");
+                }
+            }
+            else
+            {
+                var fb = AndroidTools.ToolPath("fastboot.exe"); if (fb is null) return;
+                foreach (var p in withFile)
+                {
+                    ReadStatusText.Text = $"刷入 {p.Name}...";
+                    Logs.Log("info", $"> fastboot {pfx}flash {p.Name}");
+                    var lines = await AndroidTools.RunToolLines(fb, $"{pfx}flash {p.Name} \"{p.FilePath}\"", timeout: TimeSpan.FromMinutes(5));
+                    LogLines($"flash {p.Name}", lines);
+                    if (HasOkay(lines)) ok++;
+                    else Logs.Log("err", $"[!] {p.Name} 刷入失败");
+                }
+            }
+            ReadStatusText.Text = $"完成: {ok}/{withFile.Count}";
+            Logs.Log(ok == withFile.Count ? "ok" : "warn", $"[*] 刷入完成: {ok}/{withFile.Count}");
+        }
+        catch (Exception ex)
+        {
+            ReadStatusText.Text = $"刷入失败: {ex.Message}";
+            Logs.Log("err", $"[-] 刷入失败: {ex.Message}");
+        }
+        finally { SetBusy(false); }
+    }
+
+    private async Task BatchReadBackAsync(List<FbPartVm> sel)
+    {
+        var dlg = new ContentDialog { Title = "确认回读", Content = $"回读 {sel.Count} 个分区镜像到电脑？（默认保存到 下载/TaoCat/分区回读/，可自定义）",
+            PrimaryButtonText = "回读", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+
+        // 只选择一次保存目录（取消/失败回退默认目录）
+        var saveDir = await PickSaveDirAsync();
+        if (saveDir is null) return;
+        Directory.CreateDirectory(saveDir);
+
+        var adb = AndroidTools.ToolPath("adb.exe"); if (adb is null) return;
+        var pfx = $"-s {_serial} "; var ok = 0;
+        SetBusy(true);
+        try
+        {
+            foreach (var p in sel)
+            {
+                var savePath = System.IO.Path.Combine(saveDir, $"{_serial}_{p.Name}.img");
+                ReadStatusText.Text = $"回读 {p.Name}...";
+                var dump = await DumpToDeviceAsync(adb, pfx, p.Name);
+                if (!dump.Ok)
+                {
+                    Logs.Log("err", $"[!] {p.Name} 读取失败：{dump.Err}");
+                    continue;
+                }
+                var pullOut = await AndroidTools.RunToolLines(adb, $"{pfx}pull /data/local/tmp/{p.Name}.img \"{savePath}\"",
+                    timeout: TimeSpan.FromMinutes(5));
+                await AndroidTools.RunToolLines(adb, $"{pfx}shell rm -f /data/local/tmp/{p.Name}.img", timeout: TimeSpan.FromSeconds(15));
+                if (pullOut.Any(l => l.Contains("pulled", StringComparison.OrdinalIgnoreCase))) { ok++; Logs.Log("ok", $"[+] {p.Name} → {savePath}"); }
+                else Logs.Log("err", $"[!] {p.Name} 回读失败（见日志）");
+            }
+            ReadStatusText.Text = $"回读完成: {ok}/{sel.Count}";
+            Logs.Log(ok == sel.Count ? "ok" : "warn", $"[*] 回读完成: {ok}/{sel.Count}");
+        }
+        finally { SetBusy(false); }
+    }
+
+    /// <summary>选择保存目录；取消时回退默认目录。返回 null 仅表示用户明确取消且回退也失败。</summary>
+    private async Task<string?> PickSaveDirAsync()
+    {
+        var downloads = Windows.Storage.UserDataPaths.GetDefault().Downloads;
+        var defDir = System.IO.Path.Combine(downloads, "TaoCat", "分区回读");
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            var window = App.MainWindowInstance;
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder is not null) return folder.Path;
+            return defDir;
+        }
+        catch { return defDir; }
+    }
+
+    /// <summary>确保已有 serial；没有则按当前模式探测设备。返回 null 表示无设备。</summary>
+    private async Task<string?> EnsureSerialAsync(bool probe = false)
+    {
+        if (_serial is not null) return _serial;
+        if (!probe) return null;
+        if (_adbMode)
+        {
+            var adb = AndroidTools.ToolPath("adb.exe");
+            if (adb is null) { Logs.Log("err", "[-] 未找到 adb"); return null; }
+            var devLines = await AndroidTools.RunToolLines(adb, "devices", timeout: TimeSpan.FromSeconds(10));
+            LogLines("adb devices", devLines);
+            var dev = devLines.FirstOrDefault(l => l.Contains('\t') && !l.StartsWith("List", StringComparison.OrdinalIgnoreCase));
+            var sn = dev?.Split('\t')[0].Split(' ')[0].Trim();
+            _serial = string.IsNullOrEmpty(sn) ? null : sn;
+            return _serial;
+        }
+        var fb = AndroidTools.ToolPath("fastboot.exe");
+        if (fb is null) { Logs.Log("err", "[-] 未找到 fastboot"); return null; }
+        var devLines2 = await AndroidTools.RunToolLines(fb, "devices", timeout: TimeSpan.FromSeconds(10));
+        LogLines("fastboot devices", devLines2);
+        var dev2 = devLines2.FirstOrDefault(l => l.Contains("fastboot", StringComparison.OrdinalIgnoreCase)
+                                             && !l.StartsWith("List", StringComparison.OrdinalIgnoreCase));
+        var sn2 = dev2?.Split('\t')[0].Split(' ')[0].Trim();
+        _serial = string.IsNullOrEmpty(sn2) ? null : sn2;
+        return _serial;
+    }
+
+    /// <summary>读取分区列表（getvar all）。返回分区行；读取失败返回空。</summary>
+    private async Task<List<string>> ReadGetvarAllAsync(string fb, string pfx)
+    {
+        var pLines = await AndroidTools.RunToolLines(fb, $"{pfx}getvar all", timeout: TimeSpan.FromSeconds(30));
+        LogLines($"{pfx}getvar all", pLines);
+        return pLines;
+    }
+
+    private int ParseParts(List<string> pLines)
+    {
+        _parts.Clear();
+        foreach (var line in pLines)
+        {
+            var m = Regex.Match(line, @"partition-size:([\w\-]+):\s*(0x[\da-fA-F]+|\d+)");
+            if (m.Success)
+            {
+                var name = m.Groups[1].Value.Trim();
+                var sizeStr = m.Groups[2].Value.Trim();
+                long sz = sizeStr.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                    ? Convert.ToInt64(sizeStr, 16) : long.Parse(sizeStr);
+                _parts.Add(new FbPartVm { Name = name, SizeBytes = sz, SizeText = FmtSize(sz) });
+            }
+        }
+        return _parts.Count;
+    }
+
+    private static string FmtSize(long b) => b < 1024 ? $"{b} B" : b < 1048576 ? $"{b / 1024.0:F1} KB" : b < 1073741824 ? $"{b / 1048576.0:F1} MB" : $"{b / 1073741824.0:F1} GB";
+
+    private static bool HasOkay(List<string> lines) => lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase));
+
+    private void LogLines(string command, List<string> lines)
+    {
+        if (lines.Count == 0)
+        {
+            Logs.Log("info", $"({command}) 无输出");
+            return;
+        }
+        Logs.Log("info", $"({command})");
+        foreach (var l in lines.Take(40))
+        {
+            var trimmed = l.Trim();
+            if (trimmed.Length == 0) continue;
+            var level = trimmed.Contains("OKAY", StringComparison.OrdinalIgnoreCase) ? "ok"
+                : trimmed.Contains("FAILED", StringComparison.OrdinalIgnoreCase) ? "err" : "info";
+            Logs.Log(level, $"   {trimmed}");
+        }
+        if (lines.Count > 40) Logs.Log("info", $"   ... 共 {lines.Count} 行");
+    }
+}

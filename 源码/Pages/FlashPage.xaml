@@ -1,0 +1,124 @@
+﻿<Page
+    x:Class="RomExtractor.Pages.FlashPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctl="using:RomExtractor.Controls" NavigationCacheMode="Required">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="小米刷机（线刷 / 卡刷）" Style="{StaticResource PageTitleTextStyle}"/>
+
+        <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="16" Margin="0,0,0,12">
+            <StackPanel Orientation="Horizontal" Spacing="24">
+                <RadioButton x:Name="FlashModeBtn" Content="fastboot 线刷（执行线刷包脚本）" Checked="OnModeChanged"/>
+                <RadioButton x:Name="FastbootUpdateBtn" Content="fastboot update（刷 zip 包）" Checked="OnModeChanged"/>
+                <RadioButton x:Name="SideloadModeBtn" Content="recovery 卡刷（adb sideload）" Checked="OnModeChanged"/>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="FlashCard" Grid.Row="2" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="16" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="1. 线刷脚本（线刷包内 flash_all*.bat）" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="SrcBox" PlaceholderText="选线刷包内的 flash_all*.bat（镜像在脚本同目录）" IsReadOnly="True"/>
+                    <Button Grid.Column="1" Content="选 flash_all*.bat…" Margin="8,0,0,0" Click="OnPickZip"/>
+                </Grid>
+                <TextBlock Text="刷入方式" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,12,0,4"/>
+                <StackPanel Orientation="Horizontal" Spacing="16">
+                    <ComboBox x:Name="VariantBox" MinWidth="280" IsEnabled="False" SelectionChanged="OnVariantChanged"/>
+                    <TextBlock x:Name="FlashDeviceText" FontSize="12" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="未检测"/>
+                    <Button x:Name="FlashDetectBtn" Content="检测 fastboot 设备" Click="OnDetect" VerticalAlignment="Center"/>
+                    <Button x:Name="FlashStartBtn" Content="开始线刷" Style="{StaticResource AccentButtonStyle}"
+                            VerticalAlignment="Center" Click="OnStartFlash" IsEnabled="False"/>
+                </StackPanel>
+                <TextBlock FontSize="11" Margin="0,10,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Text="脚本会按官方顺序刷入全部分区（含 bootloader/modem 等）。注意：电量保持 30% 以上，刷机途中切勿断开 USB！"/>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="SideloadCard" Grid.Row="3" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="16" Margin="0,0,0,12" Visibility="Collapsed">
+            <StackPanel>
+                <TextBlock Text="1. 卡刷包（recovery 全量包）" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="CardBox" PlaceholderText="卡刷包 zip（recovery 全量包）" IsReadOnly="True"/>
+                    <Button Grid.Column="1" Content="选卡刷包…" Margin="8,0,0,0" Click="OnPickCard"/>
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,12,0,0">
+                    <TextBlock x:Name="CardDeviceText" FontSize="12" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="未检测"/>
+                    <Button x:Name="CardDetectBtn" Content="检测 adb 设备" Click="OnDetectAdb" VerticalAlignment="Center"/>
+                    <Button x:Name="SideloadStartBtn" Content="开始卡刷（sideload）" Style="{StaticResource AccentButtonStyle}"
+                            VerticalAlignment="Center" Click="OnStartSideload" IsEnabled="False"/>
+                </StackPanel>
+                <TextBlock FontSize="11" Margin="0,10,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Text="先重启进 recovery（音量上+电源），选择 Apply update from ADB，再接 USB 检测后开始。卡刷会保留数据（同版本卡刷）。"/>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="FastbootUpdateCard" Grid.Row="3" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="16" Margin="0,0,0,12" Visibility="Collapsed">
+            <StackPanel>
+                <TextBlock Text="1. fastboot update 包（zip）" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="FbUpdateBox" PlaceholderText="选择 fastboot update zip 包" IsReadOnly="True"/>
+                    <Button Grid.Column="1" Content="选 zip 包…" Margin="8,0,0,0" Click="OnPickFbUpdateZip"/>
+                </Grid>
+                <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Margin="0,6,0,0"
+                           Text="fastboot update 会自动解压 zip 并按包内脚本刷入所有分区，无需手动选 bat。"/>
+                <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,12,0,0">
+                    <CheckBox x:Name="FbUpdateWipeCheck" Content="清除数据（fastboot -w）" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="FbUpdateDeviceText" FontSize="12" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="未检测"/>
+                    <Button x:Name="FbUpdateDetectBtn" Content="检测 fastboot 设备" Click="OnDetectFbUpdate" VerticalAlignment="Center"/>
+                    <Button x:Name="FbUpdateStartBtn" Content="开始 fastboot update" Style="{StaticResource AccentButtonStyle}"
+                            VerticalAlignment="Center" Click="OnStartFbUpdate" IsEnabled="False"/>
+                </StackPanel>
+                <TextBlock FontSize="11" Margin="0,10,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Text="设备需处于 fastboot 模式（关机后按住 音量下+电源）。会自动解压并刷入全部分区，注意电量保持 30% 以上。"/>
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="4" Margin="0,0,0,12" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <ProgressBar x:Name="ProgressBar" Height="14" Minimum="0" Maximum="100" Value="0"
+                         Visibility="Collapsed" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" x:Name="ProgressText" FontSize="12"
+                       VerticalAlignment="Center" Visibility="Collapsed"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0%"/>
+        </Grid>
+
+
+    </Grid>
+</Page>

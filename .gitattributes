@@ -1,0 +1,18 @@
+* text=auto
+
+# 源码与配置用 CRLF（Windows 项目）
+*.cs    text eol=crlf
+*.xaml  text eol=crlf
+*.csproj text eol=crlf
+*.iss   text eol=crlf
+*.md    text eol=crlf
+
+# shell 脚本必须保持 LF（Linux 下执行）
+*.sh    text eol=lf
+
+# 二进制文件不做换行转换
+*.exe   binary
+*.dll   binary
+*.png   binary
+*.ico   binary
+*.svg   text

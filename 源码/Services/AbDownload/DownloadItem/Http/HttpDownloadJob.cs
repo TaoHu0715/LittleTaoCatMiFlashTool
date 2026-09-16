@@ -1,0 +1,734 @@
+using System.Text.Json;
+using RomExtractor.AbDownload.Connection;
+using RomExtractor.AbDownload.Destination;
+using RomExtractor.AbDownload.DownloadItem;
+using RomExtractor.AbDownload.Exceptions;
+using RomExtractor.AbDownload.Part;
+using RomExtractor.AbDownload.Utils;
+
+namespace RomExtractor.AbDownload.DownloadItem.Http;
+
+/// <summary>下载任务运行所需的宿主环境（对应原版 downloadManager 提供的能力）。</summary>
+public interface IHttpJobHost
+{
+    EmptyFileCreator EmptyFileCreator { get; }
+    SpeedLimiter GlobalSpeedLimiter { get; }
+    bool AppendExtensionToIncompleteDownloads { get; }
+    int DefaultThreadCount { get; }
+    long MinPartSize { get; }
+    int MaxDownloadRetryCount { get; }
+    bool DynamicPartCreationMode { get; }
+    bool UseServerLastModifiedTime { get; }
+}
+
+/// <summary>
+/// HTTP 下载任务（忠实移植自原版 downloaditem/http/HttpDownloadJob.kt）。
+/// 负责：探测服务器 → 建段 → 准备目标文件 → 并发下载（含动态拆分/重试） → 完成改名。
+/// 纯逻辑，不绑定 UI；通过事件向外汇报。
+/// </summary>
+public sealed class HttpDownloadJob
+{
+    public HttpDownloadItem DownloadItem { get; }
+    private readonly IHttpJobHost _host;
+    private readonly HttpDownloaderClient _client;
+
+    private readonly List<RangedPart> _parts = new();
+    private SimpleDownloadDestination? _destination;
+
+    private bool? _supportsConcurrent;
+    private long? _serverLastModified;
+
+    private volatile bool _strictDownload = true;
+    private int _failedDownloadTries;
+    private long _downloadedSizeBeforeRetry;
+
+    private readonly object _partSplitLock = new();
+    private readonly object _partListLock = new();
+    private readonly object _partsStateIoLock = new(); // 串行化断点文件读写，避免 Pause 与后台收尾并发写冲突
+    private readonly Dictionary<long, HttpPartDownloader> _partDownloaders = new();
+    private readonly SpeedLimiter _jobThrottler = new();
+
+    private CancellationTokenSource? _activeCts;
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+
+    public bool IsDownloadActive { get; private set; }
+    public string? LastError { get; private set; }
+
+    /// <summary>进度：0-100。totalLength &lt;= 0 时为 -1。</summary>
+    public event Action<int>? ProgressChanged;
+
+    /// <summary>详细进度（含速度/ETA）。</summary>
+    public event Action<DownloadProgress>? Progress;
+
+    /// <summary>探测到服务器文件名后触发（下载未开始时）。</summary>
+    public event Action<string>? FileNameDetected;
+    /// <summary>状态变化（Downloading/PreparingFile/Retrying/Canceled/Idle/Finished）。</summary>
+    public event Action<DownloadJobStatus>? StatusChanged;
+
+    public HttpDownloadJob(HttpDownloadItem downloadItem, IHttpJobHost host, HttpDownloaderClient client)
+    {
+        DownloadItem = downloadItem;
+        _host = host;
+        _client = client;
+        _jobThrottler.BytesPerSecond(DownloadItem.SpeedLimit);
+    }
+
+    public IReadOnlyList<RangedPart> GetParts()
+    {
+        lock (_partListLock) return _parts.ToList();
+    }
+
+    public long GetDownloadedSize()
+    {
+        lock (_partListLock) return _parts.Sum(p => p.HowMuchProceed());
+    }
+
+    public int GetPercent()
+    {
+        var total = DownloadItem.ContentLength;
+        if (total <= 0) return -1;
+        return (int)Math.Clamp(GetDownloadedSize() * 100 / total, 0, 100);
+    }
+
+    private void InitializeDestination()
+    {
+        if (_destination is not null) return; // 暂停/继续复用同一目标，避免重复打开句柄
+        var outFile = Path.Combine(DownloadItem.Folder, DownloadItem.Name);
+        _destination = new SimpleDownloadDestination(
+            outFile, _host.EmptyFileCreator,
+            _host.AppendExtensionToIncompleteDownloads, DownloadItem.Id);
+    }
+
+    // ==================== 生命周期 ====================
+
+    /// <summary>重置（对齐原版 reset）。</summary>
+    public void Reset()
+    {
+        Pause();
+        ClearPartDownloaderList();
+        lock (_partListLock) _parts.Clear();
+        DownloadItem.ContentLength = IDownloadItem.LengthUnknown;
+        DownloadItem.ServerETag = null;
+        DownloadItem.Status = DownloadStatus.Added;
+        _strictDownload = true;
+        _downloadedSizeBeforeRetry = 0;
+        _destination?.CleanUpJunkFiles();
+        _destination = null;
+        DeletePartsStateFile();
+    }
+
+    /// <summary>开始/恢复下载（对齐原版 resume）。</summary>
+    public async Task ResumeAsync()
+    {
+        AbLog.I("job.ResumeAsync", $"进入 id={DownloadItem.Id} name={DownloadItem.Name}");
+        // 用生命周期锁串行化，保证上一次 Resume 完全退出后新的 Resume 才进入，
+        // 避免暂停/继续竞态导致 IsDownloadActive 误判而卡住。
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        AbLog.I("job.ResumeAsync", "已拿到生命周期锁");
+        try
+        {
+            await ResumeInternalAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            AbLog.I("job.ResumeAsync", "释放生命周期锁");
+            _lifecycleLock.Release();
+        }
+    }
+
+    private async Task ResumeInternalAsync()
+    {
+        if (IsDownloadActive) { AbLog.W("job.ResumeInternal", "已激活，跳过本次"); return; }
+        IsDownloadActive = true;
+        LastError = null;
+        _failedDownloadTries = 0;
+        _downloadedSizeBeforeRetry = 0;
+
+        _activeCts = new CancellationTokenSource();
+        var ct = _activeCts.Token;
+
+        try
+        {
+            InitializeDestination();
+            AbLog.I("job.ResumeInternal", "目标已初始化");
+            await StopAllPartsAsync().ConfigureAwait(false); // 确保上次运行的 parts 已完全停止
+            AbLog.I("job.ResumeInternal", "旧分段已全部停止");
+            if (_parts.Count == 0) LoadPartState();
+            AbLog.I("job.ResumeInternal", $"当前分段数={_parts.Count} 已下载={GetDownloadedSize()} 字节，总长={DownloadItem.ContentLength}");
+
+            if (_parts.Count > 0 && _parts.All(p => p.IsCompleted))
+            {
+                AbLog.I("job.ResumeInternal", "所有分段已完成，直接收尾");
+                OnDownloadFinished();
+                return;
+            }
+
+            await FetchDownloadInfoAndValidateAsync(ct).ConfigureAwait(false);
+            AbLog.I("job.ResumeInternal", $"探测完成 len={DownloadItem.ContentLength} range={_supportsConcurrent}");
+            CreatePartsIfNotCreated();
+            _supportsConcurrent = _parts.Count >= 2 ? true : null;
+            AbLog.I("job.ResumeInternal", $"分段数={_parts.Count}");
+
+            await PrepareDestinationAsync(ct).ConfigureAwait(false);
+            AbLog.I("job.ResumeInternal", "目标文件准备完成");
+            CreatePartDownloaderList();
+            AbLog.I("job.ResumeInternal", "分段下载器已创建");
+
+            DownloadItem.Status = DownloadStatus.Downloading;
+            StatusChanged?.Invoke(new DownloadJobStatus.Resuming());
+            AbLog.I("job.ResumeInternal", "开始并发下载");
+
+            await DownloadAllPartsAsync(ct).ConfigureAwait(false);
+            AbLog.I("job.ResumeInternal", "DownloadAllParts 返回");
+
+            if (GetParts().All(p => p.IsCompleted))
+            {
+                AbLog.I("job.ResumeInternal", "全部完成");
+                OnDownloadFinished();
+            }
+            else if (ct.IsCancellationRequested)
+            {
+                AbLog.W("job.ResumeInternal", "被取消（暂停），保存断点");
+                await StopAllPartsAsync().ConfigureAwait(false);
+                SavePartsState();
+                StatusChanged?.Invoke(new DownloadJobStatus.Canceled(new OperationCanceledException()));
+            }
+            else
+            {
+                LastError = "部分分段未能完成";
+                AbLog.E("job.ResumeInternal", LastError);
+                StatusChanged?.Invoke(new DownloadJobStatus.Canceled(new Exception(LastError)));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            AbLog.W("job.ResumeInternal", "取消异常（暂停），保存断点");
+            await StopAllPartsAsync().ConfigureAwait(false);
+            SavePartsState();
+            StatusChanged?.Invoke(new DownloadJobStatus.Canceled(new OperationCanceledException()));
+        }
+        catch (Exception e)
+        {
+            AbLog.E("job.ResumeInternal 异常", e.ToString());
+            if (e is DownloadValidationException ve && ve.IsCritical())
+            {
+                LastError = e.Message;
+                StatusChanged?.Invoke(new DownloadJobStatus.Canceled(e));
+            }
+            else
+            {
+                DownloadFailedRetryOrPause(e, isInFirstResume: true, ct);
+            }
+        }
+        finally
+        {
+            IsDownloadActive = false;
+        }
+    }
+
+    /// <summary>分段状态持久化文件（固定文件名，与 name 无关，避免探测改名后路径不一致）。</summary>
+    private string? PartsStatePath
+    {
+        get
+        {
+            var folder = DownloadItem.Folder;
+            if (string.IsNullOrEmpty(folder)) return null;
+            return Path.Combine(folder, $".abdm-part-{DownloadItem.Id}.json");
+        }
+    }
+
+    private sealed record PartRecord(long From, long? To, long Current);
+
+    /// <summary>从磁盘恢复分段进度（跨重启断点续传）。</summary>
+    private void LoadPartState()
+    {
+        lock (_partListLock)
+        {
+            _parts.Clear();
+            try
+            {
+                var path = PartsStatePath;
+                if (path is null || !File.Exists(path)) return;
+                List<PartRecord>? list;
+                lock (_partsStateIoLock)
+                    list = JsonSerializer.Deserialize<List<PartRecord>>(File.ReadAllText(path));
+                if (list is null) return;
+                foreach (var r in list)
+                {
+                    if (r.To is { } to && r.Current >= to + 1) continue; // 已完成的段跳过
+                    _parts.Add(new RangedPart(r.From, r.To, r.Current));
+                }
+            }
+            catch (Exception e)
+            {
+                AbLog.E("job.LoadParts", e.Message);
+                _parts.Clear();
+            }
+            if (_parts.Count > 0)
+                AbLog.I("job.LoadParts", $"恢复 {_parts.Count} 段，已下载={_parts.Sum(p => p.HowMuchProceed())} 字节");
+        }
+    }
+
+    /// <summary>保存分段进度到磁盘（暂停时调用）。</summary>
+    private void SavePartsState()
+    {
+        try
+        {
+            var path = PartsStatePath;
+            if (path is null) return;
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            List<RangedPart> parts;
+            lock (_partListLock) parts = _parts.ToList();
+            var records = parts
+                .Where(p => !p.IsCompleted)
+                .Select(p => new PartRecord(p.From, p.To, p.Current))
+                .ToList();
+            // 串行 + 原子写：先写临时文件再替换，避免并发写冲突与半写文件
+            var json = JsonSerializer.Serialize(records);
+            lock (_partsStateIoLock)
+            {
+                var tmp = path + ".tmp";
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, path, overwrite: true);
+            }
+            AbLog.I("job.SaveParts", $"已保存 {records.Count} 段，已下载={records.Sum(r => r.Current - r.From)} 字节");
+        }
+        catch (Exception e) { AbLog.E("job.SaveParts", e.Message); }
+    }
+
+    /// <summary>删除分段状态文件（完成/重置时）。</summary>
+    private void DeletePartsStateFile()
+    {
+        try
+        {
+            var path = PartsStatePath;
+            if (path is null) return;
+            lock (_partsStateIoLock)
+                if (File.Exists(path)) File.Delete(path);
+        }
+        catch { }
+    }
+
+    private void OnDownloadFinished()
+    {
+        try
+        {
+            // 盲段回写最终长度
+            if (DownloadItem.ContentLength == IDownloadItem.LengthUnknown)
+            {
+                var parts = GetParts();
+                if (parts.Count == 1) DownloadItem.ContentLength = parts[0].HowMuchProceed();
+            }
+
+            var lastModified = _serverLastModified;
+            if (_host.UseServerLastModifiedTime && lastModified is { } lm)
+                _destination?.SetLastModified(lm);
+
+            _destination?.OnAllPartsCompleted();
+            DeletePartsStateFile(); // 完成，删除断点状态
+            DownloadItem.Status = DownloadStatus.Completed;
+            DownloadItem.CompleteTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            ProgressChanged?.Invoke(100);
+            StatusChanged?.Invoke(new DownloadJobStatus.Finished());
+        }
+        catch (Exception e)
+        {
+            LastError = e.Message;
+            StatusChanged?.Invoke(new DownloadJobStatus.Canceled(e));
+        }
+    }
+
+    /// <summary>暂停（对齐原版 pause）。立即返回，不阻塞调用线程。</summary>
+    public void Pause()
+    {
+        AbLog.W("job.Pause", $"id={DownloadItem.Id} name={DownloadItem.Name}");
+        try { _activeCts?.Cancel(); } catch { }
+        StopAllParts(); // 只发停止信号，parts 在后台退出
+        SavePartsState(); // 立即保存分段进度（跨重启续传）
+        DownloadItem.Status = DownloadStatus.Paused;
+    }
+
+    // ==================== 探测 ====================
+
+    private async Task FetchDownloadInfoAndValidateAsync(CancellationToken ct)
+    {
+        var response = await _client.TestAsync(DownloadItem, ct).ConfigureAwait(false);
+        if (!response.IsSuccessFul)
+        {
+            var hint = response.StatusCode is 401 or 403 or 404
+                ? "（链接可能已失效/过期，或需要登录、Referer、更换 UA）"
+                : "";
+            AbLog.E("job.FetchInfo",
+                $"探测失败 HTTP {response.StatusCode} {response.Message} | url={DownloadItem.Link}");
+            throw new UnSuccessfulResponseException(response.StatusCode, $"{response.Message}{hint} | {DownloadItem.Link}");
+        }
+
+        ApplyDetectedFileName(response.FileName);
+
+        if (_supportsConcurrent == true && !response.ResumeSupport)
+            throw new ServerResumeSupportChangeException();
+
+        _supportsConcurrent = response.ResumeSupport;
+        _serverLastModified = SafeLastModified(response.LastModified);
+
+        if (response.IsWebPage)
+        {
+            if (DownloadItem.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+            {
+                _strictDownload = false;
+                _supportsConcurrent = false;
+                DownloadItem.ContentLength = IDownloadItem.LengthUnknown;
+                DownloadItem.ServerETag = null;
+            }
+            else
+            {
+                throw new FileChangedException.GotAWebPage();
+            }
+        }
+
+        var totalLength = response.TotalLength;
+        var oldETag = DownloadItem.ServerETag;
+        var newETag = response.Etag;
+
+        if (DownloadItem.ContentLength == IDownloadItem.LengthUnknown)
+        {
+            DownloadItem.ContentLength = totalLength ?? IDownloadItem.LengthUnknown;
+            DownloadItem.ServerETag = newETag;
+        }
+        else
+        {
+            if (totalLength != DownloadItem.ContentLength)
+                throw new FileChangedException.LengthChangedException(DownloadItem.ContentLength, totalLength ?? -1);
+            if (oldETag is not null && newETag is not null && oldETag != newETag)
+                throw new FileChangedException.ETagChangedException(oldETag, newETag);
+        }
+    }
+
+    private static long? SafeLastModified(string? header)
+    {
+        if (string.IsNullOrWhiteSpace(header)) return null;
+        try { return TimeUtil.ConvertLastModifiedHeaderToTimestamp(header); }
+        catch { return null; }
+    }
+
+    /// <summary>探测到更准确的文件名时更新条目名（此时尚未准备目标文件，安全）。</summary>
+    private void ApplyDetectedFileName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var invalid = Path.GetInvalidFileNameChars();
+        var clean = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
+        if (string.IsNullOrWhiteSpace(clean)) return;
+        if (string.Equals(clean, DownloadItem.Name, StringComparison.OrdinalIgnoreCase)) return;
+        DownloadItem.Name = clean;
+        _destination = null; // 目标文件改名，需重建
+        InitializeDestination();
+        FileNameDetected?.Invoke(clean);
+    }
+
+    // ==================== 建段 ====================
+
+    private void CreatePartsIfNotCreated()
+    {
+        lock (_partListLock)
+        {
+            if (_parts.Count > 0) return;
+
+            if (DownloadItem.ContentLength == IDownloadItem.LengthUnknown)
+            {
+                _parts.Add(new RangedPart(0, null, 0));
+            }
+            else if (_supportsConcurrent == true)
+            {
+                var ranges = SplitToRange.Split(DownloadItem.ContentLength, _host.MinPartSize, GetRequestedPartitionCount());
+                foreach (var (from, to) in ranges)
+                    _parts.Add(new RangedPart(from, to, from));
+            }
+            else
+            {
+                var to = DownloadItem.ContentLength - 1;
+                _parts.Add(new RangedPart(0, to >= 0 ? to : null, 0));
+            }
+        }
+    }
+
+    private int GetRequestedPartitionCount() =>
+        Math.Max(1, DownloadItem.PreferredConnectionCount ?? _host.DefaultThreadCount);
+
+    // ==================== 目标文件 ====================
+
+    private async Task PrepareDestinationAsync(CancellationToken ct)
+    {
+        if (_destination is null) return;
+        _destination.OutputSize = _strictDownload && _supportsConcurrent != false
+            ? DownloadItem.ContentLength
+            : IDownloadItem.LengthUnknown;
+
+        StatusChanged?.Invoke(new DownloadJobStatus.PreparingFile(0));
+
+        if (!await _destination.IsDownloadedPartsValid().ConfigureAwait(false))
+        {
+            // 仅当 .dl 断点文件不存在（如被用户删除）时才重置分段进度，否则保留 Current 继续下载
+            if (!File.Exists(_destination.IncompleteFile))
+                lock (_partListLock) foreach (var p in _parts) p.ResetCurrent();
+        }
+
+        await _destination.PrepareFile(p => StatusChanged?.Invoke(new DownloadJobStatus.PreparingFile(p)))
+            .ConfigureAwait(false);
+    }
+
+    // ==================== 并发下载 ====================
+
+    private void CreatePartDownloaderList()
+    {
+        lock (_partListLock)
+        {
+            foreach (var part in _parts) GetOrCreatePartDownloader(part);
+        }
+    }
+
+    private void ClearPartDownloaderList()
+    {
+        lock (_partListLock)
+        {
+            foreach (var part in _parts) DestroyPartDownloader(part);
+        }
+    }
+
+    private HttpPartDownloader GetOrCreatePartDownloader(RangedPart part)
+    {
+        lock (_partDownloaders)
+        {
+            if (_partDownloaders.TryGetValue(part.From, out var existing)) return existing;
+
+            var dest = _destination!;
+            var dl = new HttpPartDownloader(
+                DownloadItem,
+                () => dest.GetWriterFor(part),
+                part,
+                _client,
+                new List<SpeedLimiter> { _host.GlobalSpeedLimiter, _jobThrottler },
+                _strictDownload,
+                _partSplitLock);
+
+            dl.OnTooManyErrors = e => OnPartHaveToManyError(e);
+            part.StatusChanged += status => OnPartStatusChanged(dl, status);
+
+            _partDownloaders[part.From] = dl;
+            return dl;
+        }
+    }
+
+    private void DestroyPartDownloader(RangedPart part)
+    {
+        lock (_partDownloaders) _partDownloaders.Remove(part.From);
+    }
+
+    private Task DownloadAllPartsAsync(CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource();
+        ct.Register(() => tcs.TrySetResult());
+
+        void Check()
+        {
+            if (GetParts().All(p => p.IsCompleted)) tcs.TrySetResult();
+        }
+
+        BeginDownloadParts();
+        Check();
+
+        // 周期检查（应对动态拆分新增的段）+ 速度计算
+        long lastBytes = GetDownloadedSize();
+        var lastTs = DateTime.UtcNow;
+        var timer = new System.Threading.Timer(_ =>
+        {
+            if (ct.IsCancellationRequested) { tcs.TrySetResult(); return; }
+            BeginDownloadParts();
+            var nowBytes = GetDownloadedSize();
+            var now = DateTime.UtcNow;
+            var dt = (now - lastTs).TotalSeconds;
+            var speed = dt > 0.05 ? (nowBytes - lastBytes) / dt : 0;
+            var total = DownloadItem.ContentLength;
+            var eta = speed > 0 && total > 0 ? (total - nowBytes) / speed : 0;
+            ProgressChanged?.Invoke(GetPercent());
+            Progress?.Invoke(new DownloadProgress(GetPercent(), nowBytes, total, speed, eta));
+            lastBytes = nowBytes;
+            lastTs = now;
+            Check();
+        }, null, 500, 500);
+
+        return tcs.Task.ContinueWith(t =>
+        {
+            timer.Dispose();
+            StopAllParts();
+        });
+    }
+
+    private void BeginDownloadParts()
+    {
+        int toCreate;
+        List<RangedPart> inactive;
+        lock (_partDownloaders)
+        {
+            var activeCount = _partDownloaders.Values.Count(d => d.Active);
+            var requested = GetRequestedPartitionCount();
+            toCreate = requested - activeCount;
+            inactive = GetParts().Where(p => !p.IsCompleted &&
+                !(_partDownloaders.TryGetValue(p.From, out var d) && d.Active)).ToList();
+        }
+
+        for (var i = 0; i < toCreate; i++)
+        {
+            HttpPartDownloader? dl = null;
+            RangedPart? newPart = null;
+
+            // 优先未激活的既有段
+            lock (_partDownloaders)
+            {
+                var candidate = inactive.FirstOrDefault(p => !p.IsCompleted &&
+                    !(_partDownloaders.TryGetValue(p.From, out var d) && d.Active));
+                if (candidate is not null)
+                {
+                    inactive.Remove(candidate);
+                    dl = GetOrCreatePartDownloader(candidate);
+                }
+                else if (_supportsConcurrent == true && _host.DynamicPartCreationMode)
+                {
+                    // 动态拆分最大的可拆段
+                    var biggest = _partDownloaders.Values
+                        .Where(d => d.CanBeSplit())
+                        .OrderByDescending(d => d.Part.RemainingLength ?? 0)
+                        .FirstOrDefault();
+                    if (biggest is not null)
+                    {
+                        var split = biggest.SplitPart();
+                        if (split is not null)
+                        {
+                            newPart = split;
+                            lock (_partListLock)
+                            {
+                                _parts.Add(split);
+                                _parts.Sort((a, b) => a.From.CompareTo(b.From));
+                            }
+                            dl = GetOrCreatePartDownloader(split);
+                        }
+                    }
+                }
+            }
+
+            if (dl is null) break;
+            if (dl.Part.IsCompleted) continue;
+            dl.Start();
+        }
+    }
+
+    private void StopAllParts()
+    {
+        List<HttpPartDownloader> list;
+        lock (_partDownloaders) list = _partDownloaders.Values.ToList();
+        foreach (var d in list) d.Stop();
+    }
+
+    private async Task StopAllPartsAsync()
+    {
+        List<HttpPartDownloader> list;
+        lock (_partDownloaders) list = _partDownloaders.Values.ToList();
+        foreach (var d in list) d.Stop();
+        foreach (var d in list)
+        {
+            try { await d.JoinAsync().ConfigureAwait(false); } catch { }
+        }
+    }
+
+    // ==================== 段状态回调 ====================
+
+    private void OnPartStatusChanged(HttpPartDownloader partDownloader, PartDownloadStatus status)
+    {
+        switch (status)
+        {
+            case PartDownloadStatus.Canceled:
+                _destination?.OnPartCancelled(partDownloader.Part);
+                break;
+            case PartDownloadStatus.Completed:
+                _destination?.OnPartCancelled(partDownloader.Part);
+                break;
+        }
+    }
+
+    private void OnPartHaveToManyError(Exception throwable)
+    {
+        if (throwable is DownloadValidationException ve && ve.IsCritical())
+        {
+            Pause();
+            return;
+        }
+        List<HttpPartDownloader> active;
+        lock (_partDownloaders) active = _partDownloaders.Values.Where(d => d.Active).ToList();
+        if (active.Count > 0 && active.All(d => d.Injured()))
+        {
+            DownloadFailedRetryOrPause(throwable, isInFirstResume: false, _activeCts?.Token ?? CancellationToken.None);
+        }
+    }
+
+    // ==================== 重试 ====================
+
+    private void DownloadFailedRetryOrPause(Exception e, bool isInFirstResume, CancellationToken ct)
+    {
+        if (isInFirstResume && _failedDownloadTries == 0)
+        {
+            if (ExceptionUtils.IsNetworkError(e) || ExceptionUtils.IsResponseError(e))
+            {
+                LastError = e.Message;
+                Pause();
+                return;
+            }
+        }
+        if (e is DownloadValidationException ve && ve.IsCritical())
+        {
+            LastError = e.Message;
+            Pause();
+            return;
+        }
+
+        var downloadedSize = GetDownloadedSize();
+        if (downloadedSize > _downloadedSizeBeforeRetry) _failedDownloadTries = 0;
+        else _failedDownloadTries++;
+        _downloadedSizeBeforeRetry = downloadedSize;
+
+        var retriedCount = Math.Max(0, _failedDownloadTries - 1);
+        if (retriedCount < _host.MaxDownloadRetryCount)
+        {
+            _ = RetryAsync(isInFirstResume);
+        }
+        else
+        {
+            LastError = e.Message;
+            StatusChanged?.Invoke(new DownloadJobStatus.Canceled(new TooManyErrorException(e)));
+        }
+    }
+
+    private async Task RetryAsync(bool isInFirstResume)
+    {
+        try
+        {
+            StatusChanged?.Invoke(new DownloadJobStatus.Retrying(PartDownloaderConst.RetryDelay));
+            await StopAllPartsAsync().ConfigureAwait(false);
+            await Task.Delay((int)PartDownloaderConst.RetryDelay).ConfigureAwait(false);
+            IsDownloadActive = false;
+            await ResumeAsync().ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    /// <summary>运行时修改线程数（对齐原版 onPreferredConnectionCountChanged）。</summary>
+    public void OnPreferredConnectionCountChanged()
+    {
+        if (IsDownloadActive) BeginDownloadParts();
+    }
+
+    public void ApplySpeedLimit() => _jobThrottler.BytesPerSecond(DownloadItem.SpeedLimit);
+}
+
+/// <summary>详细进度载荷。</summary>
+public readonly record struct DownloadProgress(
+    int Percent, long DownloadedBytes, long TotalLength, double Speed, double EtaSec);

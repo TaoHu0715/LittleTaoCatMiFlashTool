@@ -1,0 +1,293 @@
+﻿<Page
+    x:Class="RomExtractor.Pages.DownloadPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:RomExtractor.Models"
+    xmlns:services="using:RomExtractor.Services"
+    xmlns:ctl="using:RomExtractor.Controls" NavigationCacheMode="Required">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="下载管理" Style="{StaticResource PageTitleTextStyle}"/>
+
+        <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="16" Margin="0,0,0,12">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="UrlBox" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="36" MaxHeight="120"
+                             VerticalAlignment="Top"
+                             PlaceholderText="https://…/xxx.zip   （单个链接弹窗配置；多个链接每行一个，批量导入）"
+                             TextChanged="OnUrlChanged"/>
+                    <Button Grid.Column="1" x:Name="AddBtn" Margin="8,0,0,0"
+                            Style="{StaticResource AccentButtonStyle}" Click="OnAdd" IsEnabled="False"
+                            VerticalAlignment="Top">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE710;" FontSize="12"/>
+                            <TextBlock Text="添加任务"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <Grid Margin="0,8,0,0" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE8B7;" FontSize="14" VerticalAlignment="Center"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <TextBox Grid.Column="1" x:Name="OutDirBox" IsReadOnly="True" PlaceholderText="默认：下载文件夹\TaoCat\"/>
+                    <Button Grid.Column="2" Content="选择文件夹…" Click="OnPickOutDir"/>
+                    <Button Grid.Column="3" Content="恢复默认" Click="OnResetOutDir"/>
+                </Grid>
+
+                <TextBlock x:Name="HintText" FontSize="11" Margin="0,8,0,0"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Text="单个链接会弹窗配置线程数与保存目录；多个链接（每行一个）批量导入；列表内每个任务可单独改线程；全局可调同时下载数与限速"/>
+
+                <Border Margin="0,10,0,0" Padding="0,4,0,0"
+                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                    <CommandBar Background="Transparent" IsOpen="False" DefaultLabelPosition="Right"
+                                Margin="0,4,0,-6" Padding="0">
+                        <CommandBar.PrimaryCommands>
+                            <AppBarButton Icon="Pause" Label="全部暂停" Click="OnPauseAll"/>
+                            <AppBarButton Icon="Play" Label="全部继续" Click="OnResumeAll"/>
+                            <AppBarSeparator/>
+                            <AppBarButton Icon="Switch" Label="同时下载" Click="OnSetConcurrency"/>
+                            <AppBarButton Icon="Clock" Label="限速" Click="OnSetSpeedLimit"/>
+                            <AppBarButton Icon="Globe" Label="代理" Click="OnSetProxy"/>
+                            <AppBarButton Icon="Delete" Label="清空已完成" Click="OnClearFinished"/>
+                            <AppBarButton Label="清空历史" Click="OnClearHistory">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE81C;"/>
+                                </AppBarButton.Icon>
+                            </AppBarButton>
+                        </CommandBar.PrimaryCommands>
+                        <CommandBar.Content>
+                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                <TextBlock x:Name="ConcurrencyText" FontSize="12"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <TextBlock x:Name="SpeedLimitText" FontSize="12"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <TextBlock x:Name="ProxyText" FontSize="12"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </CommandBar.Content>
+                    </CommandBar>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="2">
+            <Pivot x:Name="DownloadPivot">
+                <PivotItem Header="下载任务">
+                <Grid>
+            <ListView x:Name="TaskList" SelectionMode="None" Background="Transparent"
+                      ScrollViewer.VerticalScrollBarVisibility="Auto"
+                      Padding="0,0,4,0">
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="Padding" Value="0"/>
+                        <Setter Property="Margin" Value="0,0,0,6"/>
+                        <Setter Property="CornerRadius" Value="8"/>
+                        <Setter Property="MinHeight" Value="0"/>
+                    </Style>
+                </ListView.ItemContainerStyle>
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="models:DownloadTask">
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                                CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                          <StackPanel Spacing="8">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- 文件类型图标 -->
+                                <Border Width="42" Height="42" CornerRadius="8" VerticalAlignment="Top"
+                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                    <FontIcon Glyph="{x:Bind IconGlyph, Mode=OneWay}" FontSize="18"
+                                              Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                                </Border>
+
+                                <!-- 主内容 -->
+                                <StackPanel Grid.Column="1" Spacing="6">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{x:Bind FileName, Mode=OneWay}" FontWeight="SemiBold" FontSize="14"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        <Border Grid.Column="1" CornerRadius="10" Padding="9,2" Margin="8,0,0,0"
+                                                Background="{x:Bind StateBgBrush, Mode=OneWay}">
+                                            <TextBlock Text="{x:Bind StateText, Mode=OneWay}" FontSize="11"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{x:Bind StateBrush, Mode=OneWay}"/>
+                                        </Border>
+                                    </Grid>
+
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <TextBlock Text="{x:Bind Speed, Mode=OneWay}" FontSize="12"
+                                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                                        <TextBlock Text="{x:Bind Detail, Mode=OneWay}" FontSize="12"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+
+                                    <ProgressBar Minimum="0" Maximum="100" Height="6" CornerRadius="3"
+                                                 Foreground="{x:Bind StateBrush, Mode=OneWay}"
+                                                 Value="{x:Bind Progress, Mode=OneWay}"/>
+                                </StackPanel>
+
+                                <!-- 操作区 -->
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4"
+                                            VerticalAlignment="Center">
+                                    <NumberBox Value="{x:Bind Workers, Mode=TwoWay}" Minimum="1" Maximum="128"
+                                               SmallChange="1" SpinButtonPlacementMode="Compact" Width="86"
+                                               ValueChanged="OnTaskWorkersChanged"
+                                               ToolTipService.ToolTip="下载线程数"/>
+                                    <Button Click="OnPauseResume" Width="36" Height="36" Padding="0"
+                                            ToolTipService.ToolTip="暂停 / 继续">
+                                        <FontIcon Glyph="{x:Bind PauseResumeGlyph, Mode=OneWay}" FontSize="14"/>
+                                    </Button>
+                                    <Button Click="OnOpenFolder" Width="36" Height="36" Padding="0"
+                                            ToolTipService.ToolTip="打开所在文件夹">
+                                        <FontIcon Glyph="&#xE838;" FontSize="14"/>
+                                    </Button>
+                                    <Button Click="OnSetPriority" Width="36" Height="36" Padding="0"
+                                            ToolTipService.ToolTip="调整优先级">
+                                        <FontIcon Glyph="&#xE74A;" FontSize="14"/>
+                                    </Button>
+                                    <Button Click="OnDelete" Width="36" Height="36" Padding="0"
+                                            ToolTipService.ToolTip="删除任务">
+                                        <FontIcon Glyph="&#xE74D;" FontSize="14"/>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+
+                            <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                     MaxHeight="300">
+                                <Expander.Header>
+                                    <TextBlock Text="分段进度" FontSize="12"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Expander.Header>
+                                <ItemsRepeater ItemsSource="{x:Bind Parts}">
+                                    <ItemsRepeater.ItemTemplate>
+                                        <DataTemplate x:DataType="models:PartInfo">
+                                            <Grid ColumnSpacing="8" Height="22">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="150"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="52"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{x:Bind Label}" FontSize="11"
+                                                           VerticalAlignment="Center"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                                <ProgressBar Grid.Column="1" Minimum="0" Maximum="100"
+                                                             Value="{x:Bind Percent, Mode=OneWay}"
+                                                             Height="4" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="2" Text="{x:Bind PercentText, Mode=OneWay}"
+                                                           FontSize="11" HorizontalAlignment="Right"
+                                                           VerticalAlignment="Center"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsRepeater.ItemTemplate>
+                                </ItemsRepeater>
+                            </Expander>
+                          </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+
+            <!-- 空状态 -->
+            <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Spacing="10" IsHitTestVisible="False">
+                <FontIcon Glyph="&#xE896;" FontSize="44"
+                          Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                <TextBlock Text="还没有下载任务" FontSize="15" FontWeight="SemiBold"
+                           HorizontalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <TextBlock Text="在上方粘贴链接，点击「添加任务」开始下载" FontSize="12"
+                           HorizontalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+            </StackPanel>
+                </Grid>
+                </PivotItem>
+
+                <PivotItem Header="下载历史">
+                <Grid>
+                    <ListView x:Name="HistoryList" SelectionMode="None" Background="Transparent"
+                              ScrollViewer.VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="0"/>
+                                <Setter Property="Margin" Value="0,0,0,6"/>
+                                <Setter Property="CornerRadius" Value="8"/>
+                                <Setter Property="MinHeight" Value="0"/>
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="services:DownloadHistoryRecord">
+                                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                                        CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="4">
+                                            <TextBlock Text="{x:Bind FileName}" FontWeight="SemiBold" FontSize="14"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                                <TextBlock Text="{x:Bind SizeText}" FontSize="12"
+                                                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                                                <TextBlock Text="{x:Bind CompletedText}" FontSize="12"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                            </StackPanel>
+                                            <TextBlock Text="{x:Bind DestPath}" FontSize="11" TextTrimming="CharacterEllipsis"
+                                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="打开文件夹" VerticalAlignment="Center"
+                                                Click="OnOpenHistoryFolder"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <StackPanel x:Name="HistoryEmpty" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Spacing="10" IsHitTestVisible="False" Visibility="Collapsed">
+                        <FontIcon Glyph="&#xE896;" FontSize="44"
+                                  Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                        <TextBlock Text="还没有下载记录" FontSize="15" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock Text="下载完成的任务会记录在这里" FontSize="12"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    </StackPanel>
+                </Grid>
+                </PivotItem>
+            </Pivot>
+        </Grid>
+    </Grid>
+</Page>

@@ -1,0 +1,290 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using RomExtractor.Services;
+
+namespace RomExtractor.Pages;
+
+public sealed partial class SettingsPage : Page
+{
+    private bool _loading;
+
+    public SettingsPage()
+    {
+        InitializeComponent();
+        LoadTheme();
+        LoadRetentionPolicy();
+        RefreshLogStats();
+        BuildAboutInfo();
+        BuildLicenses();
+    }
+
+    private void OnPageLoaded(object sender, RoutedEventArgs e) { }
+
+    #region 日志管理
+
+    private void RefreshLogStats()
+    {
+        var dir = EncryptedLogger.LogDir;
+        LogPathText.Text = dir;
+        try
+        {
+            var files = Directory.GetFiles(dir, "session_*.log");
+            var totalSize = files.Sum(f => new FileInfo(f).Length);
+            var sizeStr = totalSize > 1024 * 1024
+                ? $"{totalSize / 1024.0 / 1024.0:F1} MB"
+                : $"{totalSize / 1024.0:F0} KB";
+            LogStatsText.Text = $"{files.Length} 个文件，共 {sizeStr}";
+        }
+        catch
+        {
+            LogStatsText.Text = "无法读取";
+        }
+    }
+
+    private void LoadRetentionPolicy()
+    {
+        _loading = true;
+        try
+        {
+            var days = AppSettings.LogRetentionDays;
+            for (int i = 0; i < RetentionDaysBox.Items.Count; i++)
+            {
+                if ((RetentionDaysBox.Items[i] as ComboBoxItem)?.Tag?.ToString() == days.ToString())
+                {
+                    RetentionDaysBox.SelectedIndex = i;
+                    break;
+                }
+            }
+        }
+        catch { RetentionDaysBox.SelectedIndex = 2; }
+        _loading = false;
+    }
+
+    private void OnRetentionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        var tag = (RetentionDaysBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "30";
+        try
+        {
+            AppSettings.LogRetentionDays = int.Parse(tag);
+        }
+        catch { }
+    }
+
+    private async void OnCleanNow(object sender, RoutedEventArgs e)
+    {
+        var dir = EncryptedLogger.LogDir;
+        int deleted = 0;
+        long freed = 0;
+
+        try
+        {
+            foreach (var f in Directory.GetFiles(dir, "session_*.log"))
+            {
+                var size = new FileInfo(f).Length;
+                File.Delete(f);
+                freed += size;
+                deleted++;
+            }
+        }
+        catch { }
+
+        RefreshLogStats();
+
+        var dialog = new ContentDialog
+        {
+            Title = "清理完成",
+            Content = $"已删除 {deleted} 个日志文件，释放 {(freed / 1024.0):F0} KB 空间",
+            CloseButtonText = "确定",
+            XamlRoot = XamlRoot
+        };
+        await dialog.ShowAsync();
+    }
+
+    private async void OnOpenLogFolder(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await Windows.System.Launcher.LaunchUriAsync(new Uri(EncryptedLogger.LogDir));
+        }
+        catch { }
+    }
+
+    #endregion
+
+    private void LoadTheme()
+    {
+        _loading = true;
+        var root = App.MainWindowInstance?.Content as FrameworkElement;
+        if (root is null) { _loading = false; return; }
+        ThemeBox.SelectedIndex = root.RequestedTheme switch
+        {
+            ElementTheme.Light => 1,
+            ElementTheme.Dark => 2,
+            _ => 0
+        };
+        _loading = false;
+    }
+
+    private void OnThemeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        var root = App.MainWindowInstance?.Content as FrameworkElement;
+        if (root is null) return;
+        var tag = (ThemeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        root.RequestedTheme = tag switch
+        {
+            "light" => ElementTheme.Light,
+            "dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+        try
+        {
+            AppSettings.Theme = tag ?? AppSettings.DefaultTheme;
+        }
+        catch { }
+    }
+
+    private void BuildAboutInfo()
+    {
+        Brush sec = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        var ver = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0";
+
+        AddInfoRow(AboutStack, "版本", ver);
+        AddInfoRow(AboutStack, "运行时", ".NET 8 / WinUI 3 (Windows App SDK)");
+        AddInfoRow(AboutStack, "运行模式", DetectRunMode());
+    }
+
+    private static string DetectRunMode()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        if (File.Exists(Path.Combine(baseDir, "unins000.exe"))
+            || baseDir.StartsWith(programFiles, StringComparison.OrdinalIgnoreCase)
+            || baseDir.StartsWith(programFilesX86, StringComparison.OrdinalIgnoreCase))
+        {
+            return "安装版 (Installed)";
+        }
+        return "便携版 (Portable)";
+    }
+
+    private void OnOpenNotices(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var md = Path.Combine(AppContext.BaseDirectory, "THIRD-PARTY-NOTICES.md");
+            if (File.Exists(md))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(md) { UseShellExecute = true });
+                return;
+            }
+            var dir = Path.Combine(AppContext.BaseDirectory, "licenses");
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void BuildLicenses()
+    {
+        Brush sec = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        Brush ter = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
+        Brush stroke = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
+
+        var items = new (string Name, string License, string Url)[]
+        {
+            ("Windows App SDK (WinUI 3)", "MIT License — © Microsoft Corporation", "https://github.com/microsoft/microsoft-ui-xaml"),
+            (".NET Runtime", "MIT License — © .NET Foundation and Contributors", "https://github.com/dotnet/runtime"),
+            ("Android SDK Platform Tools (fastboot / adb)", "Apache License 2.0 / Android SDK License — © Google LLC", "https://developer.android.com/tools/releases/platform-tools"),
+            ("scrcpy", "Apache License 2.0 — © Genymobile", "https://github.com/Genymobile/scrcpy"),
+            ("FFmpeg", "LGPL / GPL — © FFmpeg Project", "https://ffmpeg.org"),
+            ("SDL2", "zlib License — © Sam Lantinga / SDL Team", "https://github.com/libsdl-org/SDL"),
+            ("SQLite3", "Public Domain — © D. Richard Hipp", "https://www.sqlite.org"),
+            ("e2fsprogs / mke2fs", "GPLv2+ — © Theodore Ts'o", "https://github.com/tytso/e2fsprogs"),
+            ("F2FS tools / make_f2fs", "GPLv2 — © Samsung Electronics", "https://android.googlesource.com/platform/external/f2fs-tools"),
+            ("libusb", "LGPLv2.1", "https://github.com/libusb/libusb"),
+            ("libwinpthread", "LGPL — © MinGW", "https://sourceforge.net/projects/mingw-w64"),
+            ("AB Download Manager", "Apache License 2.0 — © amir1376", "https://github.com/amir1376/ab-download-manager"),
+            ("Magisk / magiskboot", "GPL-3.0 — © topjohnwu", "https://github.com/topjohnwu/Magisk"),
+            ("Magisk Alpha", "GPL-3.0 — © vvb2060", "https://github.com/vvb2060/Magisk"),
+            ("KitsuneMagisk (Magisk Delta)", "GPL-3.0 — © HuskyDG / KitsuneMagisk", "https://github.com/Jordan231111/KitsuneMagisk"),
+            ("KernelSU (ksud / ksuinit / LKM)", "GPL-3.0 — © tiann", "https://github.com/tiann/KernelSU"),
+            ("SukiSU-Ultra", "GPL-3.0 — © SukiSU Team", "https://github.com/SukiSU-Ultra/SukiSU-Ultra"),
+            ("ReSukiSU", "GPL-3.0 — © ReSukiSU Team", "https://github.com/ReSukiSU/ReSukiSU"),
+            ("KernelPatch (kptools / kpimg)", "GPL-2.0 — © bmax121", "https://github.com/bmax121/KernelPatch"),
+            ("APatch", "GPL-3.0 — © bmax121", "https://github.com/bmax121/APatch"),
+            ("payload-dumper-go", "Apache License 2.0 — © ssut", "https://github.com/ssut/payload-dumper-go"),
+            ("AOSP partition_tools (lpunpack / lpdumps / simg2img)", "Apache License 2.0 — © AOSP", "https://android.googlesource.com/platform/system/extras/"),
+            ("BusyBox (busybox-w32)", "GPL-2.0 — © BusyBox / Rob Landley et al.", "https://github.com/rmyorston/busybox-w32"),
+            ("AnyBase Kernel", "GPL-3.0 — © xingguangcuican6666", "https://github.com/xingguangcuican6666/ABK_repo"),
+            ("BoringSSL", "ISC — © Google", "https://boringssl.googlesource.com/boringssl"),
+            ("Expat XML Parser", "MIT License", "https://github.com/libexpat/libexpat"),
+            ("Brotli", "MIT License — © Brotli Authors", "https://github.com/google/brotli"),
+            ("ICU", "Unicode License V3 — © Unicode / IBM", "https://icu.unicode.org"),
+            ("Qualcomm QDL 工具 (fh_loader / QSaharaServer)", "专有 — © Qualcomm Technologies, Inc.", "https://www.qualcomm.com"),
+            ("OPLUS USB Driver", "专有 — © OPPO / OnePlus", "https://www.oppo.com"),
+            ("Inno Setup", "Inno Setup License — © Jordan Russell", "https://jrsoftware.org/isinfo.php"),
+        };
+
+        foreach (var item in items)
+        {
+            AddLicenseEntry(LicensesStack, item.Name, item.License, item.Url);
+        }
+    }
+
+    private static void AddInfoRow(StackPanel parent, string label, string value)
+    {
+        Brush sec = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(80) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        row.Children.Add(new TextBlock
+        {
+            Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = sec
+        });
+        var val = new TextBlock
+        {
+            Text = value, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        };
+        Grid.SetColumn(val, 1);
+        row.Children.Add(val);
+        parent.Children.Add(row);
+    }
+
+    private void AddLicenseEntry(StackPanel parent, string name, string license, string url)
+    {
+        Brush sec = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        Brush ter = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
+        Brush stroke = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
+
+        if (parent.Children.Count > 0)
+        {
+            parent.Children.Add(new Border
+            {
+                Height = 1, Background = stroke, Margin = new Thickness(0, 0, 0, 10)
+            });
+        }
+
+        parent.Children.Add(new TextBlock
+        {
+            Text = name, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 2)
+        });
+        parent.Children.Add(new TextBlock
+        {
+            Text = license, FontSize = 11, Foreground = sec,
+            Margin = new Thickness(0, 0, 0, 2)
+        });
+        parent.Children.Add(new HyperlinkButton
+        {
+            Content = url, NavigateUri = new Uri(url), FontSize = 10,
+            Foreground = ter, Padding = new Thickness(0), Margin = new Thickness(0, 0, 0, 2),
+            HorizontalAlignment = HorizontalAlignment.Left
+        });
+    }
+}

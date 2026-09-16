@@ -1,0 +1,23 @@
+# ---- 构建产物 ----
+**/bin/
+**/obj/
+app/
+
+# ---- 安装包（体积大，不入库）----
+安装包/*.exe
+
+# ---- IDE / 用户配置 ----
+.vs/
+*.user
+*.suo
+*.userprefs
+
+# ---- 日志 / 临时 ----
+*.log
+*.tmp
+*.bak
+
+# ---- 系统文件 ----
+Thumbs.db
+desktop.ini
+.DS_Store
