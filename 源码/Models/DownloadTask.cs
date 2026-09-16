@@ -71,8 +71,13 @@ public sealed class DownloadTask : INotifyPropertyChanged
         {
             var v = Math.Clamp(value, 1, 128);
             if (_workers == v) return;
-            _workers = value;
-            if (Job is not null && Job.IsDownloadActive) OnProp();
+            _workers = v;
+            if (Job is not null)
+            {
+                Job.DownloadItem.PreferredConnectionCount = v;
+                if (Job.IsDownloadActive) Job.OnPreferredConnectionCountChanged();
+                OnProp();
+            }
         }
     }
 
