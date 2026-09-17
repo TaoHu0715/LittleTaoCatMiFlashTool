@@ -45,7 +45,8 @@ public abstract class HttpDownloaderClient
         try
         {
             var response = await HeadAsync(credentials, rangeStart, rangeEnd, ct).ConfigureAwait(false);
-            if (response.IsSuccessFul && response.TotalLength != rangeLength)
+            // 确认返回 206 Partial Content 且总长 != 256 才算真正支持 Range
+            if (response.IsSuccessFul && response.IsPartial && response.TotalLength != rangeLength)
                 return response;
             last = response;
         }
@@ -68,8 +69,9 @@ public abstract class HttpDownloaderClient
             if (ExceptionUtils.IsNormalCancellation(e)) throw;
         }
 
-        // 3) HEAD 被拒（403/405 等）时，改用真实 Range GET 兜底（部分服务器不允许 HEAD）
-        if (last is null || last.StatusCode is 400 or 403 or 405 or 501)
+        // 3) HEAD 被拒（403/405 等）或 HEAD 返回 200（重定向丢失 Range 等）时，改用真实 Range GET 兜底
+        if (last is null || last.StatusCode is 400 or 403 or 405 or 501
+            || (last.IsSuccessFul && !last.IsPartial))
         {
             try
             {
