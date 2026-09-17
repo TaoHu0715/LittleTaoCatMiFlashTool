@@ -258,6 +258,17 @@ public sealed partial class MainWindow : Window
             var holder = FindElement(Nav, "ButtonHolderGrid");
             if (holder is { Visibility: not Visibility.Collapsed })
                 holder.Visibility = Visibility.Collapsed;
+            // 只折叠子级不够：其父 PaneToggleButtonGrid 的行高（40px）仍然占位，要一起折叠
+            if (holder?.Parent is FrameworkElement parentGrid &&
+                parentGrid.Visibility is not Visibility.Collapsed)
+                parentGrid.Visibility = Visibility.Collapsed;
+
+            // PaneContentGrid 模板默认顶部 margin 3px，清掉
+            if (FindElement(Nav, "PaneContentGrid") is FrameworkElement pane)
+            {
+                var m = pane.Margin;
+                if (m.Top > 0) pane.Margin = new Thickness(m.Left, 0, m.Right, m.Bottom);
+            }
 
             if (FindElement(Nav, "MenuItemsHost") is ListView menu)
                 menu.Padding = new Thickness(menu.Padding.Left, 0, menu.Padding.Right, Math.Max(menu.Padding.Bottom, 4));
