@@ -252,6 +252,8 @@ public sealed partial class FileManagerPage : Page
             var name = match.Groups[7].Value;
 
             if (string.IsNullOrEmpty(name)) continue;
+            // ls 自带的「当前目录(.)」「上级(..)」条目：页面有上级按钮和地址栏，列出来纯属噪音
+            if (name == "." || name == "..") continue;
 
             // 去掉符号链接目标（-> 后面的部分）
             var arrowIdx = name.IndexOf(" -> ");
