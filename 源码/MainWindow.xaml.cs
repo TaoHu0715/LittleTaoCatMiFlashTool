@@ -79,7 +79,14 @@ public sealed partial class MainWindow : Window
         {
             var toggle = FindElement(Nav, "TogglePaneButton");
             if (toggle != null) toggle.Visibility = Visibility.Collapsed;
+            CollapsePaneButtonHolder();
         };
+        // ButtonHolderGrid 可能在 Loaded 之后才实例化（窗格模板延迟），延迟再兜一次；操作幂等
+        _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, async () =>
+        {
+            await Task.Delay(300);
+            CollapsePaneButtonHolder();
+        });
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var appWindow = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd));
@@ -237,6 +244,25 @@ public sealed partial class MainWindow : Window
             if (result != null) return result;
         }
         return null;
+    }
+
+    /// <summary>
+    /// 折叠 NavigationView 模板里容纳返回/汉堡按钮的占位行（ButtonHolderGrid）。
+    /// 返回按钮设 Collapsed 后它仍保留约 44px 高度，侧边栏菜单上方会多出一截空白。
+    /// 顺手把菜单宿主（MenuItemsHost，模板里是 ListView）的顶部内边距清掉，让菜单项紧贴品牌行。
+    /// </summary>
+    private void CollapsePaneButtonHolder()
+    {
+        try
+        {
+            var holder = FindElement(Nav, "ButtonHolderGrid");
+            if (holder is { Visibility: not Visibility.Collapsed })
+                holder.Visibility = Visibility.Collapsed;
+
+            if (FindElement(Nav, "MenuItemsHost") is ListView menu)
+                menu.Padding = new Thickness(menu.Padding.Left, 0, menu.Padding.Right, Math.Max(menu.Padding.Bottom, 4));
+        }
+        catch { }
     }
 
     private void OnNavLoaded(object sender, RoutedEventArgs e)
