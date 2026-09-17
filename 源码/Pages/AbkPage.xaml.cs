@@ -37,6 +37,8 @@ public sealed partial class AbkPage : Page
         "RomExtractor", "abk_artifacts");
 
     private bool _loadingSettings;
+    /// <summary>模块缓存恢复/刷新重建进行中：此期间的勾选回调不允许写缓存（_modules 尚不完整，写入=截断缓存）。</summary>
+    private bool _restoringModules;
     private bool _kernelTouched;
     private bool _syncing;
 
@@ -1001,6 +1003,9 @@ public sealed partial class AbkPage : Page
 
     private void SaveModulesCache()
     {
+        // 恢复勾选的半途 _modules 还不完整，此时的保存会把缓存截断成部分模块
+        // （用户勾选排在前部时每次重启都被截断，表现为「重新打开就是初始状态/只剩前几个」）—— 恢复完再统一保存
+        if (_restoringModules) return;
         try
         {
             var dir = Path.GetDirectoryName(AbkModulesCachePath)!;
@@ -1067,6 +1072,7 @@ public sealed partial class AbkPage : Page
             var json = File.ReadAllText(AbkModulesCachePath);
             var obj = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(json);
             if (obj is null) return;
+            _restoringModules = true; // 恢复期间拦住 SaveModulesCache：半途写入 = 缓存截断
             if (obj.TryGetValue("catalog_url", out var urlObj) && urlObj is System.Text.Json.JsonElement urlEl && urlEl.GetString() is { Length: > 0 } url)
                 ModuleCatalogUrl.Text = url;
             if (obj.TryGetValue("modules", out var modObj) && modObj is System.Text.Json.JsonElement modEl && modEl.ValueKind == System.Text.Json.JsonValueKind.Array)
@@ -1158,15 +1164,17 @@ public sealed partial class AbkPage : Page
                     }
                     m.SetChildrenExpanded(true);
                 }
-                UpdateModulesPreview(); // 顺带把旧格式缓存升级为新格式（children 补 repo_url）
+                _restoringModules = false; // 恢复完成，_modules 已是全量，此处允许保存（顺带把旧格式升级为新格式）
+                UpdateModulesPreview();
             }
-        }
-        catch (Exception ex)
-        {
-            // 缓存损坏不能静默 —— 用户勾选丢失却查不到原因
-            try { EncryptedLogger.Log("WARN", "ABK-Cache", $"加载模块缓存失败: {ex.Message}"); } catch { }
-            try { Logs.Log("warn", "[!] 模块缓存加载失败（已忽略，可点「刷新模块」重新拉取）"); } catch { }
-        }
+            }
+            catch (Exception ex)
+            {
+                // 缓存损坏不能静默 —— 用户勾选丢失却查不到原因
+                try { EncryptedLogger.Log("WARN", "ABK-Cache", $"加载模块缓存失败: {ex.Message}"); } catch { }
+                try { Logs.Log("warn", "[!] 模块缓存加载失败（已忽略，可点「刷新模块」重新拉取）"); } catch { }
+            }
+            finally { _restoringModules = false; }
     }
 
     private void OnAndroidBoxChanged(object sender, SelectionChangedEventArgs e)
@@ -1365,6 +1373,7 @@ public sealed partial class AbkPage : Page
                 m => m,
                 StringComparer.Ordinal);
 
+            _restoringModules = true; // 重建期间不写缓存（_modules 不完整）
             _modules.Clear();
             foreach (var item in catalog.Modules)
             {
@@ -1388,6 +1397,7 @@ public sealed partial class AbkPage : Page
                 }
                 _modules.Add(vm);
             }
+            _restoringModules = false;
             ModulesHost.ItemsSource = null;
             ModulesHost.ItemsSource = _modules;
             ModulesHint.Text = $"目录「{catalog.Name}」共 {_modules.Count} 个模块。普通模块勾选后以 module:仓库URL;阶段 提交；模块集点「展开子模块」选具体子模块，以 set:仓库#子模块;阶段 提交。阶段均可多选，多个用 | 分隔";
