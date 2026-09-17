@@ -238,36 +238,81 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 折叠 NavigationView 模板里容纳返回/汉堡按钮的占位行（ButtonHolderGrid）及其父行
-    /// （PaneToggleButtonGrid，40px），并清掉菜单宿主顶部内边距——否则品牌与菜单之间隔着一大截空白。
-    /// 模板实例化时机不定（冷启动可能晚于任何固定延迟），挂 LayoutUpdated 持续重试，成功后用标志短路（零开销）。
+    /// 压缩 NavigationView 窗格顶部：折叠返回/汉堡按钮占位行（ButtonHolderGrid）及其父行
+    /// （PaneToggleButtonGrid，40px），清各容器顶部 margin/padding——否则品牌与菜单之间隔着空白。
+    /// 模板各部分实例化时机不定，按元素各自重试（各自标志短路），全部完成后再停。
     /// </summary>
-    private bool _paneHolderCollapsed;
+    private bool _holderCollapsed, _paneMarginCleared, _menuPaddingCleared;
 
     private void CollapsePaneButtonHolder(object sender, object e)
     {
-        if (_paneHolderCollapsed) return;
         try
         {
-            var holder = FindElement(Nav, "ButtonHolderGrid");
-            if (holder is null) return; // 模板还没实例化，等下次布局
-
-            if (holder.Visibility is not Visibility.Collapsed)
-                holder.Visibility = Visibility.Collapsed;
-            if (holder.Parent is FrameworkElement parentGrid &&
-                parentGrid.Visibility is not Visibility.Collapsed)
-                parentGrid.Visibility = Visibility.Collapsed;
-
-            if (FindElement(Nav, "PaneContentGrid") is FrameworkElement pane)
+            // 真凶：PaneContentGrid 第 2 行定义 MinHeight=40（= PaneToggleButtonHeight），
+            // 行内按钮全部折叠后它仍把行撑在 40px。NavigationView 内部（模板应用、显示模式
+            // 更新）会反复把它写回，只清一次会被打回——挂在 LayoutUpdated 上每次布局事件
+            // 重新压平，稳定后只是两个属性读，开销可忽略。
+            var paneContent = FindElement(Nav, "PaneContentGrid") as Microsoft.UI.Xaml.Controls.Grid;
+            if (paneContent is not null && paneContent.RowDefinitions.Count > 2 &&
+                (paneContent.RowDefinitions[2].MinHeight != 0 || paneContent.RowDefinitions[2].Height.Value != 0))
             {
-                var m = pane.Margin;
-                if (m.Top > 0) pane.Margin = new Thickness(m.Left, 0, m.Right, m.Bottom);
+                paneContent.RowDefinitions[2].Height = new GridLength(0);
+                paneContent.RowDefinitions[2].MinHeight = 0;
             }
 
-            if (FindElement(Nav, "MenuItemsHost") is ListView menu)
-                menu.Padding = new Thickness(menu.Padding.Left, 0, menu.Padding.Right, Math.Max(menu.Padding.Bottom, 4));
+            if (!_holderCollapsed)
+            {
+                var holder = FindElement(Nav, "ButtonHolderGrid");
+                if (holder is not null)
+                {
+                    if (holder.Visibility is not Visibility.Collapsed)
+                        holder.Visibility = Visibility.Collapsed;
+                    if (holder.Parent is FrameworkElement parentGrid &&
+                        parentGrid.Visibility is not Visibility.Collapsed)
+                        parentGrid.Visibility = Visibility.Collapsed;
 
-            _paneHolderCollapsed = true; // 全部完成，后续布局事件直接短路
+                    // 行 2 里还有个模板无名 Grid 包着按钮们，一并折叠（视觉状态按名字定位，够不着无名元素）
+                    if (paneContent is not null)
+                    {
+                        foreach (var child in paneContent.Children.OfType<FrameworkElement>())
+                        {
+                            if (child is Microsoft.UI.Xaml.Controls.Grid g &&
+                                string.IsNullOrEmpty(child.GetValue(Microsoft.UI.Xaml.FrameworkElement.NameProperty) as string) &&
+                                Microsoft.UI.Xaml.Controls.Grid.GetRow(g) == 2)
+                            {
+                                g.Visibility = Visibility.Collapsed;
+                                g.Height = 0;
+                            }
+                        }
+                    }
+                    _holderCollapsed = true;
+                }
+            }
+
+            if (!_paneMarginCleared && paneContent is not null)
+            {
+                var m = paneContent.Margin;
+                paneContent.Margin = new Thickness(m.Left, 0, m.Right, m.Bottom);
+                _paneMarginCleared = true;
+            }
+
+            // 菜单宿主及其外层 ScrollViewer 的顶部内边距都可能晚于首次布局才就绪，各自持续重试
+            if (!_menuPaddingCleared)
+            {
+                var menu = FindElement(Nav, "MenuItemsHost") as ListView;
+                if (menu is not null)
+                {
+                    menu.Padding = new Thickness(menu.Padding.Left, 0, menu.Padding.Right, Math.Max(menu.Padding.Bottom, 4));
+                    if (menu.Parent is FrameworkElement sv)
+                    {
+                        var sm = sv.Margin;
+                        if (sm.Top > 0) sv.Margin = new Thickness(sm.Left, 0, sm.Right, sm.Bottom);
+                        if (sv is Microsoft.UI.Xaml.Controls.Control sc && sc.Padding.Top > 0)
+                            sc.Padding = new Thickness(sc.Padding.Left, 0, sc.Padding.Right, sc.Padding.Bottom);
+                    }
+                    _menuPaddingCleared = true;
+                }
+            }
         }
         catch { }
     }
