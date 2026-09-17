@@ -343,7 +343,9 @@ public sealed partial class EdlPage : Page
             {
                 EdlComTools.LoadProgrammer(com, programmer, log, ct);
                 var si = EdlComTools.ReadStorageInfo(com, _memoryName, log, ct);
-                var gp = EdlComTools.ReadGpt(com, _memoryName, _sectorSize, log, ct);
+                // 按设备回报的物理分区数读 GPT（UFS 6 个 LUN 就别去戳 7/8，只会刷一屏吓人的报错）
+                var gp = EdlComTools.ReadGpt(com, _memoryName, _sectorSize, log, ct,
+                    Math.Max(1, si?.PhysicalPartitions ?? 8));
                 return (si, gp);
             }, ct);
 

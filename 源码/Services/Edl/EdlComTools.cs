@@ -23,8 +23,10 @@ public static class EdlComTools
 
     /// <summary>
     /// 实时枚举当前实际连接的 9008 设备的 COM 口（VID_05C6 & PID_9008/9006/900E）。
-    /// 读的是实时 PnP 设备树（Win32_SerialPort），设备一拔出立刻消失。
+    /// 读的是实时 PnP 设备树，设备一拔出立刻消失。
     /// 不能用注册表 Enum\USB —— 那是历史记录，设备拔出后 PortName 仍残留，会报出幽灵串口。
+    /// ⚠️ 必须查 Win32_PnPEntity 而不是 Win32_SerialPort：实机（dada，QDLoader 驱动）实测
+    /// qcusbser 串口只出现在 PnPEntity，Win32_SerialPort 整类为空，用后者永远检测不到设备。
     /// </summary>
     public static List<(string Port, string Desc)> ListEdlComPorts()
     {
@@ -32,14 +34,16 @@ public static class EdlComTools
         try
         {
             using var searcher = new ManagementObjectSearcher(
-                "SELECT DeviceID, Description, PNPDeviceID FROM Win32_SerialPort");
+                "SELECT Name, PNPDeviceID FROM Win32_PnPEntity");
             foreach (var o in searcher.Get())
             {
                 var pnp = o["PNPDeviceID"] as string ?? "";
                 if (!IsEdlPnpId(pnp)) continue;
-                if (o["DeviceID"] is not string port || string.IsNullOrWhiteSpace(port)) continue;
-                var desc = o["Description"] as string ?? "Qualcomm 9008";
-                list.Add((port, $"{desc} ({port})"));
+                // 名称形如 "Qualcomm HS-USB QDLoader 9008 (COM10)"
+                var name = o["Name"] as string ?? "Qualcomm 9008";
+                var m = Regex.Match(name, @"\((COM\d+)\)", RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+                list.Add((m.Groups[1].Value, name));
             }
         }
         catch { }
@@ -260,12 +264,14 @@ public static class EdlComTools
         return new EdlStorageInfo(type.Length > 0 ? type : "未知", vendor, model, total, serial, physical);
     }
 
-    /// <summary>读完整分区表（各 LUN 的 GPT）。memoryName + 扇区大小由调用方按设备类型传入。</summary>
+    /// <summary>读完整分区表（各 LUN 的 GPT）。memoryName + 扇区大小由调用方按设备类型传入；
+    /// maxLun 用设备回报的 num_physical（默认 8 兜底）——超读不存在的 LUN 只会刷一屏吓人的报错。</summary>
     public static List<EdlPartitionItem> ReadGpt(string comPort, string memoryName, int sectorSize,
-        Action<string> log, CancellationToken ct = default)
+        Action<string> log, CancellationToken ct = default, int maxLun = 8)
     {
         var exe = Path.Combine(ToolDir, "fh_loader.exe");
         if (!File.Exists(exe)) { log($"[!] 缺少 fh_loader.exe"); return new(); }
+        maxLun = Math.Clamp(maxLun, 1, 8);
 
         var work = MakeWorkDir();
         List<EdlPartitionItem> result;
@@ -273,17 +279,17 @@ public static class EdlComTools
         {
             var xml = Path.Combine(work, "read_luns.xml");
             var sb = new StringBuilder("<?xml version=\"1.0\" ?>\n<data>\n");
-            for (var lun = 0; lun < 8; lun++)
+            for (var lun = 0; lun < maxLun; lun++)
                 sb.Append($"  <program SECTOR_SIZE_IN_BYTES=\"{sectorSize}\" filename=\"lun{lun}_head.bin\" label=\"LUN{lun}\" physical_partition_number=\"{lun}\" start_sector=\"0\" num_partition_sectors=\"128\"/>\n");
             sb.Append("</data>\n");
             File.WriteAllText(xml, sb.ToString());
-            log($"[EDL] 读取分区表：{memoryName} / {sectorSize}B 扇区（8 个 LUN × 128 扇区）");
+            log($"[EDL] 读取分区表：{memoryName} / {sectorSize}B 扇区（{maxLun} 个 LUN × 128 扇区）");
 
             var arg = $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt --convertprogram2read --sendxml=\"{xml}\" --search_path=\"{work}\"";
             Run(exe, arg, work, 90000, ct);
 
             result = new List<EdlPartitionItem>();
-            for (var lun = 0; lun < 8; lun++)
+            for (var lun = 0; lun < maxLun; lun++)
             {
                 var bin = Path.Combine(work, $"lun{lun}_head.bin");
                 if (!File.Exists(bin)) { log($"[EDL] LUN{lun}: 未读到数据（停止）"); break; }
