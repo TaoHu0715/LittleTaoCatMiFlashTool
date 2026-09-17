@@ -53,7 +53,7 @@
                         </StackPanel>
                         <TextBlock x:Name="LoginText" FontSize="12" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   Text="点击「登录 GitHub」后会显示一组设备码，浏览器打开 github.com/login/device 输入该码并确认即可，工具会自动完成登录"/>
+                                   Text="点「登录 GitHub」获取设备码，到 github.com/login/device 输入并确认即可，登录自动完成"/>
                         <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
                             <TextBlock Text="代理" FontSize="12" VerticalAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -69,7 +69,7 @@
                             <Button x:Name="SyncBtn" Content="同步上游" Visibility="Collapsed" Click="OnSyncUpstream"/>
                         </StackPanel>
                         <Expander HorizontalAlignment="Stretch" Margin="0,10,0,0"
-                                  Header="高级：使用 PAT 令牌登录（Device Flow 不可用时）">
+                                  Header="高级：PAT 令牌登录（Device Flow 不可用时）">
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -123,7 +123,8 @@
                             </Grid.RowDefinitions>
 
                             <StackPanel Grid.Row="0" Grid.Column="0">
-                                <TextBlock Text="内核分支（GKI 线，非系统 Android 版本）" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="内核分支" Style="{StaticResource Fl}"
+                                           ToolTipService.ToolTip="GKI 线，非系统 Android 版本"/>
                                 <ComboBox x:Name="AndroidBox" SelectionChanged="OnAndroidBoxChanged">
                                     <ComboBoxItem Content="android12" Tag="android12"/>
                                     <ComboBoxItem Content="android13" Tag="android13"/>
@@ -143,7 +144,7 @@
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="0" Grid.Column="2">
-                                <TextBlock Text="内核子版本号（KMI 子版本）" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="KMI 子版本" Style="{StaticResource Fl}"/>
                                 <ComboBox x:Name="SubLevelBox" SelectionChanged="OnSubLevelChanged"/>
                             </StackPanel>
 
@@ -244,7 +245,7 @@
                             </Expander>
 
                             <Expander Grid.Row="6" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
-                                      Header="高级：安全补丁 / 修订（默认 lts 与 r11，检测设备后自动填真实值）">
+                                      Header="高级：安全补丁 / 修订" ToolTipService.ToolTip="默认 lts 与 r11，检测设备后自动填真实值">
                                 <Grid ColumnSpacing="10" Margin="0,6,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
@@ -263,7 +264,7 @@
                             </Expander>
 
                             <Expander Grid.Row="7" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
-                                      Header="外部模块（ABK 仓库 abk-modules.json，勾选后随内核编译集成）">
+                                      Header="外部模块（勾选后随内核编译集成）" ToolTipService.ToolTip="模块目录来自 ABK 仓库 abk-modules.json">
                                 <StackPanel Margin="0,6,0,0">
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <TextBlock Text="模块目录" Style="{StaticResource Fl}" VerticalAlignment="Center"/>
@@ -557,7 +558,7 @@
                 <!-- ③ 运行 -->
                 <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
                     <StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,0,4">
                             <TextBlock Text="③ 构建运行" Style="{StaticResource Sh}" VerticalAlignment="Center"/>
                             <Button x:Name="RefreshBtn" Content="刷新运行" Click="OnRefreshRuns"/>
                             <Button x:Name="LoadDetailBtn" Content="加载详情" Click="OnLoadRunDetail" FontSize="11"/>
@@ -566,6 +567,21 @@
                             <TextBlock x:Name="PollText" FontSize="12" VerticalAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text=""/>
                         </StackPanel>
+                        <Grid Margin="0,0,0,8" x:Name="BuildProgressGrid" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="BuildProgressLabel" Grid.Column="0" FontSize="11"
+                                       VerticalAlignment="Center" Margin="0,0,8,0"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="步骤"/>
+                            <ProgressBar x:Name="BuildProgress" Grid.Column="1" Minimum="0" Maximum="100"
+                                         Height="4" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="BuildProgressText" Grid.Column="2" FontSize="11"
+                                       VerticalAlignment="Center" Margin="8,0,0,0"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0%"/>
+                        </Grid>
                         <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -628,8 +644,7 @@
                             Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
                             VerticalScrollMode="Auto" HorizontalScrollMode="Disabled"
                             ZoomMode="Disabled">
-                        <TextBlock x:Name="StepsText" FontFamily="Cascadia Mono,Consolas"
-                                   FontSize="11" TextWrapping="Wrap"/>
+                        <StackPanel x:Name="StepsPanel" Spacing="0"/>
                     </ScrollViewer>
                         </Grid>
                     </StackPanel>

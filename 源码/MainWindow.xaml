@@ -29,18 +29,24 @@
                         IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
                         OpenPaneLength="248" AlwaysShowHeader="False">
             <NavigationView.MenuItems>
+                <!-- 分组头用小号灰字按功能分区，13 个入口找起来不再是一列长龙 -->
+                <NavigationViewItemHeader Content="设备" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <NavigationViewItem Content="设备详情" Tag="deviceinfo">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="CellPhone"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="投屏控制" Tag="scrcpy">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="View"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
+
+                <NavigationViewItemHeader Content="应用与文件" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <NavigationViewItem Content="应用管理" Tag="apps">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Manage"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="文件管理" Tag="filemanager">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Document"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
+
+                <NavigationViewItemHeader Content="固件获取" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <NavigationViewItem Content="链接解析" Tag="links">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Link"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
@@ -50,6 +56,8 @@
                 <NavigationViewItem Content="下载管理" Tag="downloads">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Download"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
+
+                <NavigationViewItemHeader Content="刷机" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <NavigationViewItem Content="小米线刷" Tag="flash">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Setting"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
@@ -62,18 +70,14 @@
                 <NavigationViewItem Content="分区读取" Tag="fastboot_read">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="OpenFile"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
+
+                <NavigationViewItemHeader Content="Root · 内核" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <NavigationViewItem Content="Root 专区" Tag="patch">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Repair"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Tag="abk">
+                <!-- 作者署名在 ABK 页面标题里，侧边栏只留短名避免截断 -->
+                <NavigationViewItem Content="ABK 内核编译" Tag="abk">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Globe"/></NavigationViewItem.Icon>
-                    <NavigationViewItem.Content>
-                        <TextBlock TextWrapping="NoWrap" TextTrimming="CharacterEllipsis">
-                            <Run Text="AnyBase Kernel"/>
-                            <Run Text=" · 作者 xingguangcuican6666" FontSize="11"
-                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                        </TextBlock>
-                    </NavigationViewItem.Content>
                 </NavigationViewItem>
             </NavigationView.MenuItems>
 
