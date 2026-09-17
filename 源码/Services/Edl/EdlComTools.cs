@@ -446,6 +446,41 @@ public static class EdlComTools
         var num = BitConverter.ToUInt32(d, baseOff + 80);
         var esz = BitConverter.ToUInt32(d, baseOff + 84);
         if (esz < 128 || num == 0 || num > 4096) return list;
+        var backupLba = (long)BitConverter.ToUInt64(d, baseOff + 32);
+
+        // 把 GPT 本体也列为两个分区（对齐主流 9008 工具与小米 rawprogram 的同名约定）：
+        // gpt_mainN = 起始 6 扇区（保护 MBR + 主表，4096B 扇区即 24KB），
+        // gpt_backupN = 末 5 扇区（备份表，20KB，起点 = 头里的 BackupLBA - 4）。
+        // 救砖刷分区表用的就是这两个名字（gpt_main0.bin / gpt_backup0.bin）。
+        if (backupLba > 5)
+        {
+            list.Add(new EdlPartitionItem
+            {
+                Name = $"gpt_backup{lun}",
+                PhysicalPartition = lun,
+                FirstLba = backupLba - 4,
+                LastLba = backupLba,
+                StartSector = backupLba - 4,
+                NumSectors = 5,
+                FlashSectorSize = sectorSize,
+                SizeBytes = 5L * sectorSize,
+                IsSelected = false,
+                Source = "gpt",
+            });
+        }
+        list.Insert(0, new EdlPartitionItem
+        {
+            Name = $"gpt_main{lun}",
+            PhysicalPartition = lun,
+            FirstLba = 0,
+            LastLba = 5,
+            StartSector = 0,
+            NumSectors = 6,
+            FlashSectorSize = sectorSize,
+            SizeBytes = 6L * sectorSize,
+            IsSelected = false,
+            Source = "gpt",
+        });
 
         var entOff = (long)entryLba * sectorSize;
         for (var i = 0; i < num; i++)
