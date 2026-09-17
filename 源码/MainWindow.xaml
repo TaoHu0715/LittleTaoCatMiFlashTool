@@ -12,22 +12,22 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <Grid x:Name="AppTitleBar" Grid.Row="0" Height="36" Background="Transparent"/>
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Height="36" Background="Transparent">
+            <!-- 品牌随 ExtendsContentIntoTitleBar 顶进标题栏行；IsHitTestVisible=False 保证整行仍可拖拽 -->
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                        HorizontalAlignment="Left" Margin="14,0,0,0" IsHitTestVisible="False">
+                <Image Source="Assets/icon.png" Width="22" Height="22" VerticalAlignment="Center"/>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="LittleTaoCatMi" FontSize="12" FontWeight="SemiBold"/>
+                    <TextBlock Text="FlashTool" FontSize="10" Margin="0,-2,0,0"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </StackPanel>
+            </StackPanel>
+        </Grid>
 
         <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left"
                         IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
                         OpenPaneLength="248" AlwaysShowHeader="False">
-            <!-- 品牌放窗格顶部官方槽位：ButtonHolder 折叠后品牌直接顶到窗格顶端，下方紧跟菜单项（不再有夹层空白） -->
-            <NavigationView.PaneHeader>
-                <StackPanel Orientation="Horizontal" Spacing="8" Margin="14,6,0,10">
-                    <Image Source="Assets/icon.png" Width="24" Height="24" VerticalAlignment="Center"/>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="LittleTaoCatMi" FontSize="12" FontWeight="SemiBold"/>
-                        <TextBlock Text="FlashTool" FontSize="10" Margin="0,-2,0,0"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    </StackPanel>
-                </StackPanel>
-            </NavigationView.PaneHeader>
             <NavigationView.MenuItems>
                 <NavigationViewItem Content="设备详情" Tag="deviceinfo">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="CellPhone"/></NavigationViewItem.Icon>
