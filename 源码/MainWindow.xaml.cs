@@ -75,18 +75,9 @@ public sealed partial class MainWindow : Window
         Nav.IsPaneOpen = true;
         Nav.PaneClosing += (_, e) => e.Cancel = true;
 
-        Nav.Loaded += (_, _) =>
-        {
-            var toggle = FindElement(Nav, "TogglePaneButton");
-            if (toggle != null) toggle.Visibility = Visibility.Collapsed;
-            CollapsePaneButtonHolder();
-        };
-        // ButtonHolderGrid 可能在 Loaded 之后才实例化（窗格模板延迟），延迟再兜一次；操作幂等
-        _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, async () =>
-        {
-            await Task.Delay(300);
-            CollapsePaneButtonHolder();
-        });
+        // NavigationView 模板实例化时机不定（冷启动可能晚于 Loaded+延迟），挂 LayoutUpdated 持续重试；
+        // _paneHolderCollapsed 短路后每次布局事件只剩一个 bool 判断，无开销
+        Nav.LayoutUpdated += CollapsePaneButtonHolder;
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var appWindow = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd));
@@ -247,23 +238,26 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 折叠 NavigationView 模板里容纳返回/汉堡按钮的占位行（ButtonHolderGrid）。
-    /// 返回按钮设 Collapsed 后它仍保留约 44px 高度，侧边栏菜单上方会多出一截空白。
-    /// 顺手把菜单宿主（MenuItemsHost，模板里是 ListView）的顶部内边距清掉，让菜单项紧贴品牌行。
+    /// 折叠 NavigationView 模板里容纳返回/汉堡按钮的占位行（ButtonHolderGrid）及其父行
+    /// （PaneToggleButtonGrid，40px），并清掉菜单宿主顶部内边距——否则品牌与菜单之间隔着一大截空白。
+    /// 模板实例化时机不定（冷启动可能晚于任何固定延迟），挂 LayoutUpdated 持续重试，成功后用标志短路（零开销）。
     /// </summary>
-    private void CollapsePaneButtonHolder()
+    private bool _paneHolderCollapsed;
+
+    private void CollapsePaneButtonHolder(object sender, object e)
     {
+        if (_paneHolderCollapsed) return;
         try
         {
             var holder = FindElement(Nav, "ButtonHolderGrid");
-            if (holder is { Visibility: not Visibility.Collapsed })
+            if (holder is null) return; // 模板还没实例化，等下次布局
+
+            if (holder.Visibility is not Visibility.Collapsed)
                 holder.Visibility = Visibility.Collapsed;
-            // 只折叠子级不够：其父 PaneToggleButtonGrid 的行高（40px）仍然占位，要一起折叠
-            if (holder?.Parent is FrameworkElement parentGrid &&
+            if (holder.Parent is FrameworkElement parentGrid &&
                 parentGrid.Visibility is not Visibility.Collapsed)
                 parentGrid.Visibility = Visibility.Collapsed;
 
-            // PaneContentGrid 模板默认顶部 margin 3px，清掉
             if (FindElement(Nav, "PaneContentGrid") is FrameworkElement pane)
             {
                 var m = pane.Margin;
@@ -272,6 +266,8 @@ public sealed partial class MainWindow : Window
 
             if (FindElement(Nav, "MenuItemsHost") is ListView menu)
                 menu.Padding = new Thickness(menu.Padding.Left, 0, menu.Padding.Right, Math.Max(menu.Padding.Bottom, 4));
+
+            _paneHolderCollapsed = true; // 全部完成，后续布局事件直接短路
         }
         catch { }
     }
