@@ -131,6 +131,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
         get => _progress;
         set
         {
+            if (_progress == value) return; // 引擎 500ms 一跳，没变就别刷 6 个属性通知
             _progress = value;
             OnProp();
             OnProp(nameof(State));
@@ -541,7 +542,8 @@ public sealed class DownloadTask : INotifyPropertyChanged
             if (u.Percent >= 0)
             {
                 Progress = u.Percent;
-                Status = $"下载中 {u.Percent}%";
+                var st = $"下载中 {u.Percent}%";
+                if (Status != st) Status = st;
             }
             _downloadedBytes = u.DownloadedBytes;
             _totalBytes = u.TotalLength;
@@ -551,14 +553,15 @@ public sealed class DownloadTask : INotifyPropertyChanged
             Speed = u.Speed > 0 ? $"▼ {u.Speed / 1e6:0.0} MB/s" : "";
             var total = u.TotalLength > 0 ? Fmt(u.TotalLength) : "?";
             var done = Fmt(u.DownloadedBytes);
-            Detail = u.EtaSec > 0 && u.Speed > 0
+            var detail = u.EtaSec > 0 && u.Speed > 0
                 ? $"{done} / {total} · 剩余 {TimeSpan.FromSeconds(u.EtaSec):hh\\:mm\\:ss}"
                 : $"{done} / {total}";
+            if (Detail != detail) Detail = detail;
             UpdateParts();
         });
     }
 
-    /// <summary>把引擎分段快照同步到 UI（供展开查看每段进度）。</summary>
+    /// <summary>把引擎分段快照同步到 UI（供展开查看每段进度）。有变化的段才发通知。</summary>
     private void UpdateParts()
     {
         if (Job is null) return;
@@ -573,10 +576,13 @@ public sealed class DownloadTask : INotifyPropertyChanged
         {
             for (var i = 0; i < jobParts.Count; i++)
             {
-                Parts[i].From = jobParts[i].From;
-                Parts[i].To = jobParts[i].To;
-                Parts[i].Current = jobParts[i].Current;
-                Parts[i].Refresh();
+                var p = Parts[i];
+                var src = jobParts[i];
+                if (p.From == src.From && p.To == src.To && p.Current == src.Current) continue;
+                p.From = src.From;
+                p.To = src.To;
+                p.Current = src.Current;
+                p.Refresh();
             }
         }
     }

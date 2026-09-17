@@ -69,20 +69,27 @@ public sealed class EdlPartitionItem : INotifyPropertyChanged
         }
     }
 
-    /// <summary>选中时整行高亮（半透明强调色），让勾选状态更明显。</summary>
+    /// <summary>选中时整行高亮（半透明强调色），让勾选状态更明显。刷子静态缓存——
+    /// 上百行的列表勾选时频繁触发，每次新建刷子纯属浪费（主题切换后沿用旧色，可忽略）。</summary>
     public Microsoft.UI.Xaml.Media.Brush RowBackground
     {
         get
         {
             if (!IsSelected || IsHeader) return TransparentBrush;
-            try
+            if (_accentBrush is null)
             {
-                var c = (Windows.UI.Color)Microsoft.UI.Xaml.Application.Current.Resources["SystemAccentColor"];
-                return new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(48, c.R, c.G, c.B));
+                try
+                {
+                    var c = (Windows.UI.Color)Microsoft.UI.Xaml.Application.Current.Resources["SystemAccentColor"];
+                    _accentBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(48, c.R, c.G, c.B));
+                }
+                catch { return TransparentBrush; }
             }
-            catch { return TransparentBrush; }
+            return _accentBrush;
         }
     }
+
+    private static Microsoft.UI.Xaml.Media.Brush? _accentBrush;
 
     private static readonly Microsoft.UI.Xaml.Media.Brush TransparentBrush =
         new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);

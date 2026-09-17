@@ -243,6 +243,18 @@ public sealed partial class MainWindow : Window
     /// 模板各部分实例化时机不定，按元素各自重试（各自标志短路），全部完成后再停。
     /// </summary>
     private bool _holderCollapsed, _paneMarginCleared, _menuPaddingCleared;
+    private Microsoft.UI.Xaml.Controls.Grid? _paneContentGridCache;
+
+    /// <summary>LayoutUpdated 每次布局都会来（列表滚动时频率很高），缓存窗格 Grid 避免每次全树 FindElement；
+    /// 模板重实例化时旧元素 Parent 会变 null，那时再重找。</summary>
+    private Microsoft.UI.Xaml.Controls.Grid? PaneContentGrid()
+    {
+        var g = _paneContentGridCache;
+        if (g is not null && g.Parent is not null) return g;
+        g = FindElement(Nav, "PaneContentGrid") as Microsoft.UI.Xaml.Controls.Grid;
+        _paneContentGridCache = g;
+        return g;
+    }
 
     private void CollapsePaneButtonHolder(object sender, object e)
     {
@@ -252,7 +264,7 @@ public sealed partial class MainWindow : Window
             // 行内按钮全部折叠后它仍把行撑在 40px。NavigationView 内部（模板应用、显示模式
             // 更新）会反复把它写回，只清一次会被打回——挂在 LayoutUpdated 上每次布局事件
             // 重新压平，稳定后只是两个属性读，开销可忽略。
-            var paneContent = FindElement(Nav, "PaneContentGrid") as Microsoft.UI.Xaml.Controls.Grid;
+            var paneContent = PaneContentGrid();
             if (paneContent is not null && paneContent.RowDefinitions.Count > 2 &&
                 (paneContent.RowDefinitions[2].MinHeight != 0 || paneContent.RowDefinitions[2].Height.Value != 0))
             {
