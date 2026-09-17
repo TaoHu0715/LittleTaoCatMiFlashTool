@@ -8,6 +8,7 @@ using System.Threading;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using RomExtractor.Services;
 using RomExtractor.Models;
 
@@ -1016,7 +1017,7 @@ public sealed partial class AbkPage : Page
                     ["is_module_set"] = m.IsModuleSet,
                     ["checked"] = m.Checked,
                 };
-                // 模块集的子模块勾选状态
+                // 模块集的子模块勾选状态（repo_url 必须写 —— Load 侧用它恢复子模块）
                     if (m.IsModuleSet && m.Children.Count > 0)
                     {
                         var children = new List<Dictionary<string, object>>();
@@ -1028,6 +1029,7 @@ public sealed partial class AbkPage : Page
                             children.Add(new Dictionary<string, object>
                             {
                                 ["name"] = c.Name,
+                                ["repo_url"] = c.RepoUrl,
                                 ["stages"] = stages,
                             });
                         }
@@ -1050,7 +1052,11 @@ public sealed partial class AbkPage : Page
             };
             File.WriteAllText(AbkModulesCachePath, System.Text.Json.JsonSerializer.Serialize(obj));
         }
-        catch { }
+        catch (Exception ex)
+        {
+            // 缓存写失败不能静默 —— 用户勾选会莫名丢失，必须留痕
+            try { EncryptedLogger.Log("WARN", "ABK-Cache", $"保存模块缓存失败: {ex.Message}"); } catch { }
+        }
     }
 
     private void LoadModulesCache()
@@ -1068,57 +1074,68 @@ public sealed partial class AbkPage : Page
                 _modules.Clear();
                 var stageLookup = new Dictionary<(string moduleName, string stageName), bool>();
                 var childLookup = new Dictionary<string, List<Dictionary<string, object>>>();
+                var skipped = 0;
                 foreach (var el in modEl.EnumerateArray())
                 {
-                    var name = el.GetProperty("name").GetString() ?? "";
-                    var version = el.TryGetProperty("version", out var vEl) ? vEl.GetString() ?? "" : "";
-                    var desc = el.TryGetProperty("description", out var dEl) ? dEl.GetString() ?? "" : "";
-                    var repo = el.GetProperty("repo_url").GetString() ?? "";
-                    var isSet = el.TryGetProperty("is_module_set", out var sEl) && sEl.GetBoolean();
-                    var checked_ = el.TryGetProperty("checked", out var cEl) && cEl.GetBoolean();
-                    // 解析阶段
-                    var stages = new Dictionary<string, bool>();
-                    if (el.TryGetProperty("stages", out var stEl) && stEl.ValueKind == System.Text.Json.JsonValueKind.Object)
-                        foreach (var p in stEl.EnumerateObject())
-                            stages[p.Name] = p.Value.GetBoolean();
-                    // 解析子模块
-                    var childrenData = new List<Dictionary<string, object>>();
-                    if (el.TryGetProperty("children", out var chEl) && chEl.ValueKind == System.Text.Json.JsonValueKind.Array)
-                        foreach (var ch in chEl.EnumerateArray())
+                    try
+                    {
+                        // 全字段容错读取：缓存里任何一条残缺都只跳过该条，不能中断整批恢复
+                        string GetS(string k) => el.TryGetProperty(k, out var x) && x.ValueKind == System.Text.Json.JsonValueKind.String ? x.GetString() ?? "" : "";
+                        var name = GetS("name");
+                        var repo = GetS("repo_url");
+                        if (name.Length == 0 || repo.Length == 0) { skipped++; continue; }
+                        var version = GetS("version");
+                        var desc = GetS("description");
+                        var isSet = el.TryGetProperty("is_module_set", out var sEl) && sEl.ValueKind == System.Text.Json.JsonValueKind.True;
+                        var checked_ = el.TryGetProperty("checked", out var cEl) && cEl.GetBoolean();
+                        // 解析阶段
+                        var stages = new Dictionary<string, bool>();
+                        if (el.TryGetProperty("stages", out var stEl) && stEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+                            foreach (var p in stEl.EnumerateObject())
+                                stages[p.Name] = p.Value.GetBoolean();
+                        // 解析子模块
+                        var childrenData = new List<Dictionary<string, object>>();
+                        if (el.TryGetProperty("children", out var chEl) && chEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                            foreach (var ch in chEl.EnumerateArray())
+                            {
+                                var chName = ch.TryGetProperty("name", out var cn) && cn.ValueKind == System.Text.Json.JsonValueKind.String ? cn.GetString() ?? "" : "";
+                                if (chName.Length == 0) continue;
+                                var chRepo = ch.TryGetProperty("repo_url", out var cr) && cr.ValueKind == System.Text.Json.JsonValueKind.String ? cr.GetString() ?? "" : "";
+                                var chStages = new Dictionary<string, bool>();
+                                if (ch.TryGetProperty("stages", out var chStEl) && chStEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+                                    foreach (var p in chStEl.EnumerateObject())
+                                        chStages[p.Name] = p.Value.GetBoolean();
+                                childrenData.Add(new Dictionary<string, object> { ["name"] = chName, ["repo_url"] = chRepo, ["stages"] = chStages });
+                            }
+                        // 构造 ModuleVm
+                        var item = new GhModuleItem
                         {
-                            var chName = ch.GetProperty("name").GetString() ?? "";
-                            var chRepo = ch.GetProperty("repo_url").GetString() ?? "";
-                            var chStages = new Dictionary<string, bool>();
-                            if (ch.TryGetProperty("stages", out var chStEl) && chStEl.ValueKind == System.Text.Json.JsonValueKind.Object)
-                                foreach (var p in chStEl.EnumerateObject())
-                                    chStages[p.Name] = p.Value.GetBoolean();
-                            childrenData.Add(new Dictionary<string, object> { ["name"] = chName, ["repo_url"] = chRepo, ["stages"] = chStages });
+                            Name = name,
+                            Version = version,
+                            Description = desc,
+                            RepoUrl = repo,
+                            Kind = isSet ? "module_set" : "module",
+                        };
+                        var vm = new ModuleVm(item, UpdateModulesPreview);
+                        // 恢复普通模块阶段
+                        if (!isSet)
+                        {
+                            foreach (var s in vm.StageOptions)
+                                if (stages.TryGetValue(s.Hint, out var on)) s.Checked = on;
                         }
-                    // 构造 ModuleVm
-                    var item = new GhModuleItem
-                    {
-                        Name = name,
-                        Version = version,
-                        Description = desc,
-                        RepoUrl = repo,
-                        Kind = isSet ? "module_set" : "module",
-                    };
-                    var vm = new ModuleVm(item, UpdateModulesPreview);
-                    // 恢复普通模块阶段
-                    if (!isSet)
-                    {
-                        foreach (var s in vm.StageOptions)
-                            if (stages.TryGetValue(s.Hint, out var on)) s.Checked = on;
-                        vm.Checked = checked_;
+                        _modules.Add(vm);
+                        vm.RestoreCheckedSilently(checked_); // 静默恢复，模块集不走 setter（会覆盖子模块阶段细调）
+                        // 子模块稍后恢复
+                        if (isSet && childrenData.Count > 0)
+                            childLookup[name] = childrenData;
                     }
-                    _modules.Add(vm);
-                    // 子模块稍后恢复
-                    if (isSet && childrenData.Count > 0)
-                        childLookup[name] = childrenData;
+                    catch { skipped++; } // 单条残缺跳过，继续恢复其余模块
                 }
                 ModulesHost.ItemsSource = null;
                 ModulesHost.ItemsSource = _modules;
-                ModulesHint.Text = $"已从缓存加载 {_modules.Count} 个模块。";
+                ModulesHint.Text = skipped > 0
+                    ? $"已从缓存加载 {_modules.Count} 个模块（{skipped} 条残缺记录已跳过）。"
+                    : $"已从缓存加载 {_modules.Count} 个模块。";
                 // 恢复子模块
                 foreach (var m in _modules)
                 {
@@ -1126,10 +1143,12 @@ public sealed partial class AbkPage : Page
                     foreach (var ch in chList)
                     {
                         var chName = ch["name"].ToString()!;
+                        var chRepo = ch.TryGetValue("repo_url", out var cr) ? cr?.ToString() ?? "" : "";
                         var chStages = (Dictionary<string, bool>)ch["stages"];
                         var childItem = new GhModuleSetChild
                         {
                             Name = chName,
+                            RepoUrl = chRepo,
                             SupportedStages = new List<string>(chStages.Keys),
                         };
                         var childVm = new ModuleSetChildVm(childItem, UpdateModulesPreview);
@@ -1139,10 +1158,15 @@ public sealed partial class AbkPage : Page
                     }
                     m.SetChildrenExpanded(true);
                 }
-                UpdateModulesPreview();
+                UpdateModulesPreview(); // 顺带把旧格式缓存升级为新格式（children 补 repo_url）
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            // 缓存损坏不能静默 —— 用户勾选丢失却查不到原因
+            try { EncryptedLogger.Log("WARN", "ABK-Cache", $"加载模块缓存失败: {ex.Message}"); } catch { }
+            try { Logs.Log("warn", "[!] 模块缓存加载失败（已忽略，可点「刷新模块」重新拉取）"); } catch { }
+        }
     }
 
     private void OnAndroidBoxChanged(object sender, SelectionChangedEventArgs e)
@@ -1334,11 +1358,35 @@ public sealed partial class AbkPage : Page
                 ? OfficialModuleCatalogUrl
                 : ModuleCatalogUrl.Text.Trim();
             var catalog = await GitHubService.FetchModuleCatalogAsync(url, CancellationToken.None);
+
+            // 快照当前勾选状态（含模块集子模块），刷新后按 名称+仓库 匹配恢复，不再清零
+            var prev = _modules.ToDictionary(
+                m => m.Name + "\n" + m.RepoUrl,
+                m => m,
+                StringComparer.Ordinal);
+
             _modules.Clear();
             foreach (var item in catalog.Modules)
             {
                 if (string.IsNullOrWhiteSpace(item.RepoUrl)) continue;
-                _modules.Add(new ModuleVm(item, UpdateModulesPreview));
+                var vm = new ModuleVm(item, UpdateModulesPreview);
+                if (prev.TryGetValue(vm.Name + "\n" + vm.RepoUrl, out var old))
+                {
+                    if (!vm.IsModuleSet)
+                    {
+                        foreach (var s in vm.StageOptions)
+                            foreach (var os in old.StageOptions)
+                                if (os.Hint == s.Hint) s.Checked = os.Checked;
+                    }
+                    else
+                    {
+                        // 直接搬运已拉取的子模块（保留阶段细调），再静默恢复勾选
+                        foreach (var c in old.Children) vm.Children.Add(c);
+                        if (vm.Children.Count > 0) vm.SetChildrenExpanded(true);
+                    }
+                    vm.RestoreCheckedSilently(old.Checked);
+                }
+                _modules.Add(vm);
             }
             ModulesHost.ItemsSource = null;
             ModulesHost.ItemsSource = _modules;
@@ -1461,6 +1509,7 @@ public sealed partial class AbkPage : Page
             var runs = await GitHubService.ListRunsAsync(_client, _login, ct: cts.Token);
             _runs.Clear();
             _runs.AddRange(runs);
+            RunsList.ItemsSource = null;
             RunsList.ItemsSource = _runs;
             Logs.Log("info", $"[*] 共 {runs.Count} 个自定义内核构建运行（含 OnePlus）");
             if (runs.Count > 0) RunsList.SelectedIndex = 0;
@@ -1491,9 +1540,10 @@ public sealed partial class AbkPage : Page
             _runSeq++;
             Trace($"OnRunSelected 已停轮询 (seq={_runSeq})");
             _currentRun = RunsList.SelectedItem as GhRun;
-            if (_currentRun is null) { Trace("OnRunSelected 无选中退出"); return; }
+            if (_currentRun is null) { Trace("OnRunSelected 无选中退出"); BuildProgressGrid.Visibility = Visibility.Collapsed; return; }
             // ★ PollText.Text 是纯 TextBlock，所有历史版本修改它都没问题
             PollText.Text = $"运行 #{_currentRun.Id} · {_currentRun.Status} · {_currentRun.Conclusion ?? ""}";
+            BuildProgressGrid.Visibility = Visibility.Collapsed;
             if (_currentRun.Status is "queued" or "in_progress" or "waiting")
             {
                 _timer.Start();
@@ -1535,7 +1585,6 @@ public sealed partial class AbkPage : Page
     private async Task LoadStepsAsync(CancellationToken ct = default)
     {
         if (_client is null || _currentRun is null) return;
-        // 序号检查：切换运行后，旧轮询/旧详情请求的续体不得再写 UI（并发 UI 更新是 0x8007007A 布局崩溃的元凶）
         var seq = _runSeq;
         try
         {
@@ -1543,86 +1592,208 @@ public sealed partial class AbkPage : Page
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(30));
             var jobs = await GitHubService.GetRunJobsAsync(_client, _login, _currentRun.Id, cts.Token);
-            var sb = new System.Text.StringBuilder();
             GhJob? liveJob = null;
+            int totalStepsAll = 0, doneStepsAll = 0;
             foreach (var j in jobs)
             {
-                var total = j.Steps.Count;
-                var done = j.Steps.Count(s => s.Status == "completed");
-                sb.AppendLine($"[{j.Name} · {j.Status}{(j.Conclusion is null ? "" : " · " + j.Conclusion)}] 步骤 {done}/{total}");
-                foreach (var s in j.Steps)
-                {
-                    if (s.Status is "completed" or "in_progress")
-                    {
-                        sb.AppendLine($"   {s.Status}  {s.Name}{(s.Conclusion is null ? "" : " · " + s.Conclusion)}");
-                    }
-                }
+                totalStepsAll += j.Steps.Count;
+                doneStepsAll += j.Steps.Count(s => s.Status == "completed");
                 if (liveJob is null && j.Status == "in_progress") liveJob = j;
             }
+            if (_runSeq == seq)
+            {
+                var pct = totalStepsAll > 0 ? (int)(doneStepsAll * 100L / totalStepsAll) : 0;
+                BuildProgress.Value = pct;
+                BuildProgressText.Text = $"{pct}%";
+                BuildProgressLabel.Text = $"步骤 {doneStepsAll}/{totalStepsAll}";
+                BuildProgressGrid.Visibility = Visibility.Visible;
+            }
             _liveJobUrl = liveJob?.HtmlUrl ?? "";
+            string liveLog = "";
             if (liveJob is not null)
             {
                 try
                 {
                     ct.ThrowIfCancellationRequested();
-                    var log = await GitHubService.GetJobLogAsync(_client, _login, liveJob.Id, maxLines: 120, ct: cts.Token);
-                    if (log.Length > 0)
-                    {
-                        var lines = log.Split('\n').Length;
-                        sb.AppendLine();
-                        sb.AppendLine($"--- 实时日志（{liveJob.Name}，最近 {lines} 行）---");
-                        sb.Append(log);
-                    }
+                    liveLog = await GitHubService.GetJobLogAsync(_client, _login, liveJob.Id, maxLines: 200, ct: cts.Token);
                 }
                 catch (Exception ex)
                 {
-                    sb.AppendLine($"--- 实时日志获取失败: {ex.Message} ---");
+                    liveLog = $"日志获取失败: {ex.Message}";
                 }
             }
-ct.ThrowIfCancellationRequested();
-            var text = sb.ToString().TrimEnd();
-            // 完整日志落盘（UI 只显示摘要，完整内容用「打开本地日志」查看）
+            ct.ThrowIfCancellationRequested();
             try
             {
                 var logDir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                     "RomExtractor", "logs");
                 Directory.CreateDirectory(logDir);
-                File.WriteAllText(Path.Combine(logDir, $"run_{_currentRun.Id}.log"), text, Encoding.UTF8);
+                var fullText = string.Join("\n", jobs.Select(j =>
+                    $"[{j.Name} · {j.Status}] {string.Join(", ", j.Steps.Select(s => $"{s.Name}={s.Status}"))}"))
+                    + (liveLog.Length > 0 ? "\n\n" + liveLog : "");
+                File.WriteAllText(Path.Combine(logDir, $"run_{_currentRun.Id}.log"), fullText, Encoding.UTF8);
             }
             catch { }
-            // 清洗控制字符：ANSI 变体/铃声/标题转义等会让 RichEdit/DirectWrite 布局引擎抛
-            // COMException(0x8007007A)，且发生在布局 pass，托管 catch 拦不住，直接拖死 UI
-            text = GitHubService.SanitizeLog(text);
-            // 只显示摘要（最近 40 行、单行 200 字符）。根治 0x8007007A：
-            // 大量文本塞进 TextBox 后布局在下一帧才执行，此时若切换运行/清空文本，
-            // 布局引擎处理大文本时缓冲溢出崩溃，整个 UI 线程假死——文本量必须小。
-            const int SummaryLines = 40;
-            const int SummaryLineLen = 200;
-            var sumLines = text.Split('\n');
-            var start = Math.Max(0, sumLines.Length - SummaryLines);
-            var sbs = new StringBuilder(sumLines.Length);
-            for (var i = start; i < sumLines.Length; i++)
-            {
-                var ln = sumLines[i];
-                if (ln.Length > SummaryLineLen) ln = ln.Substring(0, SummaryLineLen) + "…";
-                sbs.Append(ln).Append('\n');
-            }
-            var summary = sbs.ToString().TrimEnd();
-            if (text.Length > summary.Length)
-            {
-                summary = "…（日志较多，仅显示尾部摘要，完整内容见「打开本地日志」）\n" + summary;
-            }
-            if (ct.IsCancellationRequested || seq != _runSeq) return;
-            StepsText.Text = summary;
-            StepsScroll.Visibility = summary.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            Trace($"LoadStepsAsync 已刷新 StepsText 摘要 (seq={seq})");
+            if (_runSeq != seq || ct.IsCancellationRequested) return;
+            BuildStepsUI(jobs, liveJob, liveLog);
+            Trace($"LoadStepsAsync 已刷新步骤 UI (seq={seq})");
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             Logs.Log("warn", $"[!] 加载步骤失败: {ex.Message}");
         }
+    }
+
+    private static string StepIcon(string status) => status switch
+    {
+        "completed" => "\u2713",
+        "in_progress" => "\u25CF",
+        "queued" or "waiting" or "pending" => "\u25CB",
+        _ => "\u25CB"
+    };
+
+    private static SolidColorBrush StepColor(string status, string? conclusion) => status switch
+    {
+        "completed" => conclusion == "success"
+            ? new SolidColorBrush(Microsoft.UI.Colors.ForestGreen)
+            : conclusion == "failure"
+                ? new SolidColorBrush(Microsoft.UI.Colors.OrangeRed)
+                : new SolidColorBrush(Microsoft.UI.Colors.Gray),
+        "in_progress" => new SolidColorBrush(Microsoft.UI.Colors.DodgerBlue),
+        _ => new SolidColorBrush(Microsoft.UI.Colors.Gray)
+    };
+
+    private void BuildStepsUI(List<GhJob> jobs, GhJob? liveJob, string liveLog)
+    {
+        StepsPanel.Children.Clear();
+        foreach (var j in jobs)
+        {
+            // Job 标题栏
+            var jobDone = j.Steps.Count(s => s.Status == "completed");
+            var jobHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 4) };
+            jobHeader.Children.Add(new TextBlock
+            {
+                Text = StepIcon(j.Status),
+                Foreground = StepColor(j.Status, j.Conclusion),
+                FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            jobHeader.Children.Add(new TextBlock
+            {
+                Text = j.Name,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            jobHeader.Children.Add(new TextBlock
+            {
+                Text = $"{jobDone}/{j.Steps.Count}",
+                FontSize = 11,
+                Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            StepsPanel.Children.Add(jobHeader);
+            // 每个 Step 用 Expander 折叠
+            foreach (var s in j.Steps)
+            {
+                var expander = new Expander
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Margin = new Thickness(16, 1, 0, 1),
+                    IsExpanded = s.Status == "in_progress"
+                };
+                // Expander Header
+                var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Padding = new Thickness(0, 4, 0, 4) };
+                header.Children.Add(new TextBlock
+                {
+                    Text = StepIcon(s.Status),
+                    Foreground = StepColor(s.Status, s.Conclusion),
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                header.Children.Add(new TextBlock
+                {
+                    Text = s.Name,
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                if (s.Status == "in_progress")
+                {
+                    header.Children.Add(new ProgressRing { Width = 12, Height = 12, IsActive = true, Margin = new Thickness(4, 0, 0, 0) });
+                }
+                if (s.StartedAt is not null)
+                {
+                    var elapsed = s.CompletedAt is not null
+                        ? (s.CompletedAt.Value - s.StartedAt.Value)
+                        : (DateTime.UtcNow - s.StartedAt.Value);
+                    var timeText = elapsed.TotalMinutes >= 1
+                        ? $"{(int)elapsed.TotalMinutes}m{elapsed.Seconds}s"
+                        : $"{(int)elapsed.TotalSeconds}s";
+                    header.Children.Add(new TextBlock
+                    {
+                        Text = timeText,
+                        FontSize = 10,
+                        Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(4, 0, 0, 0)
+                    });
+                }
+                if (s.Conclusion is not null && s.Status == "completed")
+                {
+                    header.Children.Add(new TextBlock
+                    {
+                        Text = s.Conclusion,
+                        FontSize = 10,
+                        Foreground = StepColor(s.Status, s.Conclusion),
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                }
+                expander.Header = header;
+                // Expander Content: 日志
+                if (s.Status == "in_progress" && liveJob?.Id == j.Id && liveLog.Length > 0)
+                {
+                    var sanitized = GitHubService.SanitizeLog(liveLog);
+                    var lines = sanitized.Split('\n');
+                    var start = Math.Max(0, lines.Length - 80);
+                    var sb = new StringBuilder();
+                    for (var i = start; i < lines.Length; i++)
+                    {
+                        var ln = lines[i];
+                        if (ln.Length > 300) ln = ln.Substring(0, 300) + "...";
+                        sb.AppendLine(ln);
+                    }
+                    expander.Content = new ScrollViewer
+                    {
+                        MaxHeight = 200,
+                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                        Content = new TextBlock
+                        {
+                            Text = sb.ToString().TrimEnd(),
+                            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono,Consolas"),
+                            FontSize = 10,
+                            TextWrapping = TextWrapping.Wrap,
+                            Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                            Margin = new Thickness(16, 4, 0, 4)
+                        }
+                    };
+                }
+                else if (s.Status == "completed")
+                {
+                    expander.Content = new TextBlock
+                    {
+                        Text = $"完成于 {s.CompletedAt:yyyy-MM-dd HH:mm:ss}",
+                        FontSize = 10,
+                        Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                        Margin = new Thickness(16, 4, 0, 4)
+                    };
+                }
+                StepsPanel.Children.Add(expander);
+            }
+        }
+        StepsScroll.Visibility = StepsPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task PollRunAsync(CancellationToken token = default)
@@ -1642,12 +1813,16 @@ ct.ThrowIfCancellationRequested();
             _timer.Stop();
             if (run.Conclusion == "success")
             {
+                BuildProgress.Value = 100;
+                BuildProgressText.Text = "✓";
+                BuildProgressLabel.Text = $"步骤 全部完成";
                 PollText.Text = $"运行 #{run.Id} 构建成功，已加载产物列表";
                 Logs.Log("ok", $"[+] 构建成功: {run.DisplayTitle}");
                 await LoadArtifactsAsync(token);
             }
             else
             {
+                BuildProgressGrid.Visibility = Visibility.Collapsed;
                 PollText.Text = $"运行 #{run.Id} 结束: {run.Conclusion ?? run.Status}";
                 Logs.Log("warn", $"[!] 构建结束: {run.Conclusion ?? run.Status}（详情见网页 {run.HtmlUrl}）");
             }
@@ -2278,6 +2453,15 @@ public sealed class ModuleVm : System.ComponentModel.INotifyPropertyChanged
         }
     }
 
+    /// <summary>从缓存/刷新恢复勾选状态：直接落字段，不走 setter（模块集 setter 会覆盖子模块的阶段细调）。</summary>
+    public void RestoreCheckedSilently(bool value)
+    {
+        if (_checked == value) return;
+        _checked = value;
+        Raise(nameof(Checked));
+        _onChanged();
+    }
+
     private async System.Threading.Tasks.Task LoadChildrenAndSelectAll()
     {
         try
@@ -2340,6 +2524,7 @@ public sealed class ModuleSetChildVm
 {
     public string Id { get; }
     public string Name { get; }
+    public string RepoUrl { get; }
     public string Description { get; }
     public System.Collections.ObjectModel.ObservableCollection<ModuleStageVm> StageOptions { get; } = new();
 
@@ -2347,6 +2532,7 @@ public sealed class ModuleSetChildVm
     {
         Id = child.Id;
         Name = child.Name;
+        RepoUrl = child.RepoUrl;
         Description = child.Description;
         var supported = child.SupportedStages.Count > 0
             ? new List<string>(child.SupportedStages)
