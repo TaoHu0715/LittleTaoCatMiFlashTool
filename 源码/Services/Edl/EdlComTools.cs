@@ -59,49 +59,63 @@ public static class EdlComTools
         // image_id=13（SM8750 免授权 programmer），同时映射常见 id 保险
         var arg = $"-p \\\\.\\{comPort} -s 13:\"{programmer}\" -s 14:\"{programmer}\" -s 1:\"{programmer}\"";
         var output = Run(exe, arg, ToolDir, 60000, ct);
+        var enteredFirehose = false;
         foreach (var l in output.Split('\n'))
         {
             var t = l.Trim();
             if (t.Length == 0) continue;
             if (t.Contains("FIREHOSE MODE", StringComparison.OrdinalIgnoreCase) ||
-                t.Contains("已进入FIREHOSE", StringComparison.OrdinalIgnoreCase) ||
-                t.Contains("Sahara protocol error", StringComparison.OrdinalIgnoreCase))
+                t.Contains("已进入FIREHOSE", StringComparison.OrdinalIgnoreCase))
             {
-                log("[*] 设备已在 firehose 模式（跳过 Sahara 加载）");
-                return;
+                enteredFirehose = true;
+                break;
             }
         }
-        log("[*] Sahara 加载完成");
+        if (enteredFirehose)
+        {
+            log("[*] 设备已在 firehose 模式（跳过 Sahara 加载）");
+            return;
+        }
+        // Sahara 报错不一定代表「已在 firehose」：programmer 不兼容/损坏、image_id 不对也会报。
+        // 这里只能提示风险，真正的可用性由后续命令验证。
+        if (output.Contains("Sahara protocol error", StringComparison.OrdinalIgnoreCase) ||
+            output.Contains("ERROR:", StringComparison.Ordinal))
+            log("[!] Sahara 加载未确认成功（可能已在 firehose，也可能是引导不兼容），继续尝试后续命令…");
+        else
+            log("[*] Sahara 加载完成");
     }
 
-    /// <summary>把一段镜像写入指定位置（fh_loader --sendxml program）。</summary>
+    /// <summary>把一段镜像写入指定位置（fh_loader --sendxml program）。失败即抛异常。</summary>
     public static void WriteImage(string comPort, string imagePath, int lun, long startSector,
-        long numSectors, int sectorSize, Action<string> log, CancellationToken ct = default)
+        long numSectors, int sectorSize, string memoryName, Action<string> log, CancellationToken ct = default)
     {
         var exe = Path.Combine(ToolDir, "fh_loader.exe");
-        if (!File.Exists(exe)) { log("[!] 缺少 fh_loader.exe"); return; }
-        var work = Path.GetDirectoryName(imagePath)!;
+        if (!File.Exists(exe)) throw new IOException("缺少 fh_loader.exe");
+        // XML 放自己的临时目录，--search_path 指向镜像所在目录（fh_loader 按 filename 找镜像）
+        var work = MakeWorkDir();
         var xml = Path.Combine(work, "program_one.xml");
         File.WriteAllText(xml,
             $"<?xml version=\"1.0\" ?><data><program SECTOR_SIZE_IN_BYTES=\"{sectorSize}\" " +
             $"filename=\"{Path.GetFileName(imagePath)}\" physical_partition_number=\"{lun}\" " +
             $"start_sector=\"{startSector}\" num_partition_sectors=\"{numSectors}\"/></data>",
             new UTF8Encoding(false));
-        Run(exe,
-            $"--port=\\\\.\\{comPort} --memoryname=ufs --zlpawarehost=1 --noprompt " +
-            $"--sendxml=\"{xml}\" --search_path=\"{work}\"",
-            work, 90000, ct);
+        RunChecked(exe,
+            $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt " +
+            $"--sendxml=\"{xml}\" --search_path=\"{Path.GetDirectoryName(imagePath)}\"",
+            work, 90000, ct, $"写入镜像 {Path.GetFileName(imagePath)}");
+        try { Directory.Delete(work, true); } catch { }
     }
 
     /// <summary>
     /// EDL 重启到指定模式：reset=系统 / reset_to_edl=EDL / off=关机；
     /// recovery / fastbootd = 写 misc 的 BCB 命令后 reset（对齐刷机匣）。
     /// </summary>
-    public static void RebootTo(string comPort, string target, Action<string> log, CancellationToken ct = default)
+    public static void RebootTo(string comPort, string target, string memoryName, int sectorSize,
+        Action<string> log, CancellationToken ct = default)
     {
         if (target is "reset" or "reset_to_edl" or "off")
         {
-            Reboot(comPort, target, log, ct);
+            Reboot(comPort, target, memoryName, log, ct);
             return;
         }
 
@@ -116,9 +130,9 @@ public static class EdlComTools
         if (bcb is null) { log($"[!] 未知目标: {target}"); return; }
 
         log($"[EDL] 写 misc BCB: {bcb} …");
-        var parts = ReadGpt(comPort, log, ct);
+        var parts = ReadGpt(comPort, memoryName, sectorSize, log, ct);
         var misc = parts.FirstOrDefault(p => p.Name.Equals("misc", StringComparison.OrdinalIgnoreCase));
-        if (misc is null) { log("[!] 分区表里未找到 misc 分区"); return; }
+        if (misc is null) throw new IOException("分区表里未找到 misc 分区");
 
         var sector = new byte[misc.FlashSectorSize];
         var cmd = Encoding.ASCII.GetBytes(bcb);
@@ -127,17 +141,21 @@ public static class EdlComTools
         var work = MakeWorkDir();
         var img = Path.Combine(work, "misc.bin");
         File.WriteAllBytes(img, sector);
-        WriteImage(comPort, img, misc.PhysicalPartition, misc.StartSector, 1, misc.FlashSectorSize, log, ct);
+        try
+        {
+            WriteImage(comPort, img, misc.PhysicalPartition, misc.StartSector, 1, misc.FlashSectorSize, memoryName, log, ct);
+        }
+        finally { try { Directory.Delete(work, true); } catch { } }
         log("[EDL] misc BCB 已写入，开始复位…");
-        Reboot(comPort, "reset", log, ct);
+        Reboot(comPort, "reset", memoryName, log, ct);
     }
 
-    /// <summary>回读选中的分区到本地目录（逐分区执行，实时进度）。</summary>
+    /// <summary>回读选中的分区到本地目录（逐分区执行，实时进度）。单个分区失败不中断整批。</summary>
     public static void ReadSelected(string comPort, IReadOnlyList<EdlPartitionItem> items, string outDir,
-        Action<int, int, string> progress, Action<string> log, CancellationToken ct = default)
+        Action<int, int, string> progress, Action<string> log, string memoryName, CancellationToken ct = default)
     {
         var exe = Path.Combine(ToolDir, "fh_loader.exe");
-        if (!File.Exists(exe)) { log("[!] 缺少 fh_loader.exe"); return; }
+        if (!File.Exists(exe)) throw new IOException("缺少 fh_loader.exe");
         var sel = items.Where(i => i.IsSelected).ToList();
         if (sel.Count == 0) { log("[!] 没有勾选分区"); return; }
 
@@ -152,37 +170,47 @@ public static class EdlComTools
             var it = sel[i];
             progress(i, sel.Count, it.Name);
             var work = MakeWorkDir();
-            var xml = Path.Combine(work, "read_one.xml");
-            File.WriteAllText(xml,
-                $"<?xml version=\"1.0\" ?><data><program SECTOR_SIZE_IN_BYTES=\"{it.FlashSectorSize}\" filename=\"{Safe(it.Name)}.img\" " +
-                $"physical_partition_number=\"{it.PhysicalPartition}\" start_sector=\"{it.StartSector}\" " +
-                $"num_partition_sectors=\"{it.NumSectors}\"/></data>",
-                new UTF8Encoding(false));
-            Run(exe,
-                $"--port=\\\\.\\{comPort} --memoryname=ufs --zlpawarehost=1 --noprompt " +
-                $"--convertprogram2read --sendxml=\"{xml}\" --search_path=\"{work}\"",
-                work, 900000, ct);
-            var src = Path.Combine(work, $"{Safe(it.Name)}.img");
-            if (File.Exists(src))
+            try
             {
-                try { File.Copy(src, Path.Combine(outDir, $"{Safe(it.Name)}.img"), true); ok++; log($"[+] ({i + 1}/{sel.Count}) {it.Name}.img ({new FileInfo(src).Length / 1024} KB)"); }
-                catch (Exception e) { log($"[!] 保存 {it.Name} 失败: {e.Message}"); }
+                var xml = Path.Combine(work, "read_one.xml");
+                File.WriteAllText(xml,
+                    $"<?xml version=\"1.0\" ?><data><program SECTOR_SIZE_IN_BYTES=\"{it.FlashSectorSize}\" filename=\"{Safe(it.Name)}.img\" " +
+                    $"physical_partition_number=\"{it.PhysicalPartition}\" start_sector=\"{it.StartSector}\" " +
+                    $"num_partition_sectors=\"{it.NumSectors}\"/></data>",
+                    new UTF8Encoding(false));
+                try
+                {
+                    Run(exe,
+                        $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt " +
+                        $"--convertprogram2read --sendxml=\"{xml}\" --search_path=\"{work}\"",
+                        work, 900000, ct);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception e) { log($"[!] ({i + 1}/{sel.Count}) 回读 {it.Name} 出错: {e.Message}"); }
+                var src = Path.Combine(work, $"{Safe(it.Name)}.img");
+                if (File.Exists(src) && new FileInfo(src).Length > 0)
+                {
+                    try { File.Copy(src, Path.Combine(outDir, $"{Safe(it.Name)}.img"), true); ok++; log($"[+] ({i + 1}/{sel.Count}) {it.Name}.img ({new FileInfo(src).Length / 1024} KB)"); }
+                    catch (Exception e) { log($"[!] 保存 {it.Name} 失败: {e.Message}"); }
+                }
+                else log($"[!] ({i + 1}/{sel.Count}) 未读到 {it.Name}");
             }
-            else log($"[!] ({i + 1}/{sel.Count}) 未读到 {it.Name}");
+            finally { try { Directory.Delete(work, true); } catch { } }
             progress(i + 1, sel.Count, it.Name);
         }
         log($"[+] 回读完成：{ok}/{sel.Count} 个分区 → {outDir}");
     }
 
     /// <summary>读字库信息（fh_loader --getstorageinfo）。</summary>
-    public static EdlStorageInfo? ReadStorageInfo(string comPort, Action<string> log, CancellationToken ct = default)
+    public static EdlStorageInfo? ReadStorageInfo(string comPort, string memoryName, Action<string> log, CancellationToken ct = default)
     {
         var fh = Path.Combine(ToolDir, "fh_loader.exe");
         if (!File.Exists(fh)) { log("[!] 缺少 fh_loader.exe"); return null; }
         var work = MakeWorkDir();
         var output = Run(fh,
-            $"--port=\\\\.\\{comPort} --memoryname=ufs --zlpawarehost=1 --noprompt --getstorageinfo={work}\\si.json",
+            $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt --getstorageinfo={work}\\si.json",
             work, 60000, ct);
+        try { Directory.Delete(work, true); } catch { }
         if (output.Trim().Length == 0) { log("[!] 读字库：工具无输出（设备可能不在 firehose）"); return null; }
 
         string type = "", model = "", serial = "", vendor = "";
@@ -232,46 +260,52 @@ public static class EdlComTools
         return new EdlStorageInfo(type.Length > 0 ? type : "未知", vendor, model, total, serial, physical);
     }
 
-    /// <summary>读完整分区表（各 LUN 的 GPT，4096 字节扇区）。</summary>
-    public static List<EdlPartitionItem> ReadGpt(string comPort, Action<string> log, CancellationToken ct = default)
+    /// <summary>读完整分区表（各 LUN 的 GPT）。memoryName + 扇区大小由调用方按设备类型传入。</summary>
+    public static List<EdlPartitionItem> ReadGpt(string comPort, string memoryName, int sectorSize,
+        Action<string> log, CancellationToken ct = default)
     {
         var exe = Path.Combine(ToolDir, "fh_loader.exe");
         if (!File.Exists(exe)) { log($"[!] 缺少 fh_loader.exe"); return new(); }
 
         var work = MakeWorkDir();
-        var xml = Path.Combine(work, "read_luns.xml");
-        var sb = new StringBuilder("<?xml version=\"1.0\" ?>\n<data>\n");
-        for (var lun = 0; lun < 6; lun++)
-            sb.Append($"  <program SECTOR_SIZE_IN_BYTES=\"4096\" filename=\"lun{lun}_head.bin\" label=\"LUN{lun}\" physical_partition_number=\"{lun}\" start_sector=\"0\" num_partition_sectors=\"128\"/>\n");
-        sb.Append("</data>\n");
-        File.WriteAllText(xml, sb.ToString());
-        log($"[EDL] 读取分区表：{Path.GetFileName(xml)}（6 个 LUN × 128 扇区/4096B）");
-
-        var arg = $"--port=\\\\.\\{comPort} --memoryname=ufs --zlpawarehost=1 --noprompt --convertprogram2read --sendxml=\"{xml}\" --search_path=\"{work}\"";
-        Run(exe, arg, work, 90000, ct);
-
-        var result = new List<EdlPartitionItem>();
-        for (var lun = 0; lun < 6; lun++)
+        List<EdlPartitionItem> result;
+        try
         {
-            var bin = Path.Combine(work, $"lun{lun}_head.bin");
-            if (!File.Exists(bin)) { log($"[EDL] LUN{lun}: 未读到数据（停止）"); break; }
-            var len = new FileInfo(bin).Length;
-            if (len < 8192) { log($"[EDL] LUN{lun}: 数据不足 {len} 字节（停止）"); break; }
-            var parts = ParseGptLun(bin, lun);
-            if (parts.Count == 0) { log($"[EDL] LUN{lun}: 无有效 GPT（停止）"); break; }
-            log($"[EDL] LUN{lun}: {parts.Count} 个分区 ✓（{len / 1024} KB）");
-            result.AddRange(parts);
+            var xml = Path.Combine(work, "read_luns.xml");
+            var sb = new StringBuilder("<?xml version=\"1.0\" ?>\n<data>\n");
+            for (var lun = 0; lun < 8; lun++)
+                sb.Append($"  <program SECTOR_SIZE_IN_BYTES=\"{sectorSize}\" filename=\"lun{lun}_head.bin\" label=\"LUN{lun}\" physical_partition_number=\"{lun}\" start_sector=\"0\" num_partition_sectors=\"128\"/>\n");
+            sb.Append("</data>\n");
+            File.WriteAllText(xml, sb.ToString());
+            log($"[EDL] 读取分区表：{memoryName} / {sectorSize}B 扇区（8 个 LUN × 128 扇区）");
+
+            var arg = $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt --convertprogram2read --sendxml=\"{xml}\" --search_path=\"{work}\"";
+            Run(exe, arg, work, 90000, ct);
+
+            result = new List<EdlPartitionItem>();
+            for (var lun = 0; lun < 8; lun++)
+            {
+                var bin = Path.Combine(work, $"lun{lun}_head.bin");
+                if (!File.Exists(bin)) { log($"[EDL] LUN{lun}: 未读到数据（停止）"); break; }
+                var len = new FileInfo(bin).Length;
+                if (len < sectorSize * 2) { log($"[EDL] LUN{lun}: 数据不足 {len} 字节（停止）"); break; }
+                var parts = ParseGptLun(bin, lun, sectorSize);
+                if (parts.Count == 0) { log($"[EDL] LUN{lun}: 无有效 GPT（停止）"); break; }
+                log($"[EDL] LUN{lun}: {parts.Count} 个分区 ✓（{len / 1024} KB）");
+                result.AddRange(parts);
+            }
         }
+        finally { try { Directory.Delete(work, true); } catch { } }
         log($"[+] 共读取 {result.Count} 个分区（{result.Select(p => p.PhysicalPartition).Distinct().Count()} 个 LUN）");
         return result;
     }
 
-    /// <summary>刷入选中的分区（逐分区执行 + 分块写入，实时进度）。</summary>
+    /// <summary>刷入选中的分区（逐分区执行 + 分块写入，实时进度）。任一分区失败立即抛异常停止。</summary>
     public static void FlashSelected(string comPort, IReadOnlyList<EdlPartitionItem> items, string imageDir,
         Action<int, int, string> progress, Action<string> log, CancellationToken ct = default)
     {
         var exe = Path.Combine(ToolDir, "qcedlcmdhelper.exe");
-        if (!File.Exists(exe)) { log("[!] 缺少 qcedlcmdhelper.exe"); return; }
+        if (!File.Exists(exe)) throw new IOException("缺少 qcedlcmdhelper.exe");
         var sel = items.Where(i => i.IsSelected && i.HasFile).ToList();
         if (sel.Count == 0) { log("[!] 没有勾选可刷的分区（需有匹配镜像）"); return; }
         log($"[EDL] 串口刷入 {sel.Count} 个分区…");
@@ -288,12 +322,19 @@ public static class EdlComTools
                 progress(i + 1, sel.Count, it.Name);
                 continue;
             }
-            // 分块写：-secpersend 控制每次写入的扇区数，避免串口大块传输卡死
+            // 分块写：-secpersend 控制每次写入的扇区数，避免串口大块传输卡死；
+            // 超时按数据量估算（约 1MB/s 串口速率）再留 2 分钟余量，下限 5 分钟
+            var bytes = (double)it.NumSectors * it.FlashSectorSize;
+            var timeoutMs = Math.Clamp((int)(bytes / (1024 * 1024)) * 1000 + 120_000, 300_000, 3_600_000);
             var chunk = Math.Max(1, Math.Min(it.NumSectors, 1024));
             var args = $"-p {comPort} -m fill -f \"{it.FilePath}\" -secsize {it.FlashSectorSize} " +
                        $"-lunnum {it.PhysicalPartition} -startsec {it.StartSector} -secnum {it.NumSectors} " +
                        $"-secpersend {chunk}";
-            Run(exe, args, MakeWorkDir(), 1800000, ct);
+            try
+            {
+                RunChecked(exe, args, MakeWorkDir(), timeoutMs, ct, $"刷入 {it.Name}");
+            }
+            finally { try { CleanupWorkDirs(); } catch { } }
             ok++;
             log($"[+] ({i + 1}/{sel.Count}) 已刷入 {it.Name} ← {Path.GetFileName(it.FilePath)}");
             progress(i + 1, sel.Count, it.Name);
@@ -301,12 +342,12 @@ public static class EdlComTools
         log($"[+] 刷入完成：{ok} 个分区");
     }
 
-    /// <summary>擦除选中的分区（逐分区执行，实时进度）。</summary>
+    /// <summary>擦除选中的分区（逐分区执行，实时进度）。失败立即抛异常停止。</summary>
     public static void EraseSelected(string comPort, IReadOnlyList<EdlPartitionItem> items,
-        Action<int, int, string> progress, Action<string> log, CancellationToken ct = default)
+        Action<int, int, string> progress, Action<string> log, string memoryName, CancellationToken ct = default)
     {
         var exe = Path.Combine(ToolDir, "fh_loader.exe");
-        if (!File.Exists(exe)) { log("[!] 缺少 fh_loader.exe"); return; }
+        if (!File.Exists(exe)) throw new IOException("缺少 fh_loader.exe");
         var sel = items.Where(i => i.IsSelected).ToList();
         if (sel.Count == 0) { log("[!] 没有勾选分区"); return; }
         log($"[EDL] 串口擦除 {sel.Count} 个分区…");
@@ -317,16 +358,20 @@ public static class EdlComTools
             var it = sel[i];
             progress(i, sel.Count, it.Name);
             var work = MakeWorkDir();
-            var xml = Path.Combine(work, "erase_one.xml");
-            File.WriteAllText(xml,
-                $"<?xml version=\"1.0\" ?><data><erase SECTOR_SIZE_IN_BYTES=\"{it.FlashSectorSize}\" " +
-                $"physical_partition_number=\"{it.PhysicalPartition}\" start_sector=\"{it.StartSector}\" " +
-                $"num_partition_sectors=\"{it.NumSectors}\"/></data>",
-                new UTF8Encoding(false));
-            Run(exe,
-                $"--port=\\\\.\\{comPort} --memoryname=ufs --zlpawarehost=1 --noprompt --sendxml=\"{xml}\"",
-                work, 600000, ct);
-            log($"[+] ({i + 1}/{sel.Count}) 已擦除 {it.Name}");
+            try
+            {
+                var xml = Path.Combine(work, "erase_one.xml");
+                File.WriteAllText(xml,
+                    $"<?xml version=\"1.0\" ?><data><erase SECTOR_SIZE_IN_BYTES=\"{it.FlashSectorSize}\" " +
+                    $"physical_partition_number=\"{it.PhysicalPartition}\" start_sector=\"{it.StartSector}\" " +
+                    $"num_partition_sectors=\"{it.NumSectors}\"/></data>",
+                    new UTF8Encoding(false));
+                RunChecked(exe,
+                    $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt --sendxml=\"{xml}\"",
+                    work, 600000, ct, $"擦除 {it.Name}");
+                log($"[+] ({i + 1}/{sel.Count}) 已擦除 {it.Name}");
+            }
+            finally { try { Directory.Delete(work, true); } catch { } }
             progress(i + 1, sel.Count, it.Name);
         }
         log($"[+] 擦除完成：{sel.Count} 个分区");
@@ -335,8 +380,9 @@ public static class EdlComTools
     /// <summary>
     /// 按目标复位设备（串口发 &lt;power DelayInSeconds="1" value="..."/&gt;）：
     /// reset=系统，reset_to_edl=回到 EDL，off=关机。（与刷机匣一致；EDL 无法直接进 fastboot/recovery）
+    /// 复位后设备可能立刻掉线，工具报错属正常，因此不做输出校验。
     /// </summary>
-    public static void Reboot(string comPort, string mode, Action<string> log, CancellationToken ct = default)
+    public static void Reboot(string comPort, string mode, string memoryName, Action<string> log, CancellationToken ct = default)
     {
         // reset / off：用官方 fh_loader（会正确按扇区对齐打包，qcedlcmdhelper 之前因包长非 4096 倍数被拒）
         if (mode is "reset" or "off")
@@ -344,9 +390,16 @@ public static class EdlComTools
             var fh = Path.Combine(ToolDir, "fh_loader.exe");
             if (!File.Exists(fh)) { log("[!] 缺少 fh_loader.exe"); return; }
             log($"[EDL] 发送 power {mode} …");
-            Run(fh,
-                $"--port=\\\\.\\{comPort} --memoryname=ufs --zlpawarehost=1 --noprompt --power={mode},1",
-                MakeWorkDir(), 25000, ct);
+            var outDir = MakeWorkDir();
+            try
+            {
+                Run(fh,
+                    $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt --power={mode},1",
+                    outDir, 25000, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* 复位后设备掉线导致的工具报错属正常 */ }
+            finally { try { Directory.Delete(outDir, true); } catch { } }
             log($"[+] 已发送重启命令（{mode}）");
             return;
         }
@@ -360,24 +413,35 @@ public static class EdlComTools
             $"<?xml version=\"1.0\" ?><data><power DelayInSeconds=\"1\" value=\"{mode}\"/></data>",
             new UTF8Encoding(false));
         log($"[EDL] 发送 power {mode} …");
-        Run(exe, $"-p {comPort} -m xml -f \"{xml}\"", work, 20000, ct);
+        try
+        {
+            Run(exe, $"-p {comPort} -m xml -f \"{xml}\"", work, 20000, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { /* 复位后设备掉线导致的工具报错属正常 */ }
+        finally { try { Directory.Delete(work, true); } catch { } }
         log($"[+] 已发送重启命令（{mode}）");
     }
 
-    /// <summary>解析单个 LUN 的 GPT（4096 字节逻辑块，头在 LBA1）。</summary>
-    private static List<EdlPartitionItem> ParseGptLun(string path, int lun)
+    /// <summary>解析单个 LUN 的 GPT（头在 LBA1，扇区大小由调用方传入）。</summary>
+    private static List<EdlPartitionItem> ParseGptLun(string path, int lun, int sectorSize)
     {
         var list = new List<EdlPartitionItem>();
         var d = File.ReadAllBytes(path);
-        var baseOff = FindEfiPart(d);
-        if (baseOff < 0) return list;
+        // GPT 头规范上固定在 LBA1；找不到再全量扫描兜底（个别固件把头放在别处）
+        var baseOff = sectorSize;
+        if (baseOff + 8 > d.Length || !IsEfiPartSignature(d, baseOff))
+        {
+            baseOff = FindEfiPart(d);
+            if (baseOff < 0) return list;
+        }
 
         var entryLba = BitConverter.ToUInt64(d, baseOff + 72);
         var num = BitConverter.ToUInt32(d, baseOff + 80);
         var esz = BitConverter.ToUInt32(d, baseOff + 84);
         if (esz < 128 || num == 0 || num > 4096) return list;
 
-        var entOff = (long)entryLba * 4096; // 4096B 扇区
+        var entOff = (long)entryLba * sectorSize;
         for (var i = 0; i < num; i++)
         {
             var off = entOff + i * esz;
@@ -389,7 +453,7 @@ public static class EdlComTools
             var first = (long)BitConverter.ToUInt64(d, (int)off + 32);
             var last = (long)BitConverter.ToUInt64(d, (int)off + 40);
             var name = Encoding.Unicode.GetString(d, (int)off + 56, 72).TrimEnd('\0', ' ');
-            var sizeBytes = (last - first + 1) * 4096;
+            var sizeBytes = (last - first + 1) * sectorSize;
 
             list.Add(new EdlPartitionItem
             {
@@ -397,9 +461,9 @@ public static class EdlComTools
                 PhysicalPartition = lun,
                 FirstLba = first,
                 LastLba = last,
-                StartSector = first,          // 4096B 扇区，直接可用
+                StartSector = first,
                 NumSectors = last - first + 1,
-                FlashSectorSize = 4096,
+                FlashSectorSize = sectorSize,
                 SizeBytes = sizeBytes,
                 IsSelected = false,
                 Source = "gpt",
@@ -408,12 +472,15 @@ public static class EdlComTools
         return list;
     }
 
+    private static bool IsEfiPartSignature(byte[] d, int off) =>
+        off + 8 <= d.Length && d[off] == (byte)'E' && d[off + 1] == (byte)'F' && d[off + 2] == (byte)'I' &&
+        d[off + 3] == (byte)' ' && d[off + 4] == (byte)'P' && d[off + 5] == (byte)'A' &&
+        d[off + 6] == (byte)'R' && d[off + 7] == (byte)'T';
+
     private static int FindEfiPart(byte[] d)
     {
         for (var i = 0; i + 8 <= d.Length; i += 8)
-            if (d[i] == (byte)'E' && d[i + 1] == (byte)'F' && d[i + 2] == (byte)'I' && d[i + 3] == (byte)' ' &&
-                d[i + 4] == (byte)'P' && d[i + 5] == (byte)'A' && d[i + 6] == (byte)'R' && d[i + 7] == (byte)'T')
-                return i;
+            if (IsEfiPartSignature(d, i)) return i;
         return -1;
     }
 
@@ -421,10 +488,29 @@ public static class EdlComTools
     {
         var dir = Path.Combine(Path.GetTempPath(), "taocat_qdl_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
+        lock (_workDirs) _workDirs.Add(dir);
         return dir;
     }
 
-    /// <summary>清理可能残留、占着串口的 qdl 工具进程。</summary>
+    private static readonly object _workDirsLock = new();
+    private static readonly List<string> _workDirs = new();
+
+    /// <summary>删除本次操作登记的全部临时目录（含回读的中间产物），在操作收尾时调用。</summary>
+    public static void CleanupWorkDirs()
+    {
+        string[] dirs;
+        lock (_workDirsLock) { dirs = _workDirs.ToArray(); _workDirs.Clear(); }
+        foreach (var d in dirs)
+        {
+            try { if (Directory.Exists(d)) Directory.Delete(d, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// 清理上次应用异常退出（崩溃/强杀）时遗留、仍占着串口的 qdl 工具进程。
+    /// 只应在进入 9008 页面时调用一次 —— 正常操作期间绝不能无差别杀：
+    /// 用户可能同时开着 QFIL 等其它 Qualcomm 工具，误杀会毁掉别人的操作。
+    /// </summary>
     public static void KillStrayTools()
     {
         foreach (var name in new[] { "fh_loader", "qcedlcmdhelper", "QSaharaServer" })
@@ -437,9 +523,20 @@ public static class EdlComTools
         }
     }
 
+    /// <summary>工具输出里的明确失败特征（fh_loader / qcedlcmdhelper / QSaharaServer）。</summary>
+    private static bool OutputIndicatesFailure(string text) =>
+        text.Contains("value=\"NAK\"", StringComparison.OrdinalIgnoreCase)   // firehose XML NAK
+        || text.Contains("error=\"", StringComparison.OrdinalIgnoreCase)    // firehose response error 属性
+        || text.Contains("ERROR:", StringComparison.Ordinal)                // qdl 工具错误行前缀
+        || text.Contains("Function failed", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("[EDL] 工具超时", StringComparison.Ordinal);       // Run 内部超时标记
+
+    /// <summary>
+    /// 运行 qdl 工具并等待结束。ct 取消时立即杀掉进程树并抛 OperationCanceledException；
+    /// 超时同样杀进程树。输出写入加密日志（截尾）。
+    /// </summary>
     private static string Run(string exe, string args, string workDir, int timeoutMs, CancellationToken ct)
     {
-        KillStrayTools(); // 先清掉上次可能卡住/残留、占着串口的工具进程
         var psi = new ProcessStartInfo
         {
             FileName = exe,
@@ -453,16 +550,19 @@ public static class EdlComTools
             StandardErrorEncoding = Encoding.UTF8
         };
         using var p = Process.Start(psi)!;
+        // 先启动异步读排空输出缓冲，再等退出 —— 否则缓冲写满会把进程卡死到超时
         var outTask = p.StandardOutput.ReadToEndAsync();
         var errTask = p.StandardError.ReadToEndAsync();
-
-        var exited = false;
-        try { exited = p.WaitForExit(timeoutMs); } catch { }
-        if (!exited)
+        bool timedOut = false;
+        // 取消/超时都直接杀进程树，保证 COM 口立刻释放
+        using (ct.Register(() => { try { p.Kill(entireProcessTree: true); } catch { } }))
         {
-            // 超时：强杀整个进程树（否则会残留、占住 COM 口导致后续命令卡死）
-            try { p.Kill(entireProcessTree: true); } catch { }
-            try { p.WaitForExit(8000); } catch { }
+            if (!p.WaitForExit(timeoutMs))
+            {
+                timedOut = true;
+                try { p.Kill(entireProcessTree: true); } catch { }
+                try { p.WaitForExit(8000); } catch { }
+            }
         }
 
         var text = "";
@@ -470,10 +570,11 @@ public static class EdlComTools
         {
             if (Task.WaitAll(new Task[] { outTask, errTask }, 6000))
                 text = outTask.Result + "\n" + errTask.Result;
-            else
-                text = "(进程未在超时内结束，已强制终止)";
         }
         catch { }
+        if (timedOut) text += "\n[EDL] 工具超时（已强制终止）";
+        ct.ThrowIfCancellationRequested();
+
         try
         {
             var tail = text.Length > 4000 ? text[^4000..] : text;
@@ -481,5 +582,32 @@ public static class EdlComTools
         }
         catch { }
         return text;
+    }
+
+    /// <summary>运行并校验输出：发现失败特征立即抛 IOException（写操作必须失败即停，杜绝虚假成功）。</summary>
+    private static string RunChecked(string exe, string args, string workDir, int timeoutMs,
+        CancellationToken ct, string what)
+    {
+        var text = Run(exe, args, workDir, timeoutMs, ct);
+        if (OutputIndicatesFailure(text))
+            throw new IOException($"{what} 失败（工具报错）：{FirstFailureLine(text)}");
+        return text;
+    }
+
+    /// <summary>从工具输出里摘出第一条失败行，给用户看。</summary>
+    private static string FirstFailureLine(string text)
+    {
+        foreach (var raw in text.Split('\n'))
+        {
+            var l = raw.Trim();
+            if (l.Length == 0) continue;
+            if (l.Contains("value=\"NAK\"", StringComparison.OrdinalIgnoreCase) ||
+                l.Contains("error=\"", StringComparison.OrdinalIgnoreCase) ||
+                l.Contains("ERROR:", StringComparison.Ordinal) ||
+                l.Contains("Function failed", StringComparison.OrdinalIgnoreCase) ||
+                l.Contains("[EDL] 工具超时", StringComparison.Ordinal))
+                return l.Length > 200 ? l[..200] : l;
+        }
+        return "(无详细信息)";
     }
 }
