@@ -145,7 +145,8 @@
                             </StackPanel>
                             <StackPanel Grid.Row="0" Grid.Column="2">
                                 <TextBlock Text="KMI 子版本" Style="{StaticResource Fl}"/>
-                                <ComboBox x:Name="SubLevelBox" SelectionChanged="OnSubLevelChanged"/>
+                                <!-- KMI 数据库一个内核线有十几个子版本，不限高会把下拉捅出页面 -->
+                                <ComboBox x:Name="SubLevelBox" SelectionChanged="OnSubLevelChanged" MaxDropDownHeight="360"/>
                             </StackPanel>
 
                             <StackPanel Grid.Row="1" Grid.Column="0">
@@ -254,7 +255,7 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
                                         <TextBlock Text="安全补丁级别" Style="{StaticResource Fl}"/>
-                                        <ComboBox x:Name="PatchBox"/>
+                                        <ComboBox x:Name="PatchBox" MaxDropDownHeight="360"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1">
                                         <TextBlock Text="修订版本（仅 5.10，如 r11）" Style="{StaticResource Fl}"/>
