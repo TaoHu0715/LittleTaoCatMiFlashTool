@@ -30,6 +30,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <FontIcon Grid.Column="0" Glyph="&#xE839;" FontSize="16" VerticalAlignment="Center"
                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
@@ -42,6 +43,8 @@
                 <ComboBox x:Name="EdlDeviceBox" Grid.Column="4" MinWidth="150" FontSize="12"
                           PlaceholderText="选择设备" DisplayMemberPath="Display"/>
                 <Button Grid.Column="5" Content="检测设备" Click="OnDetectEdl"/>
+                <Button x:Name="InstallDriverBtn" Grid.Column="6" Content="安装驱动" Click="OnInstallDriver"
+                        Visibility="Collapsed" ToolTipService.ToolTip="检测到 9008 设备但未装驱动时显示"/>
             </Grid>
         </Border>
 

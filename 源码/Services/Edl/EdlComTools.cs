@@ -22,15 +22,15 @@ public static class EdlComTools
     private static string ToolDir => Path.Combine(AppContext.BaseDirectory, "tools", "qdl");
 
     /// <summary>
-    /// 实时枚举当前实际连接的 9008 设备的 COM 口（VID_05C6 & PID_9008/9006/900E）。
+    /// 枚举 9008 设备：装了驱动的（QDLoader COM 口）+ 检测到但缺驱动的（无 COM 口，UI 提示安装）。
     /// 读的是实时 PnP 设备树，设备一拔出立刻消失。
     /// 不能用注册表 Enum\USB —— 那是历史记录，设备拔出后 PortName 仍残留，会报出幽灵串口。
     /// ⚠️ 必须查 Win32_PnPEntity 而不是 Win32_SerialPort：实机（dada，QDLoader 驱动）实测
     /// qcusbser 串口只出现在 PnPEntity，Win32_SerialPort 整类为空，用后者永远检测不到设备。
     /// </summary>
-    public static List<(string Port, string Desc)> ListEdlComPorts()
+    public static List<EdlDeviceInfo> ListEdlDevices()
     {
-        var list = new List<(string, string)>();
+        var list = new List<EdlDeviceInfo>();
         try
         {
             using var searcher = new ManagementObjectSearcher(
@@ -39,11 +39,13 @@ public static class EdlComTools
             {
                 var pnp = o["PNPDeviceID"] as string ?? "";
                 if (!IsEdlPnpId(pnp)) continue;
-                // 名称形如 "Qualcomm HS-USB QDLoader 9008 (COM10)"
+                // 名称形如 "Qualcomm HS-USB QDLoader 9008 (COM10)"；缺驱动时通常没有 COM 后缀
+                //（如 "QUSB_BULK_CID:xxxx" 或"未知设备"）
                 var name = o["Name"] as string ?? "Qualcomm 9008";
                 var m = Regex.Match(name, @"\((COM\d+)\)", RegexOptions.IgnoreCase);
-                if (!m.Success) continue;
-                list.Add((m.Groups[1].Value, name));
+                list.Add(m.Success
+                    ? new EdlDeviceInfo { ComPort = m.Groups[1].Value }
+                    : new EdlDeviceInfo { NeedsDriver = true });
             }
         }
         catch { }

@@ -67,9 +67,42 @@ public sealed partial class EdlPage : Page
     {
         device = SelectedDevice()!;
         if (device is null) { FlashStatusText.Text = "请先检测并选择 9008 设备"; return false; }
+        if (device.NeedsDriver)
+        { FlashStatusText.Text = "该 9008 设备未安装驱动，请先点「安装驱动」"; return false; }
         // 引导文件不强制：firehose 一旦加载会一直在设备上（本 app 或别的工具发过都算），
         // 此时读信息/刷写只需要 COM 口；没选引导就跳过下发直接对话，见 LoadProgrammer。
         return true;
+    }
+
+    /// <summary>启动内置的 9008 驱动安装包（OPLUS 套装含高通 QDLoader；装完轮询会自动检出 COM 口）。</summary>
+    private void OnInstallDriver(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "tools", "drivers", "OPLUS_Driver_4.0.1.6.exe");
+            if (!File.Exists(path))
+            {
+                FlashStatusText.Text = "找不到驱动安装包（tools\\drivers\\OPLUS_Driver_4.0.1.6.exe）";
+                return;
+            }
+            // 装驱动要管理员权限，弹 UAC；安装器是图形界面，用户点完即生效
+            var psi = new System.Diagnostics.ProcessStartInfo(path)
+            {
+                UseShellExecute = true,
+                Verb = "runas"
+            };
+            System.Diagnostics.Process.Start(psi);
+            Logs.Log("info", "[*] 已启动 9008 驱动安装程序（OPLUS 套装，含高通 QDLoader 9008 串口驱动）");
+            Logs.Log("info", "[*] 安装完成后无需重启，这里几秒内会自动检测到 COM 口");
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            FlashStatusText.Text = "驱动安装需要管理员权限（UAC 被取消）";
+        }
+        catch (Exception ex)
+        {
+            FlashStatusText.Text = $"启动驱动安装失败：{ex.Message}";
+        }
     }
 
     // ==================== 检测 / 选择 ====================
@@ -87,16 +120,20 @@ public sealed partial class EdlPage : Page
         try
         {
             // WMI 枚举串口可能很慢甚至阻塞，放后台线程，避免卡死 UI（进页面/每 2 秒轮询都会调）
-            var coms = await Task.Run(() => EdlComTools.ListEdlComPorts());
-            var ports = coms.Select(c => c.Port).ToList();
-            var current = _devices.Select(d => d.ComPort ?? "").ToList();
+            var devices = await Task.Run(EdlComTools.ListEdlDevices);
+            var ports = devices.Select(d => d.ComPort ?? "(缺驱动)").ToList();
+            var current = _devices.Select(d => d.ComPort ?? "(缺驱动)").ToList();
             if (ports.SequenceEqual(current)) return; // 无变化
 
-            if (log) Flog("检测", $"串口={coms.Count} [{string.Join(",", ports)}]");
+            if (log) Flog("检测", $"设备={devices.Count} [{string.Join(",", ports)}]");
 
             var keepPort = (EdlDeviceBox.SelectedItem as EdlDeviceInfo)?.ComPort;
             _devices.Clear();
-            foreach (var (port, _) in coms) _devices.Add(new EdlDeviceInfo { ComPort = port });
+            foreach (var d in devices) _devices.Add(d);
+
+            // 缺驱动的 9008 设备在场 → 显示一键装驱动
+            InstallDriverBtn.Visibility = _devices.Any(d => d.NeedsDriver)
+                ? Visibility.Visible : Visibility.Collapsed;
 
             if (_devices.Count > 0)
             {
@@ -104,7 +141,7 @@ public sealed partial class EdlPage : Page
                 EdlDeviceBox.SelectedIndex = idx >= 0 ? idx : 0;
                 // 操作进行中不覆盖状态文本（那是当前操作的进度/结果）
                 if (!_busy) EdlStatusText.Text = $"{_devices[EdlDeviceBox.SelectedIndex].Display}";
-                if (log) Logs.Log("ok", $"[+] 检测到 9008 串口设备 {_devices.Count} 台");
+                if (log) Logs.Log("ok", $"[+] 检测到 9008 设备 {_devices.Count} 台");
             }
             else
             {
@@ -483,23 +520,63 @@ public sealed partial class EdlPage : Page
         });
     }
 
+    /// <summary>擦了会变砖/掉功能的关键分区（大小写不敏感子串匹配）。</summary>
+    private static readonly string[] SensitivePartNames =
+    {
+        "xbl", "abl", "aboot", "sbl", "rpm", "tz", "hyp", "cmnlib", "keymaster", "keystore",
+        "modem", "modemst", "fsg", "fsc", "efs", "persist", "misc", "frp", "devinfo",
+        "apdp", "msadp", "storsec", "switch", "ssd", "secdata", "secinfo", "logfs",
+        "logdump", "minidump", "splash", "metadata", "vbmeta", "boot", "dtbo", "vendor_boot",
+        "init_boot", "recovery", "multiimgoem", "qupfw", "uefisecapp", "imagefv", "shrm", "cpucp"
+    };
+
+    private static bool IsSensitivePart(string name) => SensitivePartNames.Any(
+        s => name.Contains(s, StringComparison.OrdinalIgnoreCase));
+
     private async void OnEraseSelected(object sender, RoutedEventArgs e)
     {
         if (!Validate(out var device)) return;
         var picked = _allParts.Where(p => p.IsSelected).ToList();
         if (picked.Count == 0) { FlashStatusText.Text = "没有勾选分区"; return; }
 
+        // 勾了关键分区（xbl/modem/misc/frp…）→ 必须手动输入「擦除」才能继续；普通分区走普通确认
+        var sensitive = picked.Where(p => IsSensitivePart(p.Name)).Select(p => p.Name).ToList();
+        var stack = new StackPanel { Spacing = 10, MaxWidth = 420 };
+        stack.Children.Add(new TextBlock
+        {
+            Text = $"将擦除 {picked.Count} 个分区（数据不可恢复！）：\n" +
+                   string.Join("、", picked.Take(12).Select(p => p.Name)) +
+                   (picked.Count > 12 ? $" 等 {picked.Count} 个" : ""),
+            TextWrapping = TextWrapping.Wrap
+        });
+        var needTypedConfirm = sensitive.Count > 0;
+        if (needTypedConfirm)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = $"⚠ 其中包含关键分区：{string.Join("、", sensitive.Take(8))}（擦错会变砖/掉功能）。\n" +
+                       "要继续请在下框输入「擦除」两个字：",
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed)
+            });
+            stack.Children.Add(new TextBox());
+        }
         var dlg = new ContentDialog
         {
             Title = "确认擦除",
-            Content = $"将擦除 {picked.Count} 个分区（数据不可恢复！）：\n" +
-                      string.Join("、", picked.Take(12).Select(p => p.Name)) +
-                      (picked.Count > 12 ? $" 等 {picked.Count} 个" : ""),
+            Content = stack,
             PrimaryButtonText = "擦除",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
+            IsPrimaryButtonEnabled = !needTypedConfirm, // 有敏感分区时需先输入「擦除」
             XamlRoot = XamlRoot
         };
+        if (needTypedConfirm)
+        {
+            var input = (TextBox)stack.Children[^1];
+            input.TextChanged += (_, _) =>
+                dlg.IsPrimaryButtonEnabled = input.Text.Trim() == "擦除";
+        }
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
 
         await RunOperation(async ct =>
