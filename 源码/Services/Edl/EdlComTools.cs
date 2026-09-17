@@ -55,9 +55,15 @@ public static class EdlComTools
         pnpId.Contains("VID_05C6&PID_9006", StringComparison.OrdinalIgnoreCase) ||
         pnpId.Contains("VID_05C6&PID_900E", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Sahara 加载 programmer 到设备（走 COM）。设备已在 firehose 时会失败，忽略即可。</summary>
+    /// <summary>Sahara 加载 programmer 到设备（走 COM）。设备已在 firehose 时会失败，忽略即可。
+    /// programmer 为空/文件不存在时直接跳过（firehose 已由别的工具或上次会话加载的场景）。</summary>
     public static void LoadProgrammer(string comPort, string programmer, Action<string> log, CancellationToken ct = default)
     {
+        if (string.IsNullOrWhiteSpace(programmer) || !File.Exists(programmer))
+        {
+            log("[*] 未选择引导文件：假设设备已在 firehose 模式，跳过引导下发直接尝试");
+            return;
+        }
         var exe = Path.Combine(ToolDir, "QSaharaServer.exe");
         if (!File.Exists(exe)) { log($"[!] 缺少 QSaharaServer.exe（{exe}）"); return; }
         // image_id=13（SM8750 免授权 programmer），同时映射常见 id 保险

@@ -67,8 +67,8 @@ public sealed partial class EdlPage : Page
     {
         device = SelectedDevice()!;
         if (device is null) { FlashStatusText.Text = "请先检测并选择 9008 设备"; return false; }
-        if (string.IsNullOrWhiteSpace(ProgrammerBox.Text) || !File.Exists(ProgrammerBox.Text))
-        { FlashStatusText.Text = "找不到 firehose 引导程序"; return false; }
+        // 引导文件不强制：firehose 一旦加载会一直在设备上（本 app 或别的工具发过都算），
+        // 此时读信息/刷写只需要 COM 口；没选引导就跳过下发直接对话，见 LoadProgrammer。
         return true;
     }
 
@@ -272,8 +272,12 @@ public sealed partial class EdlPage : Page
             var info = await Task.Run(() =>
             {
                 EdlComTools.LoadProgrammer(com, programmer, log, ct);
-                return EdlComTools.ReadStorageInfo(com, _memoryName, log, ct)
-                       ?? throw new Exception("读取字库信息失败");
+                var si = EdlComTools.ReadStorageInfo(com, _memoryName, log, ct);
+                if (si is null)
+                    throw new Exception(File.Exists(programmer)
+                        ? "读取字库信息失败"
+                        : "未读到字库信息：设备可能不在 firehose 模式——请选择引导文件后重试");
+                return si;
             }, ct);
 
             type = info.Type;
@@ -360,7 +364,11 @@ public sealed partial class EdlPage : Page
             PopulateParts(parts);
 
             EdlStatusText.Text = $"{device.Display} · 已读取";
-            FlashStatusText.Text = parts.Count == 0 ? "未读到分区" : $"读取完成：{parts.Count} 个分区，匹配到 {_parts.Count(p => p.HasFile)} 个镜像";
+            FlashStatusText.Text = parts.Count == 0
+                ? (File.Exists(programmer)
+                    ? "未读到分区"
+                    : "未读到分区：设备可能不在 firehose 模式——请选择引导文件后重试")
+                : $"读取完成：{parts.Count} 个分区，匹配到 {_parts.Count(p => p.HasFile)} 个镜像";
             Logs.Log("ok", $"[+] 读取完成：{parts.Count} 个分区");
         });
     }
