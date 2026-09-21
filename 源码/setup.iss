@@ -1,7 +1,7 @@
 [Setup]
 ; AppName 会被 Inno Setup 用作 AppId，改名会导致无法覆盖升级（变成两个并存安装），保持不动
 AppName=Little Tao Cat Mi Flash Tool
-AppVersion=1.2.3
+AppVersion=1.2.4
 AppPublisher=LittleTaoCat
 DefaultDirName={autopf}\LittleTaoCatMiFlashTool
 DefaultGroupName=Little Tao Cat Mi Flash Tool
@@ -11,7 +11,7 @@ SetupIconFile=Assets\icon.ico
 Compression=lzma2/ultra
 SolidCompression=yes
 OutputDir=..\安装包
-OutputBaseFilename=LittleTaoCatMiFlashTool_Setup_v1.2.3
+OutputBaseFilename=LittleTaoCatMiFlashTool_Setup_v1.2.4
 PrivilegesRequired=admin
 ; x64os = 仅 64 位 x64 系统（等价于旧写法 x64，但不再是弃用值，打包时无警告）
 ArchitecturesInstallIn64BitMode=x64os

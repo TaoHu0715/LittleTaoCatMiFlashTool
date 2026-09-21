@@ -15,8 +15,8 @@
 
         <Pivot Grid.Row="1" SelectionChanged="OnPivotChanged" Padding="0,4,0,0">
 
-            <!-- ═══ Tab 1: 连接提取 ═══ -->
-            <PivotItem Header="连接提取" Margin="0">
+            <!-- ═══ Tab 1: 链接提取 ═══ -->
+            <PivotItem Header="链接提取" Margin="0">
                 <Grid Padding="0,8,0,4">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -44,8 +44,7 @@
                             <Grid Margin="0,12,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="16"/>
-                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <TextBlock Text="输出目录" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,0,0,6"/>
@@ -58,23 +57,11 @@
                                         <Button Grid.Column="1" Content="浏览…" Margin="8,0,0,0" Click="OnPickOut"/>
                                     </Grid>
                                 </StackPanel>
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="当前镜像（自动选择，失败自动切换）" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,0,0,6"/>
-                                    <TextBox x:Name="MirrorBox" IsReadOnly="True" FontSize="11"
-                                             FontFamily="Cascadia Mono,Consolas" TextWrapping="Wrap"
-                                             ScrollViewer.VerticalScrollBarVisibility="Auto" MaxHeight="60"/>
-                                </StackPanel>
-                            </Grid>
-                            <Grid Margin="0,12,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="StatusText" FontSize="12" VerticalAlignment="Center"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text=" "/>
                                 <Button Grid.Column="1" x:Name="GoButton" Content="开始提取" Style="{StaticResource AccentButtonStyle}"
-                                        MinWidth="110" Margin="12,0,0,0" Click="OnGo" IsEnabled="False"/>
+                                        MinWidth="110" Margin="12,0,0,0" VerticalAlignment="Bottom" Click="OnGo" IsEnabled="False"/>
                             </Grid>
+                            <TextBlock x:Name="StatusText" FontSize="12" Margin="0,8,0,0"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text=" "/>
                         </StackPanel>
                     </Border>
 

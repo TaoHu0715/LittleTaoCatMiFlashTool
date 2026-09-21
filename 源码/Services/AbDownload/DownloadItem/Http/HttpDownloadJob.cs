@@ -129,11 +129,7 @@ public sealed class HttpDownloadJob
 
     private async Task ResumeCoreAsync(bool resetRetryState)
     {
-        AbLog.I("job.ResumeAsync", $"进入 id={DownloadItem.Id} name={DownloadItem.Name}");
-        // 用生命周期锁串行化，保证上一次 Resume 完全退出后新的 Resume 才进入，
-        // 避免暂停/继续竞态导致 IsDownloadActive 误判而卡住。
         await _lifecycleLock.WaitAsync().ConfigureAwait(false);
-        AbLog.I("job.ResumeAsync", "已拿到生命周期锁");
         try
         {
             if (resetRetryState)
@@ -147,7 +143,6 @@ public sealed class HttpDownloadJob
         }
         finally
         {
-            AbLog.I("job.ResumeAsync", "释放生命周期锁");
             _lifecycleLock.Release();
         }
     }
@@ -164,11 +159,8 @@ public sealed class HttpDownloadJob
         try
         {
             InitializeDestination();
-            AbLog.I("job.ResumeInternal", "目标已初始化");
-            await StopAllPartsAsync().ConfigureAwait(false); // 确保上次运行的 parts 已完全停止
-            AbLog.I("job.ResumeInternal", "旧分段已全部停止");
+            await StopAllPartsAsync().ConfigureAwait(false);
             if (_parts.Count == 0) LoadPartState();
-            AbLog.I("job.ResumeInternal", $"当前分段数={_parts.Count} 已下载={GetDownloadedSize()} 字节，总长={DownloadItem.ContentLength}");
 
             if (_parts.Count > 0 && _parts.All(p => p.IsCompleted))
             {
@@ -178,26 +170,19 @@ public sealed class HttpDownloadJob
             }
 
             await FetchDownloadInfoAndValidateAsync(ct).ConfigureAwait(false);
-            AbLog.I("job.ResumeInternal", $"探测完成 len={DownloadItem.ContentLength} range={_supportsConcurrent}");
             CreatePartsIfNotCreated();
             _supportsConcurrent = _parts.Count >= 2 ? true : null;
-            AbLog.I("job.ResumeInternal", $"分段数={_parts.Count}");
 
             await PrepareDestinationAsync(ct).ConfigureAwait(false);
-            AbLog.I("job.ResumeInternal", "目标文件准备完成");
             CreatePartDownloaderList();
-            AbLog.I("job.ResumeInternal", "分段下载器已创建");
 
             DownloadItem.Status = DownloadStatus.Downloading;
             StatusChanged?.Invoke(new DownloadJobStatus.Resuming());
-            AbLog.I("job.ResumeInternal", "开始并发下载");
 
             await DownloadAllPartsAsync(ct).ConfigureAwait(false);
-            AbLog.I("job.ResumeInternal", "DownloadAllParts 返回");
 
             if (GetParts().All(p => p.IsCompleted))
             {
-                AbLog.I("job.ResumeInternal", "全部完成");
                 OnDownloadFinished();
             }
             else if (ct.IsCancellationRequested)
@@ -604,6 +589,8 @@ public sealed class HttpDownloadJob
             toCreate = requested - activeCount;
             inactive = GetParts().Where(p => !p.IsCompleted &&
                 !(_partDownloaders.TryGetValue(p.From, out var d) && d.Active)).ToList();
+            if (toCreate > 0)
+                AbLog.I("job.BeginParts", $"active={activeCount} requested={requested} toCreate={toCreate}");
         }
 
         for (var i = 0; i < toCreate; i++)
@@ -641,6 +628,12 @@ public sealed class HttpDownloadJob
                             }
                             dl = GetOrCreatePartDownloader(split);
                         }
+                        else
+                        {
+                        }
+                    }
+                    else
+                    {
                     }
                 }
             }

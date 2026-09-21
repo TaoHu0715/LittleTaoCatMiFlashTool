@@ -142,6 +142,19 @@ public sealed partial class AbkPage : Page
         ModuleCatalogUrl.Text = OfficialModuleCatalogUrl;
         var saved = TaoCatPaths.LoadAbkRoot();
         if (!string.IsNullOrEmpty(saved)) AbkDirBox.Text = saved;
+    }
+
+    private bool _autoLoginStarted;
+
+    /// <summary>
+    /// 自动登录只在用户真正进入 ABK 页面时触发。启动后的页面预热会把本页也构造并导航一遍
+    /// （ContentFrame 透明、用户并未在看），此时触发就会出现"工具箱一打开就自动登录 GitHub"。
+    /// </summary>
+    protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (MainWindow.IsPrewarming || _autoLoginStarted) return;
+        _autoLoginStarted = true;
         _ = AutoLoginAsync();
     }
 

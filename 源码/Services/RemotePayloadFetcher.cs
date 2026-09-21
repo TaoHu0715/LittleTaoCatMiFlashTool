@@ -20,26 +20,34 @@ public static class RemotePayloadFetcher
 
     private sealed record Opened(IRandomAccessSource Source, PayloadIndex Index);
 
-    private static async Task<Opened?> OpenAsync(string url, Action<string> log, CancellationToken ct)
+    /// <returns>Opened 非 null 时可继续；null 时看 DefinitiveNoPayload 判断是否值得回退整包。</returns>
+    private static async Task<(Opened? Opened, bool DefinitiveNoPayload)> OpenAsync(
+        string url, Action<string> log, CancellationToken ct)
     {
         var raw = await HttpRangeSource.OpenAsync(url, log, ct);
-        if (raw is null) return null;
+        if (raw is null) return (null, false);
         try
         {
-            var entry = await RemoteZip.FindPayloadAsync(raw, log, ct);
-            if (entry is null) { raw.Dispose(); return null; }
+            var (entry, isZip) = await RemoteZip.FindPayloadExAsync(raw, log, ct);
+            if (entry is null)
+            {
+                // 确认是 zip 但里面没有 payload.bin：整包下载后同样解不出 payload，属确定性失败。
+                // 其余情况（非 zip、Range 不支持、payload 压缩存储）下载整包还有救，不置位。
+                raw.Dispose();
+                return (null, isZip);
+            }
             if (entry.Entry.Method != 0)
             {
                 log($"[!] zip 内 payload.bin 是压缩存储（method={entry.Entry.Method}），回退整包下载");
                 raw.Dispose();
-                return null;
+                return (null, false);
             }
 
             // payload 在 zip 里不从 0 开始：后续全部按 payload 内部偏移处理
             var payload = new WindowSource(raw, entry.DataOffset, entry.Entry.UncompressedSize, ownsInner: true);
             var index = await PayloadFormat.ReadIndexAsync(payload, log, ct);
-            if (index is null) { payload.Dispose(); return null; }
-            return new Opened(payload, index);
+            if (index is null) { payload.Dispose(); return (null, false); }
+            return (new Opened(payload, index), false);
         }
         catch
         {
@@ -50,15 +58,21 @@ public static class RemotePayloadFetcher
 
     /// <summary>只读远端清单列分区（不下载整包）；不支持或失败返回 null。</summary>
     public static async Task<List<FirmwareExtractor.PartInfo>?> TryListAsync(string url, Action<string> log, CancellationToken ct)
+        => (await TryListExAsync(url, log, ct)).Parts;
+
+    /// <summary>同 <see cref="TryListAsync"/>，另返回 <c>DefinitiveNoPayload</c>：
+    /// true 表示已确认该包不含 payload.bin（是 zip 但没有），下载整包也无济于事。</summary>
+    public static async Task<(List<FirmwareExtractor.PartInfo>? Parts, bool DefinitiveNoPayload)> TryListExAsync(
+        string url, Action<string> log, CancellationToken ct)
     {
-        if (!CanTryFastPath(url)) return null;
-        var opened = await OpenAsync(url, log, ct);
-        if (opened is null) return null;
+        if (!CanTryFastPath(url)) return (null, false);
+        var (opened, definitive) = await OpenAsync(url, log, ct);
+        if (opened is null) return (null, definitive);
         using var src = opened.Source;
         var parts = opened.Index.Partitions
             .Select(p => new FirmwareExtractor.PartInfo(p.Name, PayloadFormat.FormatSize(p.Size)))
             .ToList();
-        return parts.Count > 0 ? parts : null;
+        return (parts.Count > 0 ? parts : null, false);
     }
 
     /// <summary>
@@ -112,7 +126,7 @@ public static class RemotePayloadFetcher
         Action<string> log, Action<int>? progress, CancellationToken ct)
     {
         if (!CanTryFastPath(url)) return null;
-        var opened = await OpenAsync(url, log, ct);
+        var (opened, _) = await OpenAsync(url, log, ct);
         if (opened is null) return null;
         using var src = opened.Source;
 

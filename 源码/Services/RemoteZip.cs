@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -257,6 +258,65 @@ public sealed class WindowSource : IRandomAccessSource
 /// <summary>zip 中央目录里的一条记录。</summary>
 public sealed record ZipEntryInfo(string Name, ushort Method, long CompressedSize, long UncompressedSize, long LocalHeaderOffset);
 
+/// <summary>把 IRandomAccessSource 的一段区间当作只读流（给 DeflateStream / BrotliStream 用）。</summary>
+public sealed class EntryStream : Stream
+{
+    /// <summary>读前缓冲：Brotli/Deflate 会按几 KB 的小块反复索要数据，
+    /// 每次都直接发 Range 请求会退化成海量小请求，所以按块预取。</summary>
+    private const int ReadAhead = 1 << 20;
+
+    private readonly IRandomAccessSource _src;
+    private readonly long _start;
+    private readonly long _length;
+    private readonly byte[] _buf = new byte[ReadAhead];
+    private int _bufPos;
+    private int _bufLen;
+    private long _pos;
+
+    public EntryStream(IRandomAccessSource src, long start, long length)
+    {
+        _src = src;
+        _start = start;
+        _length = length;
+    }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => _length;
+    public override long Position { get => _pos; set => throw new NotSupportedException(); }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+    {
+        if (_bufPos >= _bufLen) await FillAsync(ct).ConfigureAwait(false);
+        var n = Math.Min(buffer.Length, _bufLen - _bufPos);
+        if (n <= 0) return 0;
+        _buf.AsMemory(_bufPos, n).CopyTo(buffer);
+        _bufPos += n;
+        _pos += n;
+        return n;
+    }
+
+    private async Task FillAsync(CancellationToken ct)
+    {
+        var remaining = _length - _pos;
+        if (remaining <= 0) { _bufPos = _bufLen = 0; return; }
+        var want = (int)Math.Min(_buf.Length, remaining);
+        var data = await _src.ReadAsync(_start + _pos, want, ct).ConfigureAwait(false);
+        data.CopyTo(_buf, 0);
+        _bufPos = 0;
+        _bufLen = data.Length;
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+        => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
+
 /// <summary>远端 zip 里的 payload.bin：含本地文件头算出的数据起始偏移。</summary>
 public sealed record RemotePayloadEntry(ZipEntryInfo Entry, long DataOffset);
 
@@ -273,28 +333,39 @@ public static class RemoteZip
 
     /// <summary>在远端 zip 里找 payload.bin（取最大的一个）。找不到/异常都返回 null。</summary>
     public static async Task<RemotePayloadEntry?> FindPayloadAsync(IRandomAccessSource src, Action<string> log, CancellationToken ct)
+        => (await FindPayloadExAsync(src, log, ct)).Entry;
+
+    /// <summary>与 <see cref="FindPayloadAsync"/> 相同，另外返回 <c>IsZip</c>：
+    /// true 表示远端文件确实是 zip（成功找到中央目录）。调用方据此区分
+    /// 「不是 zip（可能是 tgz）」与「是 zip 但里面没有 payload.bin」。</summary>
+    public static async Task<(RemotePayloadEntry? Entry, bool IsZip)> FindPayloadExAsync(
+        IRandomAccessSource src, Action<string> log, CancellationToken ct)
     {
-        if (src.Length < 22) { log("[-] 远端文件过小，不像 zip"); return null; }
+        if (src.Length < 22) { log("[-] 远端文件过小，不像 zip"); return (null, false); }
 
         var loc = await ReadDirectoryLocationAsync(src, log, ct);
-        if (loc is null) { log("[-] 未找到 zip 中央目录（可能是 tgz 或非 zip 包）"); return null; }
+        if (loc is null) { log("[-] 未找到 zip 中央目录（可能是 tgz 或非 zip 包）"); return (null, false); }
         var (cdOffset, cdSize) = loc.Value;
 
         var entries = await ReadCentralDirectoryAsync(src, cdOffset, cdSize, log, ct);
-        if (entries.Count == 0) { log("[-] zip 中央目录为空"); return null; }
+        if (entries.Count == 0) { log("[-] zip 中央目录为空"); return (null, true); }
 
         var payload = entries
             .Where(e => e.Name.Replace('\\', '/').EndsWith("payload.bin", StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(e => e.UncompressedSize)
             .FirstOrDefault();
-        if (payload is null) { log("[-] 远端 zip 内未找到 payload.bin（线刷包只有 img）"); return null; }
+        if (payload is null)
+        {
+            log("[-] 远端 zip 内未找到 payload.bin（旧版 MIUI 卡刷包用 system.new.dat.br，或线刷包只有 img）");
+            return (null, true);
+        }
 
         // 本地文件头的 name/extra 长度可能与中央目录不同，必须实测数据起点
         var head = await src.ReadAsync(payload.LocalHeaderOffset, 30, ct);
         if (BitConverter.ToUInt32(head, 0) != SigLocal)
         {
             log("[-] payload.bin 本地文件头签名异常");
-            return null;
+            return (null, true);
         }
         int nameLen = BitConverter.ToUInt16(head, 26);
         int extraLen = BitConverter.ToUInt16(head, 28);
@@ -302,15 +373,54 @@ public static class RemoteZip
         if (dataOffset < 0 || dataOffset + payload.CompressedSize > src.Length)
         {
             log("[-] payload.bin 数据区间越界");
-            return null;
+            return (null, true);
         }
 
         log($"[+] 远端 zip 命中 payload.bin：{PayloadFormat.FormatSize(payload.UncompressedSize)}，" +
             $"存储方式 {(payload.Method == 0 ? "STORE" : $"method={payload.Method}")}，整包 {PayloadFormat.FormatSize(src.Length)}");
-        return new RemotePayloadEntry(payload, dataOffset);
+        return (new RemotePayloadEntry(payload, dataOffset), true);
     }
 
     // ---------- 中央目录定位 ----------
+
+    /// <summary>只读远端 zip 的中央目录，返回全部条目（旧版 MIUI 卡刷包用）。</summary>
+    public static async Task<List<ZipEntryInfo>> ListEntriesAsync(
+        IRandomAccessSource src, Action<string> log, CancellationToken ct)
+    {
+        if (src.Length < 22) return new();
+        var loc = await ReadDirectoryLocationAsync(src, log, ct);
+        if (loc is null) return new();
+        var (cdOffset, cdSize) = loc.Value;
+        return await ReadCentralDirectoryAsync(src, cdOffset, cdSize, log, ct);
+    }
+
+    /// <summary>实测某条目的数据起点（本地文件头的 name/extra 可能与中央目录不同）。</summary>
+    public static async Task<long> DataOffsetOfAsync(IRandomAccessSource src, ZipEntryInfo e, CancellationToken ct)
+    {
+        var head = await src.ReadAsync(e.LocalHeaderOffset, 30, ct);
+        if (BitConverter.ToUInt32(head, 0) != SigLocal)
+            throw new IOException($"条目 {e.Name} 本地文件头签名异常");
+        int nameLen = BitConverter.ToUInt16(head, 26);
+        int extraLen = BitConverter.ToUInt16(head, 28);
+        var off = e.LocalHeaderOffset + 30 + nameLen + extraLen;
+        if (off < 0 || off + e.CompressedSize > src.Length)
+            throw new IOException($"条目 {e.Name} 数据区间越界");
+        return off;
+    }
+
+    /// <summary>把条目打开为只读流：STORE 直通，method=8 走 Deflate 解压。</summary>
+    public static async Task<Stream> OpenEntryStreamAsync(
+        IRandomAccessSource src, ZipEntryInfo e, CancellationToken ct)
+    {
+        var start = await DataOffsetOfAsync(src, e, ct);
+        var raw = new EntryStream(src, start, e.CompressedSize);
+        return e.Method switch
+        {
+            0 => raw,
+            8 => new DeflateStream(raw, CompressionMode.Decompress),
+            _ => throw new NotSupportedException($"不支持的 zip 压缩方式 method={e.Method}（{e.Name}）")
+        };
+    }
 
     private static async Task<(long cdOffset, long cdSize)?> ReadDirectoryLocationAsync(
         IRandomAccessSource src, Action<string> log, CancellationToken ct)

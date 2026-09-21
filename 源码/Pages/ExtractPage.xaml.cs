@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -18,6 +19,10 @@ public sealed partial class ExtractPage : Page
 
     /// <summary>免整包下载：远端镜像直链。列分区/提取都只按需取字节，失败则回退 _localPkg。</summary>
     private string? _remoteUrl;
+
+    /// <summary>旧版 MIUI 卡刷包（无 payload.bin）的 sdat/img 条目；与 _legacyUrl 配套。</summary>
+    private List<LegacySdat.LegacyPart>? _legacyParts;
+    private string? _legacyUrl;
 
     /// <summary>当前 ROM 的镜像直链（已测速排序）与下载页地址（缓存命名用）。</summary>
     private List<string> _mirrors = new();
@@ -110,6 +115,11 @@ public sealed partial class ExtractPage : Page
                      line.Contains("error", StringComparison.OrdinalIgnoreCase) ||
                      line.Contains("failed", StringComparison.OrdinalIgnoreCase)
             ? "err" : "info";
+        // 失败/回退原因同步落盘到会话日志：这些行只进 UI 日志，重启就没了，事后没法排查
+        if (level == "err" || line.StartsWith("[!]", StringComparison.Ordinal))
+        {
+            try { EncryptedLogger.Log(level == "err" ? "ERROR" : "WARN", "Extract", line); } catch { }
+        }
         _queue.TryEnqueue(() => Logs.Log(level, line));
     }
 
@@ -124,7 +134,7 @@ public sealed partial class ExtractPage : Page
     }
 
     // ═══════════════════════════════════════════
-    //  Tab 1: 连接提取
+    //  Tab 1: 链接提取
     // ═══════════════════════════════════════════
 
     private void OnUrlChanged(object sender, TextChangedEventArgs e)
@@ -172,7 +182,7 @@ public sealed partial class ExtractPage : Page
         {
             // 解析镜像直链（下载页里的 onclick window.open）
             var mirrors = await RomUrlTools.ResolveMirrorsAsync(url, LogLine, ct);
-            MirrorBox.Text = string.Join("\n", mirrors);
+            Logs.Log("info", $"[*] 解析到 {mirrors.Count} 个镜像直链：\n{string.Join("\n", mirrors)}");
             if (mirrors.Count == 0)
             {
                 StatusText.Text = "未解析到镜像直链（可能被拦截，见日志）";
@@ -187,21 +197,64 @@ public sealed partial class ExtractPage : Page
             UrlBox.Text = ranked[0];
             _pageUrl = url;
             _mirrors = ranked;
+            // 默认输出目录 = 下载文件夹\TaoCat\设备代号_版本号（与输入框占位符承诺一致）
+            if (OutBox.Text.Trim().Length == 0) OutBox.Text = DefaultOutDir();
             _localPkg = null;
             _remoteUrl = null;
+            _legacyParts = null;
+            _legacyUrl = null;
 
             StatusText.Text = "读取远端 payload 清单中…";
             Logs.Log("info", "[*] 尝试免整包下载：只读远端 payload 清单…");
             List<FirmwareExtractor.PartInfo>? parts = null;
+            var noPayloadInZip = false;
             foreach (var m in ranked)
             {
-                parts = await RemotePayloadFetcher.TryListAsync(m, LogLine, ct);
+                List<FirmwareExtractor.PartInfo>? listed;
+                (listed, var definitive) = await RemotePayloadFetcher.TryListExAsync(m, LogLine, ct);
+                parts = listed;
                 if (parts is { Count: > 0 }) { _remoteUrl = m; UrlBox.Text = m; break; }
+                if (definitive) { noPayloadInZip = true; break; }   // 确认包里没有 payload.bin，换镜像也一样
             }
 
             if (_remoteUrl is not null)
             {
                 Logs.Log("ok", "[+] 已直接从远端 payload 读到分区表（未下载整包）");
+            }
+            else if (noPayloadInZip)
+            {
+                // 旧版 MIUI 卡刷包（Android 7~9 时代）没有 payload.bin，而是
+                // <分区>.new.dat.br + <分区>.transfer.list（sdat），外加 boot.img / firmware-update/*.img。
+                // 照样能按 Range 现取，无需下载整包。
+                StatusText.Text = "按旧版 MIUI 格式解析中…";
+                Logs.Log("info", "[*] 未找到 payload.bin，改按旧版 MIUI 卡刷包（sdat/img）解析…");
+                foreach (var m in ranked)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    using var raw = await HttpRangeSource.OpenAsync(m, LogLine, ct);
+                    if (raw is null) continue;
+                    var legacy = await LegacySdat.ListAsync(raw, LogLine, ct);
+                    if (legacy.Count == 0) continue;
+                    _legacyUrl = m;
+                    _legacyParts = legacy;
+                    UrlBox.Text = m;
+                    break;
+                }
+
+                if (_legacyParts is { Count: > 0 })
+                {
+                    foreach (var lp in _legacyParts)
+                        PartList.Items.Add(string.IsNullOrEmpty(lp.Size) ? lp.Name : $"{lp.Name} — {lp.Size}");
+                    _partitions = _legacyParts.Select(p => p.Name).ToList();
+                    StatusText.Text = $"共 {_legacyParts.Count} 个分区（旧版 MIUI 格式，免整包下载），请选择后提取";
+                    Logs.Log("ok", $"[+] 共 {_legacyParts.Count} 个分区（旧版 MIUI sdat/img）");
+                    return;
+                }
+
+                StatusText.Text = "该固件不含可提取的分区";
+                Logs.Log("warn", "[!] 该包既无 payload.bin，也未能按旧版 MIUI（sdat/img）识别出分区。"
+                    + "已跳过整包下载。");
+                return;
             }
             else
             {
@@ -290,7 +343,7 @@ public sealed partial class ExtractPage : Page
         {
             var mirrors = await RomUrlTools.ResolveMirrorsAsync(url, LogLine, ct);
             if (mirrors.Count == 0) { StatusText.Text = "未解析到镜像直链"; Logs.Log("err", "[-] 无可用镜像"); return; }
-            MirrorBox.Text = string.Join("\n", mirrors);
+            Logs.Log("info", $"[*] 解析到 {mirrors.Count} 个镜像直链：\n{string.Join("\n", mirrors)}");
             var ranked = await RemotePayloadFetcher.RankMirrorsAsync(mirrors, LogLine, ct);
             _pageUrl = url;
             _mirrors = ranked;
@@ -329,6 +382,24 @@ public sealed partial class ExtractPage : Page
         catch { return "rom.zip"; }
     }
 
+    /// <summary>
+    /// 链接提取默认输出目录：下载文件夹\TaoCat\设备代号_版本号。
+    /// 从镜像文件名推断（如 miui_DIPPER_V9.5.6.0.OEACNFA_3dcc….zip → DIPPER_V9.5.6.0.OEACNFA），
+    /// 推不出就用文件名，再不行兜底成一个固定名。与输入框占位符承诺的路径保持一致。
+    /// </summary>
+    private string DefaultOutDir()
+    {
+        var src = _mirrors.FirstOrDefault(m => m.Length > 0) ?? UrlBox.Text.Trim();
+        var file = GetFileNameFromUrl(src);
+        var stem = Path.GetFileNameWithoutExtension(file);
+
+        var m = Regex.Match(stem, @"^miui_([A-Za-z0-9]+)_([A-Za-z0-9.]+?)_[0-9a-f]{8,}",
+            RegexOptions.IgnoreCase);
+        var name = m.Success ? $"{m.Groups[1].Value}_{m.Groups[2].Value}" : stem;
+        if (name.Length == 0) name = "rom_extract";
+        return Path.Combine(TaoCatPaths.DownloadRoot(), Sanitize(name));
+    }
+
     private async void OnGo(object sender, RoutedEventArgs e)
     {
         var selected = PartList.SelectedItems.Select(x => x.ToString() ?? "")
@@ -336,9 +407,9 @@ public sealed partial class ExtractPage : Page
             .Where(s => s.Length > 0).ToList();
         if (selected.Count == 0) { StatusText.Text = "请先选择分区"; return; }
         var outDir = OutBox.Text.Trim();
-        if (outDir.Length == 0) { outDir = Path.Combine(Path.GetTempPath(), "rom_extract"); OutBox.Text = outDir; }
+        if (outDir.Length == 0) { outDir = DefaultOutDir(); OutBox.Text = outDir; }
 
-        if (_remoteUrl is null && (_localPkg is null || !File.Exists(_localPkg)))
+        if (_remoteUrl is null && _legacyUrl is null && (_localPkg is null || !File.Exists(_localPkg)))
         {
             StatusText.Text = "请先点「列出分区」";
             Logs.Log("warn", "[!] 尚未准备 ROM/payload");
@@ -356,6 +427,37 @@ public sealed partial class ExtractPage : Page
         Logs.Log("info", $"[*] 开始提取 {selected.Count} 个分区…");
         try
         {
+            // 旧版 MIUI 包：直接用 Range 从远端 zip 现取（完整 img 直取 / sdat 重建）
+            if (_legacyUrl is not null && _legacyParts is { Count: > 0 })
+            {
+                using var raw = await HttpRangeSource.OpenAsync(_legacyUrl, LogLine, ct);
+                if (raw is null) { StatusText.Text = "镜像不可用（见日志）"; return; }
+
+                var wanted = _legacyParts.Where(p => selected.Contains(p.Name, StringComparer.Ordinal)).ToList();
+                if (wanted.Count == 0) { StatusText.Text = "所选分区不存在"; return; }
+
+                var produced = 0;
+                foreach (var lp in wanted)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    StatusText.Text = $"提取 {lp.Name} 中…";
+                    var path = await LegacySdat.ExtractAsync(
+                        raw, lp, outDir, LogLine, p => LogLine($"[prog]{p}"), ct);
+                    if (path is not null) produced++;
+                }
+
+                if (produced > 0)
+                {
+                    StatusText.Text = "提取完成"; ResultBox.Text = outDir;
+                    OpenFolderBtn.Visibility = Visibility.Visible;
+                    Logs.Log("ok", $"[+] 提取完成（{produced} 个分区）→ {outDir}");
+                    ProgressBar.Value = 100; ProgressBar.Visibility = Visibility.Visible;
+                    ProgressText.Text = "100%"; ProgressText.Visibility = Visibility.Visible;
+                }
+                else { StatusText.Text = "提取失败（见日志）"; Logs.Log("err", "[-] 提取失败"); }
+                return;
+            }
+
             // 免下载：只把所选分区的数据区间取回本地稀疏 payload.bin，再交给 payload-dumper-go
             var payloadFile = _localPkg;
             if (_remoteUrl is not null)

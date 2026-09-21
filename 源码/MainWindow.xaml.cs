@@ -100,6 +100,7 @@ public sealed partial class MainWindow : Window
             if (e.SelectedItem is not NavigationViewItem nvi) return;
             var tag = nvi.Tag?.ToString();
             try { EncryptedLogger.Log("INFO", "NavChanged", $"tag={tag}, item={nvi.Content}"); } catch { }
+            if (_prewarming) _userNavigating = true; // 预热进行中用户点了侧边栏 → 中止预热让位
             if (tag != null && Pages.TryGetValue(tag, out var page))
             {
                 try { EncryptedLogger.Log("INFO", "Navigate", $"page={page.Name}"); } catch { }
@@ -331,6 +332,52 @@ public sealed partial class MainWindow : Window
 
     private void OnNavLoaded(object sender, RoutedEventArgs e)
     {
+        PrewarmPages();
+    }
+
+    private static bool _prewarming;
+    private bool _userNavigating;
+
+    /// <summary>预热进行中：页面被构造/导航但用户在别处，页面内的"自动动作"应跳过（如 ABK 自动登录）。</summary>
+    public static bool IsPrewarming => _prewarming;
+
+    /// <summary>
+    /// 页面预热：NavigationCacheMode=Required 只缓存"访问过"的页面，每个页面第一次点进去
+    /// 才构造 XAML 树 + 跑加载逻辑——首次进每页必卡一下，切换动画叠在构造卡顿上就一顿一顿。
+    /// 启动稳定后把内容区临时透明，悄悄把全部页面构造一遍塞进缓存，之后随便切都是即时响应。
+    /// 逐页间隔 60ms 分摊 UI 线程；用户点侧边栏立即让位；结束后清空返回栈（Esc 不受污染）。
+    /// </summary>
+    private async void PrewarmPages()
+    {
+        await Task.Delay(1500); // 先让首屏稳定（设备检测、主题加载）
+        if (_userNavigating) return;
+        _prewarming = true;
+        try
+        {
+            var currentTag = (Nav.SelectedItem as NavigationViewItem)?.Tag?.ToString();
+            var currentType = currentTag is not null && Pages.TryGetValue(currentTag, out var t) ? t : null;
+
+            ContentFrame.Opacity = 0;
+            ContentFrame.IsHitTestVisible = false;
+            foreach (var page in Pages.Values.Distinct())
+            {
+                if (_userNavigating) break;
+                if (page == currentType) continue;
+                ContentFrame.Navigate(page, null, new SuppressNavigationTransitionInfo());
+                await Task.Delay(60);
+            }
+            if (!_userNavigating && currentType is not null)
+                ContentFrame.Navigate(currentType, null, new SuppressNavigationTransitionInfo());
+        }
+        catch { }
+        finally
+        {
+            _prewarming = false;
+            ContentFrame.Opacity = 1;
+            ContentFrame.IsHitTestVisible = true;
+            try { ContentFrame.BackStack.Clear(); } catch { }
+            try { EncryptedLogger.Log("INFO", "Prewarm", "pages cached"); } catch { }
+        }
     }
 
     public void GoToExtract() => Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(x => x.Tag?.ToString() == "extract");
