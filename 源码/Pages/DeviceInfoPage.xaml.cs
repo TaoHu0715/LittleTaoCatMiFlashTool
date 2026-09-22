@@ -456,12 +456,30 @@ public sealed partial class DeviceInfoPage : Page
     {
         try
         {
-            return await AndroidTools.RunToolLines(exe, args, ct, TimeSpan.FromSeconds(3));
+            var lines = await AndroidTools.RunToolLines(exe, args, ct, TimeSpan.FromSeconds(3));
+            // 过滤 adb 错误输出：「device not found」「error:」等
+            return lines.Where(l => !IsAdbError(l)).ToList();
         }
         catch
         {
             return new List<string>();
         }
+    }
+
+    /// <summary>判断一行是否为 adb 错误信息（不应作为设备属性值显示）。</summary>
+    private static bool IsAdbError(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return true;
+        var l = line.Trim();
+        if (l.StartsWith("adb", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("not found", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.StartsWith("error", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("failed to", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("no devices", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("more than one", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("offline", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     private async Task LoadDeviceInfo(string serial, CancellationToken ct)
@@ -560,12 +578,16 @@ public sealed partial class DeviceInfoPage : Page
             });
         }
         Logs.Log("ok", "[+] 设备信息读取完成");
-            // 必须在 UI 队列回调内刷新侧边栏（此时 Text 已是新值），并同步写共享状态供分区读取页侧边栏联动
-            _queue.TryEnqueue(() =>
+            // 只有至少一个属性读到有效值时才写 DeviceMonitor 缓存
+            // 全部都是 "-" 说明设备已断开，保留上一次有效值避免污染侧边栏
+            if (_cachedCodename != "-" || _cachedBl != "-" || _cachedAbSlot != "-")
             {
-                DeviceMonitor.SetInfo(CodenameText.Text ?? "-", BlStatusText.Text ?? "-", AbSlotText.Text ?? "-");
-                RefreshSidebar("ADB 已连接", CodenameText.Text ?? "", BlStatusText.Text ?? "", AbSlotText.Text ?? "");
-            });
+                _queue.TryEnqueue(() =>
+                {
+                    DeviceMonitor.SetInfo(CodenameText.Text ?? "-", BlStatusText.Text ?? "-", AbSlotText.Text ?? "-");
+                    RefreshSidebar("ADB 已连接", CodenameText.Text ?? "", BlStatusText.Text ?? "", AbSlotText.Text ?? "");
+                });
+            }
     }
 
     private void RefreshSidebar(string status, string codename, string bl, string ab)

@@ -40,6 +40,7 @@
         <Grid Grid.Column="1" RowSpacing="0">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
@@ -61,19 +62,49 @@
                 <Button Grid.Column="4" Content="下载" Click="OnDownload" ToolTipService.ToolTip="下载选中文件" MinWidth="70"/>
             </Grid>
 
-            <!-- 文件列表 -->
-            <ListView Grid.Row="1" x:Name="FileListView" SelectionMode="Extended"
-                      DoubleTapped="OnFileDoubleTapped" BorderThickness="0">
+            <!-- 操作栏：新建 / 重命名 / 复制 / 移动 / 删除（多选：点行首复选框，或直接点整行） -->
+            <ScrollViewer Grid.Row="1" Padding="12,0,12,8"
+                          HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Hidden">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="新建文件夹" Click="OnNewFolder" MinWidth="94"/>
+                    <Button Content="新建文件" Click="OnNewFile" MinWidth="84"/>
+                    <Button Content="重命名" Click="OnRename" MinWidth="72"
+                            ToolTipService.ToolTip="仅单个项目可重命名"/>
+                    <Button Content="复制到…" Click="OnCopyTo" MinWidth="84"/>
+                    <Button Content="移动到…" Click="OnMoveTo" MinWidth="84"/>
+                    <Button Content="删除" Click="OnDelete" MinWidth="64"/>
+                    <Button x:Name="InvertBtn" Content="反选" Click="OnInvertSelection" MinWidth="64"/>
+                    <Button x:Name="SelectAllBtn" Content="全选" Click="OnSelectAll" MinWidth="64"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!--
+                选择模式由底部「多选模式」开关控制（Single ↔ Multiple）。
+                Multiple 用 ListView 原生复选框：点复选框或整行都能勾选，无需按 Ctrl。
+                不要用 None + 自绘 CheckBox——ListViewItem 会吞掉指针事件，复选框点不动。
+            -->
+            <ListView Grid.Row="2" x:Name="FileListView" SelectionMode="Single"
+                      DoubleTapped="OnFileDoubleTapped" RightTapped="OnFileRightTapped" BorderThickness="0">
+                <ListView.ContextFlyout>
+                    <MenuFlyout>
+                        <MenuFlyoutItem Text="重命名" Click="OnRename"/>
+                        <MenuFlyoutItem Text="复制到…" Click="OnCopyTo"/>
+                        <MenuFlyoutItem Text="移动到…" Click="OnMoveTo"/>
+                        <MenuFlyoutSeparator/>
+                        <MenuFlyoutItem Text="删除" Click="OnDelete"/>
+                    </MenuFlyout>
+                </ListView.ContextFlyout>
                 <ListView.Header>
                     <Grid Padding="12,6" ColumnSpacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="36"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="80"/>
                             <ColumnDefinition Width="100"/>
                             <ColumnDefinition Width="140"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="" Width="36"/>
+                        <!-- 首列 36 留空：对齐 Multiple 模式自动复选框占用的行首宽度 -->
                         <TextBlock Grid.Column="1" Text="名称" FontWeight="SemiBold" FontSize="12"/>
                         <TextBlock Grid.Column="2" Text="大小" FontWeight="SemiBold" FontSize="12"/>
                         <TextBlock Grid.Column="3" Text="权限" FontWeight="SemiBold" FontSize="12"/>
@@ -106,7 +137,7 @@
             </ListView>
 
             <!-- 底部状态栏 -->
-            <Grid Grid.Row="2" Padding="12,8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+            <Grid Grid.Row="3" Padding="12,8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                   BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -117,6 +148,10 @@
                     <TextBlock Text="使用ROOT模式" FontSize="12" VerticalAlignment="Center"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                     <ToggleSwitch x:Name="RootModeToggle" IsOn="False" Toggled="OnRootModeToggled"/>
+                    <TextBlock Text="多选模式" FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <ToggleSwitch x:Name="MultiSelectToggle" Toggled="OnMultiSelectToggled"
+                                  ToolTipService.ToolTip="开启后每行显示复选框，可勾选多项批量操作"/>
                 </StackPanel>
                 <TextBlock Grid.Column="1" x:Name="StatusText" Text=" " FontSize="12"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="12,0"

@@ -16,6 +16,28 @@ public sealed class RawProgramEntry
     public long SizeKB { get; init; }
 }
 
+/// <summary>patch*.xml 里的一条修补指令（刷完分区表后修正 GPT 备份表偏移等）。</summary>
+public sealed class PatchEntry
+{
+    public long ByteOffset { get; init; }
+    public int PhysicalPartition { get; init; }
+    public long StartSector { get; init; }
+    public long NumSectors { get; init; }
+    public string Value { get; init; } = "";
+    public string What { get; init; } = "";
+    public int SectorSize { get; init; } = 4096;
+}
+
+/// <summary>contents.xml 描述的固件包结构。</summary>
+public sealed class ContentsInfo
+{
+    public string? ProgrammerPath { get; set; }
+    public List<string> RawProgramPaths { get; } = new();
+    public List<string> PatchPaths { get; } = new();
+    public string? StorageConfigPath { get; set; }
+    public string FirmwareDir { get; init; } = "";
+}
+
 /// <summary>EDL 刷机编排：Sahara 下发 loader → Firehose configure → 按 rawprogram 刷分区。</summary>
 public sealed class EdlFlasher
 {
@@ -145,5 +167,210 @@ public sealed class EdlFlasher
         return Directory.GetFiles(dir, fileName, SearchOption.AllDirectories).FirstOrDefault();
     }
 
+    // ========== patch*.xml 支持 ==========
 
+    /// <summary>找目录下所有 patch*.xml（按编号排序）。</summary>
+    public static List<string> FindPatches(string firmwareDir)
+    {
+        if (!Directory.Exists(firmwareDir)) return new List<string>();
+        return Directory.GetFiles(firmwareDir, "patch*.xml", SearchOption.AllDirectories)
+            .OrderBy(p => PatchNumber(p))
+            .ThenBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static int PatchNumber(string path)
+    {
+        var stem = Path.GetFileNameWithoutExtension(path);
+        var digits = new string(stem.Where(char.IsDigit).ToArray());
+        return int.TryParse(digits, out var v) ? v : 999;
+    }
+
+    /// <summary>解析 patch XML 的修补条目。</summary>
+    public static List<PatchEntry> ParsePatch(string patchPath)
+    {
+        var list = new List<PatchEntry>();
+        var doc = XDocument.Load(patchPath);
+
+        static long L(XElement e, string name, long def = 0)
+        {
+            var v = e.Attribute(name)?.Value;
+            if (string.IsNullOrWhiteSpace(v)) return def;
+            v = v.Trim();
+            if (v.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                return Convert.ToInt64(v, 16);
+            return long.TryParse(v, out var r) ? r : def;
+        }
+
+        foreach (var e in doc.Descendants())
+        {
+            if (!e.Name.LocalName.Equals("patch", StringComparison.OrdinalIgnoreCase)) continue;
+            list.Add(new PatchEntry
+            {
+                ByteOffset = L(e, "byte_offset"),
+                PhysicalPartition = (int)L(e, "physical_partition_number"),
+                StartSector = L(e, "start_sector"),
+                NumSectors = L(e, "num_partition_sectors"),
+                Value = e.Attribute("value")?.Value?.Trim() ?? "",
+                What = e.Attribute("what")?.Value?.Trim() ?? "",
+                SectorSize = (int)L(e, "SECTOR_SIZE_IN_BYTES", 4096),
+            });
+        }
+        return list;
+    }
+
+    /// <summary>从多个 patch XML 合并修补条目。</summary>
+    public static List<PatchEntry> LoadPatches(IEnumerable<string> paths)
+    {
+        var all = new List<PatchEntry>();
+        foreach (var p in paths)
+        {
+            try { all.AddRange(ParsePatch(p)); }
+            catch { /* 忽略单个 XML 解析失败 */ }
+        }
+        return all;
+    }
+
+    // ========== contents.xml 支持 ==========
+
+    /// <summary>找目录下的 contents.xml。</summary>
+    public static string? FindContents(string firmwareDir)
+    {
+        if (!Directory.Exists(firmwareDir)) return null;
+        return Directory.GetFiles(firmwareDir, "contents.xml", SearchOption.AllDirectories).FirstOrDefault();
+    }
+
+    /// <summary>解析 contents.xml，提取 programmer / rawprogram / patch / storageconfig 路径。</summary>
+    public static ContentsInfo? ParseContents(string contentsPath)
+    {
+        var dir = Path.GetDirectoryName(contentsPath) ?? "";
+        var info = new ContentsInfo { FirmwareDir = dir };
+        try
+        {
+            var doc = XDocument.Load(contentsPath);
+            foreach (var e in doc.Descendants())
+            {
+                var name = e.Name.LocalName.ToLowerInvariant();
+                var val = e.Value?.Trim() ?? e.Attribute("value")?.Value?.Trim() ?? "";
+                if (val.Length == 0) continue;
+
+                if (name.Contains("programmer") || name.Contains("firehose"))
+                    info.ProgrammerPath = ResolveImage(dir, val);
+                else if (name.Contains("rawprogram"))
+                    { var r = ResolveImage(dir, val); if (r is not null) info.RawProgramPaths.Add(r); }
+                else if (name.Contains("patch"))
+                    { var p = ResolveImage(dir, val); if (p is not null) info.PatchPaths.Add(p); }
+                else if (name.Contains("storage") && name.Contains("config"))
+                    info.StorageConfigPath = ResolveImage(dir, val);
+            }
+            // contents.xml 里没写 rawprogram/patch 就在同目录找
+            if (info.RawProgramPaths.Count == 0) info.RawProgramPaths.AddRange(FindRawPrograms(dir));
+            if (info.PatchPaths.Count == 0) info.PatchPaths.AddRange(FindPatches(dir));
+            return info;
+        }
+        catch { return null; }
+    }
+
+    // ========== sparse 镜像展开 ==========
+
+    /// <summary>检测文件是否为 Android sparse 镜像（magic 0x3AFF26ED）。</summary>
+    public static bool IsSparseImage(string path)
+    {
+        try
+        {
+            using var fs = File.OpenRead(path);
+            var buf = new byte[4];
+            if (fs.Read(buf, 0, 4) < 4) return false;
+            // sparse magic: 0x3AFF26ED (little-endian: ED 26 FF 3A)
+            return buf[0] == 0xED && buf[1] == 0x26 && buf[2] == 0xFF && buf[3] == 0x3A;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// 展开 Android sparse 镜像为 raw 镜像。
+    /// sparse 格式：头 28 字节（magic/major/minor/file_hdr_sz/chksum/blk_sz/total_blks/total_chunks），
+    /// 后跟 chunk（header 12 字节：type/reserved/chunk_sz + data）。
+    /// type=0xCAC1 RAW（原样拷贝）、0xCAC2 FILL（fill 填充）、0xCAC3 DONT_CARE（跳过/空洞）、0xCAC4 CRC32。
+    /// 返回展开后的文件路径；失败返回 null。
+    /// </summary>
+    public static string? ExpandSparse(string sparsePath, Action<string>? log = null)
+    {
+        var outPath = Path.ChangeExtension(sparsePath, ".raw.img");
+        try
+        {
+            using var fs = File.OpenRead(sparsePath);
+            using var bw = new BinaryReader(fs);
+            // sparse header
+            var magic = bw.ReadUInt32();
+            if (magic != 0x3AFF26ED) { log?.Invoke("[!] 非 sparse 镜像"); return null; }
+            bw.ReadUInt16(); // major
+            bw.ReadUInt16(); // minor
+            var fileHdrSz = bw.ReadUInt16();
+            bw.ReadUInt16(); // chunk_hdr_sz
+            bw.ReadUInt32(); // blk_sz
+            var totalBlks = bw.ReadUInt32();
+            bw.ReadUInt32(); // total_chunks
+            bw.ReadUInt32(); // checksum
+
+            // 跳过 file header 剩余字节
+            if (fileHdrSz > 28) fs.Seek(fileHdrSz - 28, SeekOrigin.Current);
+
+            using var os = File.Create(outPath);
+            os.SetLength((long)totalBlks * bw.ReadUInt32()); // 用 blk_sz * total_blks 算总大小
+            fs.Seek(-4, SeekOrigin.Current); // 回退 blk_sz
+
+            var blkSz = bw.ReadUInt32(); // 重读 blk_sz（Seek 回退后）
+            long writePos = 0;
+            for (var i = 0; i < 0x7FFFFFFF; i++)
+            {
+                if (fs.Position >= fs.Length) break;
+                var chunkType = bw.ReadUInt16();
+                bw.ReadUInt16(); // reserved
+                var chunkSz = bw.ReadUInt32(); // in blocks
+                var chunkDataSz = bw.ReadUInt32(); // in bytes (for RAW)
+
+                switch (chunkType)
+                {
+                    case 0xCAC1: // RAW
+                        var remaining = chunkDataSz;
+                        var buf = new byte[1 << 20];
+                        while (remaining > 0)
+                        {
+                            var want = (int)Math.Min(buf.Length, remaining);
+                            var n = fs.Read(buf, 0, want);
+                            if (n <= 0) break;
+                            os.Write(buf, 0, n);
+                            remaining -= (uint)n;
+                        }
+                        writePos += chunkSz * blkSz;
+                        break;
+                    case 0xCAC2: // FILL
+                        var fillVal = bw.ReadUInt32();
+                        var fillBuf = BitConverter.GetBytes(fillVal);
+                        for (long b = 0; b < chunkSz * blkSz; b += fillBuf.Length)
+                            os.Write(fillBuf, 0, (int)Math.Min(fillBuf.Length, chunkSz * blkSz - b));
+                        writePos += chunkSz * blkSz;
+                        break;
+                    case 0xCAC3: // DONT_CARE（跳过，输出文件中为空洞）
+                        writePos += chunkSz * blkSz;
+                        break;
+                    case 0xCAC4: // CRC32
+                        bw.ReadUInt32();
+                        break;
+                    default:
+                        log?.Invoke($"[!] 未知 sparse chunk 类型: 0x{chunkType:X4}");
+                        return null;
+                }
+            }
+            log?.Invoke($"[+] sparse 已展开: {Path.GetFileName(outPath)} ({writePos / (double)(1L << 20):0.#} MB)");
+            return outPath;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"[!] sparse 展开失败: {ex.Message}");
+            try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+            return null;
+        }
+    }
 }

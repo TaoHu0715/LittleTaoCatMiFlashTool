@@ -153,7 +153,7 @@ public sealed partial class AbkPage : Page
     protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (MainWindow.IsPrewarming || _autoLoginStarted) return;
+        if (_autoLoginStarted) return;
         _autoLoginStarted = true;
         _ = AutoLoginAsync();
     }

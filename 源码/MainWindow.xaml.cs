@@ -100,7 +100,6 @@ public sealed partial class MainWindow : Window
             if (e.SelectedItem is not NavigationViewItem nvi) return;
             var tag = nvi.Tag?.ToString();
             try { EncryptedLogger.Log("INFO", "NavChanged", $"tag={tag}, item={nvi.Content}"); } catch { }
-            if (_prewarming) _userNavigating = true; // 预热进行中用户点了侧边栏 → 中止预热让位
             if (tag != null && Pages.TryGetValue(tag, out var page))
             {
                 try { EncryptedLogger.Log("INFO", "Navigate", $"page={page.Name}"); } catch { }
@@ -152,6 +151,7 @@ public sealed partial class MainWindow : Window
             try { DispatcherQueue.TryEnqueue(() => { RefreshGlobalDeviceBox(); UpdateSidebarFromMonitor(); }); } catch { }
         };
         RefreshGlobalDeviceBox();
+
     }
 
     private void SetWindowIcon()
@@ -257,7 +257,7 @@ public sealed partial class MainWindow : Window
         return g;
     }
 
-    private void CollapsePaneButtonHolder(object sender, object e)
+    private void CollapsePaneButtonHolder(object? sender, object e)
     {
         try
         {
@@ -328,56 +328,6 @@ public sealed partial class MainWindow : Window
             }
         }
         catch { }
-    }
-
-    private void OnNavLoaded(object sender, RoutedEventArgs e)
-    {
-        PrewarmPages();
-    }
-
-    private static bool _prewarming;
-    private bool _userNavigating;
-
-    /// <summary>预热进行中：页面被构造/导航但用户在别处，页面内的"自动动作"应跳过（如 ABK 自动登录）。</summary>
-    public static bool IsPrewarming => _prewarming;
-
-    /// <summary>
-    /// 页面预热：NavigationCacheMode=Required 只缓存"访问过"的页面，每个页面第一次点进去
-    /// 才构造 XAML 树 + 跑加载逻辑——首次进每页必卡一下，切换动画叠在构造卡顿上就一顿一顿。
-    /// 启动稳定后把内容区临时透明，悄悄把全部页面构造一遍塞进缓存，之后随便切都是即时响应。
-    /// 逐页间隔 60ms 分摊 UI 线程；用户点侧边栏立即让位；结束后清空返回栈（Esc 不受污染）。
-    /// </summary>
-    private async void PrewarmPages()
-    {
-        await Task.Delay(1500); // 先让首屏稳定（设备检测、主题加载）
-        if (_userNavigating) return;
-        _prewarming = true;
-        try
-        {
-            var currentTag = (Nav.SelectedItem as NavigationViewItem)?.Tag?.ToString();
-            var currentType = currentTag is not null && Pages.TryGetValue(currentTag, out var t) ? t : null;
-
-            ContentFrame.Opacity = 0;
-            ContentFrame.IsHitTestVisible = false;
-            foreach (var page in Pages.Values.Distinct())
-            {
-                if (_userNavigating) break;
-                if (page == currentType) continue;
-                ContentFrame.Navigate(page, null, new SuppressNavigationTransitionInfo());
-                await Task.Delay(60);
-            }
-            if (!_userNavigating && currentType is not null)
-                ContentFrame.Navigate(currentType, null, new SuppressNavigationTransitionInfo());
-        }
-        catch { }
-        finally
-        {
-            _prewarming = false;
-            ContentFrame.Opacity = 1;
-            ContentFrame.IsHitTestVisible = true;
-            try { ContentFrame.BackStack.Clear(); } catch { }
-            try { EncryptedLogger.Log("INFO", "Prewarm", "pages cached"); } catch { }
-        }
     }
 
     public void GoToExtract() => Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(x => x.Tag?.ToString() == "extract");
@@ -536,9 +486,13 @@ public sealed partial class MainWindow : Window
             var bl = blTask.Result;
             var ab = abTask.Result;
 
-            // 更新 DeviceMonitor 缓存
-            DeviceMonitor.SetInfo(codename, bl, ab);
-            DeviceMonitor.SetDeviceName(serial, brand, model, codename);
+            // 只有至少一个属性读到有效值时才更新 DeviceMonitor 缓存
+            // 全部都是 "-" 说明设备已断开或未授权，保留上一次有效值
+            if (codename != "-" || bl != "-" || ab != "-")
+            {
+                DeviceMonitor.SetInfo(codename, bl, ab);
+                DeviceMonitor.SetDeviceName(serial, brand, model, codename);
+            }
 
             // 更新设备选择器显示名
             DispatcherQueue.TryEnqueue(() => RefreshGlobalDeviceBoxDisplay());
@@ -552,12 +506,26 @@ public sealed partial class MainWindow : Window
         catch { }
     }
 
+    private static bool IsAdbError(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return true;
+        var l = line.Trim();
+        if (l.StartsWith("adb", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("not found", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.StartsWith("error", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("failed to", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("no devices", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)) return true;
+        if (l.Contains("offline", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     private async Task<string> ReadPropAsync(string adb, string serial, string prop, CancellationToken ct)
     {
         try
         {
             var lines = await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop {prop}", ct, TimeSpan.FromSeconds(3));
-            var val = lines.FirstOrDefault()?.Trim() ?? "";
+            var val = lines.FirstOrDefault(l => !IsAdbError(l))?.Trim() ?? "";
             return string.IsNullOrEmpty(val) ? "-" : val;
         }
         catch { return "-"; }
@@ -569,19 +537,19 @@ public sealed partial class MainWindow : Window
         {
             // 小米系：ro.boot.flash.locked 1=已锁 0=已解锁
             var locked = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.boot.flash.locked", ct, TimeSpan.FromSeconds(3)))
-                .FirstOrDefault()?.Trim();
+                .FirstOrDefault(l => !IsAdbError(l))?.Trim();
             if (!string.IsNullOrEmpty(locked))
                 return locked == "1" ? "已上锁" : "已解锁";
 
             // 通用：ro.boot.vbmeta.device_state
             var state = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.boot.vbmeta.device_state", ct, TimeSpan.FromSeconds(3)))
-                .FirstOrDefault()?.Trim();
+                .FirstOrDefault(l => !IsAdbError(l))?.Trim();
             if (!string.IsNullOrEmpty(state))
                 return state == "locked" ? "已上锁" : "已解锁";
 
             // 兜底：ro.boot.verifiedbootstate
             var vbs = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.boot.verifiedbootstate", ct, TimeSpan.FromSeconds(3)))
-                .FirstOrDefault()?.Trim();
+                .FirstOrDefault(l => !IsAdbError(l))?.Trim();
             if (!string.IsNullOrEmpty(vbs))
                 return vbs == "locked" ? "已上锁" : "已解锁";
 
@@ -595,12 +563,12 @@ public sealed partial class MainWindow : Window
         try
         {
             var slot = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.boot.slot_suffix", ct, TimeSpan.FromSeconds(3)))
-                .FirstOrDefault()?.Trim();
+                .FirstOrDefault(l => !IsAdbError(l))?.Trim();
             if (!string.IsNullOrEmpty(slot))
                 return slot;
 
             var ab = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.build.ab_update", ct, TimeSpan.FromSeconds(3)))
-                .FirstOrDefault()?.Trim();
+                .FirstOrDefault(l => !IsAdbError(l))?.Trim();
             if (ab == "true")
                 return "A/B";
 

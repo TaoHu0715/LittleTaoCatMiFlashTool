@@ -1,9 +1,9 @@
-using System.Management;
+﻿using System.Management;
 using System.Text.RegularExpressions;
 
 namespace RomExtractor.Services;
 
-/// <summary>设备状态共享单例：通过 WMI 监听 USB 设备插拔事件触发检测，不再轮询。</summary>
+/// <summary>璁惧鐘舵€佸叡浜崟渚嬶細閫氳繃 WMI 鐩戝惉 USB 璁惧鎻掓嫈浜嬩欢瑙﹀彂妫€娴嬶紝涓嶅啀杞銆?/summary>
 public static class DeviceMonitor
 {
     private static readonly object _lock = new();
@@ -23,7 +23,7 @@ public static class DeviceMonitor
     private static Timer? _debounceTimer;
     private static readonly object _watcherLock = new();
 
-    /// <summary>设备列表变化时触发（插拔/连接/断开）。</summary>
+    /// <summary>璁惧鍒楄〃鍙樺寲鏃惰Е鍙戯紙鎻掓嫈/杩炴帴/鏂紑锛夈€?/summary>
     public static event Action? DevicesChanged;
 
     public static IReadOnlyList<(string Serial, string Mode)> Devices
@@ -68,7 +68,7 @@ public static class DeviceMonitor
             if (_deviceDisplayNames.TryGetValue(serial, out var name))
                 return name;
         }
-        return $"{serial} · {mode}";
+        return $"{serial} 路 {mode}";
     }
 
     public static void SetDeviceName(string serial, string brand, string model, string codename)
@@ -97,7 +97,7 @@ public static class DeviceMonitor
         }
     }
 
-    /// <summary>设备详情页每次检测后写入：完整设备列表 + 当前活动设备。</summary>
+    /// <summary>璁惧璇︽儏椤垫瘡娆℃娴嬪悗鍐欏叆锛氬畬鏁磋澶囧垪琛?+ 褰撳墠娲诲姩璁惧銆?/summary>
     public static void SetDetection(List<(string Serial, string Mode)> devices, string? activeSerial, string? activeMode)
     {
         lock (_lock)
@@ -131,7 +131,6 @@ public static class DeviceMonitor
                 }
             }
 
-            // 清除断开设备的名称缓存
             var currentSerials = new HashSet<string>(_devices.Select(d => d.Serial));
             var toRemove = _deviceNames.Keys.Where(k => !currentSerials.Contains(k)).ToList();
             foreach (var k in toRemove)
@@ -140,12 +139,12 @@ public static class DeviceMonitor
                 _deviceDisplayNames.Remove(k);
             }
 
-            // 设备变化时通知 UI
+            // 璁惧鍙樺寲鏃堕€氱煡 UI
             try { DevicesChanged?.Invoke(); } catch { }
         }
     }
 
-    /// <summary>设备详情页读完整设备信息后写入。</summary>
+    /// <summary>璁惧璇︽儏椤佃瀹屾暣璁惧淇℃伅鍚庡啓鍏ャ€?/summary>
     public static void SetInfo(string codename, string bl, string ab)
     {
         lock (_lock)
@@ -167,7 +166,7 @@ public static class DeviceMonitor
         return m.StartsWith("Fastboot", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>启动 USB 设备监听（App 启动时调用一次）。</summary>
+    /// <summary>鍚姩 USB 璁惧鐩戝惉锛圓pp 鍚姩鏃惰皟鐢ㄤ竴娆★級銆?/summary>
     public static void StartAutoPolling()
     {
         lock (_watcherLock)
@@ -176,7 +175,7 @@ public static class DeviceMonitor
 
             try
             {
-                // 监听 USB 设备插入/移除事件
+                // 鐩戝惉 USB 璁惧鎻掑叆/绉婚櫎浜嬩欢
                 var insertQuery = new WqlEventQuery("SELECT * FROM __InstanceCreationEvent WITHIN 2 WHERE TargetInstance ISA 'Win32_USBControllerDevice'");
                 var removeQuery = new WqlEventQuery("SELECT * FROM __InstanceDeletionEvent WITHIN 2 WHERE TargetInstance ISA 'Win32_USBControllerDevice'");
 
@@ -184,25 +183,23 @@ public static class DeviceMonitor
                 _usbWatcher.EventArrived += (_, _) => OnUsbChange();
                 _usbWatcher.Start();
 
-                // 必须保存引用：局部变量既停不掉也 Dispose 不了，还可能被 GC 提前回收
+                // 蹇呴』淇濆瓨寮曠敤锛氬眬閮ㄥ彉閲忔棦鍋滀笉鎺変篃 Dispose 涓嶄簡锛岃繕鍙兘琚?GC 鎻愬墠鍥炴敹
                 _usbRemoveWatcher = new ManagementEventWatcher(removeQuery);
                 _usbRemoveWatcher.EventArrived += (_, _) => OnUsbChange();
                 _usbRemoveWatcher.Start();
 
-                // 启动时先检测一次
-                _ = DetectAndNotifyAsync();
+                // 鍚姩鏃跺厛妫€娴嬩竴娆?                _ = DetectAndNotifyAsync();
             }
             catch
             {
-                // WMI 不可用时回退到低频轮询
-                StopWatchers();
+                // WMI 涓嶅彲鐢ㄦ椂鍥為€€鍒颁綆棰戣疆璇?                StopWatchers();
                 _usbWatcher = null;
                 StartFallbackPolling();
             }
         }
     }
 
-    /// <summary>释放 USB 事件监听（退出/切换轮询模式时调用）。</summary>
+    /// <summary>閲婃斁 USB 浜嬩欢鐩戝惉锛堥€€鍑?鍒囨崲杞妯″紡鏃惰皟鐢級銆?/summary>
     private static void StopWatchers()
     {
         try { _usbWatcher?.Stop(); } catch { }
@@ -213,13 +210,13 @@ public static class DeviceMonitor
         _usbRemoveWatcher = null;
     }
 
-    /// <summary>停止 USB 监听（供退出时调用）。</summary>
+    /// <summary>鍋滄 USB 鐩戝惉锛堜緵閫€鍑烘椂璋冪敤锛夈€?/summary>
     public static void StopAutoPolling()
     {
         lock (_watcherLock) StopWatchers();
     }
 
-    /// <summary>USB 变化回调（带防抖，避免插拔瞬间多次触发）。</summary>
+    /// <summary>USB 鍙樺寲鍥炶皟锛堝甫闃叉姈锛岄伩鍏嶆彃鎷旂灛闂村娆¤Е鍙戯級銆?/summary>
     private static void OnUsbChange()
     {
         lock (_watcherLock)
@@ -229,11 +226,11 @@ public static class DeviceMonitor
             {
                 try { await DetectAndNotifyAsync(); }
                 catch { }
-            }, null, TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+            }, null, TimeSpan.FromMilliseconds(200), Timeout.InfiniteTimeSpan);
         }
     }
 
-    /// <summary>低频兜底轮询（WMI 不可用时）。</summary>
+    /// <summary>浣庨鍏滃簳杞锛圵MI 涓嶅彲鐢ㄦ椂锛夈€?/summary>
     private static void StartFallbackPolling()
     {
         var timer = new Timer(async _ =>
@@ -243,7 +240,7 @@ public static class DeviceMonitor
         }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
     }
 
-    /// <summary>检测设备并通知 UI。</summary>
+    /// <summary>妫€娴嬭澶囧苟閫氱煡 UI銆?/summary>
     private static async Task DetectAndNotifyAsync()
     {
         try
@@ -255,7 +252,7 @@ public static class DeviceMonitor
 
             try
             {
-                EncryptedLogger.Log("INFO", "设备检测",
+                EncryptedLogger.Log("INFO", "Detect",
                     $"count={devices.Count}, devices=[{string.Join(", ", devices.Select(d => $"{d.Serial}({d.Mode})"))}]");
             }
             catch { }
@@ -263,55 +260,114 @@ public static class DeviceMonitor
         catch { }
     }
 
-    /// <summary>统一探测：同时查 fastboot(含 FastbootD 区分) 与 adb（含 recovery/sideload 状态）。</summary>
+    /// <summary>
+    /// 缁熶竴鎺㈡祴锛歐MI Win32_PnPEntity 鐬棿璇诲彇璁惧绠＄悊鍣ㄧ殑 Android 璁惧銆?    /// USB 璁惧锛歐MI 鐩存帴鎷?serial + 妯″紡锛屼笉璺戜换浣曞懡浠?鈫?鐬棿杩斿洖銆?    /// 鏃犵嚎 ADB锛歐MI 鐪嬩笉鍒帮紝鍙湪 WMI 娌″彂鐜颁换浣?USB 璁惧鏃舵墠璺?adb devices 琛ュ厖銆?    /// </summary>
     public static async Task<List<(string Serial, string Mode)>> DetectDevicesAsync()
     {
-        var result = new List<(string, string)>();
+        // WMI 鐬棿妫€娴?USB 璁惧
+        var result = DetectUsbDevices();
+        // WMI 鎵惧埌 USB 璁惧 鈫?鐩存帴杩斿洖锛屼笉璺?adb锛堣繖鎵嶆槸蹇殑鍏抽敭锛侊級
+        if (result.Count > 0) return result;
+
+        // WMI 娌″彂鐜?USB 璁惧 鈫?鍙兘鏄棤绾?ADB锛岃窇 adb devices 纭
         var adb = AndroidTools.ToolPath("adb.exe");
-        var fastboot = AndroidTools.ToolPath("fastboot.exe");
-        var adbTask = adb is not null ? SafeLinesAsync(adb, "devices") : Task.FromResult(new List<string>());
-        var fbTask = fastboot is not null ? SafeLinesAsync(fastboot, "devices") : Task.FromResult(new List<string>());
-        await Task.WhenAll(adbTask, fbTask);
-
-        foreach (var line in fbTask.Result)
+        if (adb is not null)
         {
-            if (line.StartsWith("List") || string.IsNullOrWhiteSpace(line)) continue;
-            var serial = line.Split('\t', ' ')[0].Trim();
-            if (string.IsNullOrEmpty(serial)) continue;
-
-            var mode = "Fastboot";
-            if (fastboot is not null)
+            var adbLines = await SafeLinesAsync(adb, "devices");
+            foreach (var line in adbLines)
             {
-                try
+                if (line.StartsWith("List") || string.IsNullOrWhiteSpace(line)) continue;
+                var parts = line.Split('\t');
+                if (parts.Length < 2) continue;
+                var serial = parts[0].Trim();
+                if (result.Any(r => r.Serial == serial)) continue;
+                result.Add((serial, parts[1].Trim() switch
                 {
-                    var vars = await AndroidTools.RunToolLines(fastboot, $"-s {serial} getvar is-userspace", default, TimeSpan.FromSeconds(8));
-                    var v = vars.FirstOrDefault(l => l.Contains("is-userspace"))?.Trim() ?? "";
-                    if (v.Contains("yes", StringComparison.OrdinalIgnoreCase))
-                        mode = "FastbootD";
-                }
-                catch { }
+                    "device" => "ADB",
+                    "unauthorized" => "Unauthorized",
+                    "recovery" => "Recovery",
+                    "sideload" => "Sideload",
+                    "offline" => "绂荤嚎",
+                    _ => parts[1].Trim()
+                }));
             }
-            result.Add((serial, mode));
-        }
-
-        foreach (var line in adbTask.Result)
-        {
-            if (line.StartsWith("List") || string.IsNullOrWhiteSpace(line)) continue;
-            var parts = line.Split('\t');
-            if (parts.Length < 2) continue;
-            result.Add((parts[0].Trim(), parts[1].Trim() switch
-            {
-                "device" => "ADB",
-                "unauthorized" => "未授权",
-                "recovery" => "Recovery",
-                "sideload" => "Sideload",
-                "offline" => "离线",
-                _ => parts[1].Trim()
-            }));
         }
         return result;
     }
 
+    /// <summary>
+    /// 鐢?WMI Win32_PnPEntity 鐬棿妫€娴?USB 涓婄殑 Android 璁惧銆?    /// PNPDeviceID 鏍煎紡锛歎SB\VID_xxxx&PID_xxxx\搴忓垪鍙凤紝鏈€鍚庝竴娈靛氨鏄澶囧簭鍒楀彿銆?    /// </summary>
+    private static List<(string Serial, string Mode)> DetectUsbDevices()
+    {
+        var result = new List<(string Serial, string Mode)>();
+        try
+        {
+            using var searcher = new System.Management.ManagementObjectSearcher(
+                "SELECT Name, PNPDeviceID FROM Win32_PnPEntity WHERE PNPDeviceID LIKE 'USB\\VID_%'");
+            foreach (var o in searcher.Get())
+            {
+                var pnp = o["PNPDeviceID"] as string ?? "";
+                if (pnp.Length == 0) continue;
+
+                var lastSlash = pnp.LastIndexOfAny(new char[] { Convert.ToChar(92) });
+                if (lastSlash < 0 || lastSlash == pnp.Length - 1) continue;
+                var serial = pnp[(lastSlash + 1)..];
+                if (string.IsNullOrEmpty(serial) || serial.Length < 4) continue;
+
+                // 鏍规嵁 VID/PID 鍒ゆ柇妯″紡
+                var mode = DetectModeFromPnpId(pnp, o["Name"] as string ?? "");
+                if (mode is null) continue;
+
+                // 鍘婚噸锛堝悓涓€璁惧鍙兘鏈夊涓帴鍙ｏ級
+                if (result.Any(r => r.Serial == serial)) continue;
+                result.Add((serial, mode));
+            }
+        }
+        catch { }
+        return result;
+    }
+
+    /// <summary>鏍规嵁 PNPDeviceID 鐨?VID/PID 鍒ゆ柇璁惧妯″紡锛屼笉鍖归厤杩斿洖 null銆?/summary>
+    private static string? DetectModeFromPnpId(string pnp, string name)
+    {
+        var upper = pnp.ToUpperInvariant();
+        var nameLower = name.ToLowerInvariant();
+
+        if (upper.Contains("VID_18D1&PID_4EE0")
+            || upper.Contains("VID_2717&PID_FF40")
+            || upper.Contains("VID_2A70&PID_FF40")
+            || upper.Contains("VID_05C6&PID_9008")
+            || upper.Contains("VID_05C6&PID_9006")
+            || upper.Contains("VID_05C6&PID_900E")
+            || nameLower.Contains("fastboot")
+            || nameLower.Contains("bootloader"))
+        {
+            if (upper.Contains("VID_05C6&PID_9008") || upper.Contains("VID_05C6&PID_9006")
+                || upper.Contains("VID_05C6&PID_900E") || nameLower.Contains("qdloader"))
+                return "9008";
+            return "Fastboot";
+        }
+
+        if (upper.Contains("VID_18D1")
+            || upper.Contains("VID_2717")
+            || upper.Contains("VID_2A70")
+            || upper.Contains("VID_0BB4")
+            || upper.Contains("VID_0FCE")
+            || upper.Contains("VID_04E8")
+            || upper.Contains("VID_22D9")
+            || upper.Contains("VID_2AE5")
+            || upper.Contains("VID_2345")
+            || upper.Contains("VID_1D6B"))
+        {
+            if (nameLower.Contains("audio") || nameLower.Contains("charging")
+                || nameLower.Contains("mtp") || nameLower.Contains("ptp")
+                || nameLower.Contains("mass storage"))
+                return null;
+            return "ADB";
+        }
+
+        return null;
+    }
     private static async Task<List<string>> SafeLinesAsync(string exe, string args)
     {
         try

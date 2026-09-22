@@ -97,12 +97,50 @@ public static class EdlComTools
             log("[*] Sahara 加载完成");
     }
 
-    /// <summary>把一段镜像写入指定位置（fh_loader --sendxml program）。失败即抛异常。</summary>
+    /// <summary>firehose configure 握手：设置 MaxPayloadSizeToTargetInBytes / AlwaysValidate / SkipStorageInit。
+    /// 必须在首次读写操作前调用，否则大包传输和校验策略全靠工具默认值。</summary>
+    public static void ConfigureFirehose(string comPort, string memoryName, int sectorSize,
+        Action<string> log, CancellationToken ct = default)
+    {
+        var exe = Path.Combine(ToolDir, "fh_loader.exe");
+        if (!File.Exists(exe)) return;
+        var work = MakeWorkDir();
+        try
+        {
+            var xml = Path.Combine(work, "configure.xml");
+            File.WriteAllText(xml,
+                "<?xml version=\"1.0\" ?><data>" +
+                "<configure MemoryName=\"" + memoryName + "\" " +
+                "MaxPayloadSizeToTargetInBytes=\"1048576\" " +
+                "AlwaysValidate=\"0\" " +
+                "SkipStorageInit=\"0\" " +
+                "SECTOR_SIZE_IN_BYTES=\"" + sectorSize + "\"/>" +
+                "</data>",
+                new UTF8Encoding(false));
+            Run(exe,
+                $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt --configure",
+                work, 30000, ct);
+            log("[EDL] firehose configure 完成");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) { log($"[!] firehose configure 失败: {ex.Message}"); }
+        finally { try { Directory.Delete(work, true); } catch { } }
+    }
+
+    /// <summary>把一段镜像写入指定位置（fh_loader --sendxml program）。失败即抛异常。超时按数据量估算。</summary>
     public static void WriteImage(string comPort, string imagePath, int lun, long startSector,
         long numSectors, int sectorSize, string memoryName, Action<string> log, CancellationToken ct = default)
     {
         var exe = Path.Combine(ToolDir, "fh_loader.exe");
         if (!File.Exists(exe)) throw new IOException("缺少 fh_loader.exe");
+        // sparse 镜像自动展开
+        if (EdlFlasher.IsSparseImage(imagePath))
+        {
+            log("[EDL] 检测到 sparse 镜像，展开中…");
+            var expanded = EdlFlasher.ExpandSparse(imagePath, log);
+            if (expanded is not null) imagePath = expanded;
+            else throw new IOException($"sparse 镜像展开失败: {Path.GetFileName(imagePath)}");
+        }
         // XML 放自己的临时目录，--search_path 指向镜像所在目录（fh_loader 按 filename 找镜像）
         var work = MakeWorkDir();
         var xml = Path.Combine(work, "program_one.xml");
@@ -111,10 +149,13 @@ public static class EdlComTools
             $"filename=\"{Path.GetFileName(imagePath)}\" physical_partition_number=\"{lun}\" " +
             $"start_sector=\"{startSector}\" num_partition_sectors=\"{numSectors}\"/></data>",
             new UTF8Encoding(false));
+        // 超时按数据量估算（约 1MB/s 串口速率 + 2 分钟余量），下限 5 分钟、上限 60 分钟
+        var bytes = (double)numSectors * sectorSize;
+        var timeoutMs = Math.Clamp((int)(bytes / (1024 * 1024)) * 1000 + 120_000, 300_000, 3_600_000);
         RunChecked(exe,
             $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt " +
             $"--sendxml=\"{xml}\" --search_path=\"{Path.GetDirectoryName(imagePath)}\"",
-            work, 90000, ct, $"写入镜像 {Path.GetFileName(imagePath)}");
+            work, timeoutMs, ct, $"写入镜像 {Path.GetFileName(imagePath)}");
         try { Directory.Delete(work, true); } catch { }
     }
 
@@ -336,6 +377,13 @@ public static class EdlComTools
                 progress(i + 1, sel.Count, it.Name);
                 continue;
             }
+            // sparse 镜像自动展开
+            if (EdlFlasher.IsSparseImage(it.FilePath))
+            {
+                log($"[EDL] {it.Name} 是 sparse 镜像，展开中…");
+                var expanded = EdlFlasher.ExpandSparse(it.FilePath, log);
+                if (expanded is not null) it.FilePath = expanded;
+            }
             // 分块写：-secpersend 控制每次写入的扇区数，避免串口大块传输卡死；
             // 超时按数据量估算（约 1MB/s 串口速率）再留 2 分钟余量，下限 5 分钟
             var bytes = (double)it.NumSectors * it.FlashSectorSize;
@@ -354,6 +402,90 @@ public static class EdlComTools
             progress(i + 1, sel.Count, it.Name);
         }
         log($"[+] 刷入完成：{ok} 个分区");
+    }
+
+    /// <summary>应用 patch*.xml 修补条目（刷完分区表后修正 GPT 备份表偏移等）。</summary>
+    public static void ApplyPatches(string comPort, IReadOnlyList<PatchEntry> patches,
+        Action<int, int, string> progress, Action<string> log, string memoryName, CancellationToken ct = default)
+    {
+        if (patches.Count == 0) return;
+        var exe = Path.Combine(ToolDir, "fh_loader.exe");
+        if (!File.Exists(exe)) throw new IOException("缺少 fh_loader.exe");
+        log($"[EDL] 应用 {patches.Count} 条 patch 修补…");
+
+        for (var i = 0; i < patches.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var p = patches[i];
+            progress(i, patches.Count, p.What.Length > 0 ? p.What : $"patch@{p.ByteOffset:X}");
+            var work = MakeWorkDir();
+            try
+            {
+                // 把 value（hex 字符串）写成二进制文件
+                var valBytes = Convert.FromHexString(p.Value.Replace(" ", ""));
+                var img = Path.Combine(work, "patch_val.bin");
+                File.WriteAllBytes(img, valBytes);
+                var xml = Path.Combine(work, "patch_one.xml");
+                // patch 的 start_sector 是绝对扇区号；byte_offset 是分区内字节偏移
+                var absSector = p.StartSector + (p.ByteOffset / p.SectorSize);
+                var sectorOff = p.ByteOffset % p.SectorSize;
+                File.WriteAllText(xml,
+                    $"<?xml version=\"1.0\" ?><data><program SECTOR_SIZE_IN_BYTES=\"{p.SectorSize}\" " +
+                    $"filename=\"patch_val.bin\" physical_partition_number=\"{p.PhysicalPartition}\" " +
+                    $"start_sector=\"{absSector}\" num_partition_sectors=\"{(valBytes.Length + p.SectorSize - 1) / p.SectorSize}\"/></data>",
+                    new UTF8Encoding(false));
+                RunChecked(exe,
+                    $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt " +
+                    $"--sendxml=\"{xml}\" --search_path=\"{work}\"",
+                    work, 60000, ct, $"patch {p.What}");
+                log($"[+] ({i + 1}/{patches.Count}) patch OK: {p.What}");
+            }
+            finally { try { Directory.Delete(work, true); } catch { } }
+            progress(i + 1, patches.Count, p.What);
+        }
+        log($"[+] patch 修补完成：{patches.Count} 条");
+    }
+
+    /// <summary>写后 SHA256 校验：回读分区数据并与本地镜像比对哈希。</summary>
+    public static bool VerifyAfterFlash(string comPort, EdlPartitionItem item,
+        Action<string> log, string memoryName, CancellationToken ct = default)
+    {
+        if (!item.HasFile) return true;
+        var exe = Path.Combine(ToolDir, "fh_loader.exe");
+        if (!File.Exists(exe)) return true;
+        var work = MakeWorkDir();
+        try
+        {
+            // 回读分区
+            var xml = Path.Combine(work, "verify_read.xml");
+            File.WriteAllText(xml,
+                $"<?xml version=\"1.0\" ?><data><program SECTOR_SIZE_IN_BYTES=\"{item.FlashSectorSize}\" filename=\"verify.bin\" " +
+                $"physical_partition_number=\"{item.PhysicalPartition}\" start_sector=\"{item.StartSector}\" " +
+                $"num_partition_sectors=\"{item.NumSectors}\"/></data>",
+                new UTF8Encoding(false));
+            Run(exe,
+                $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt " +
+                $"--convertprogram2read --sendxml=\"{xml}\" --search_path=\"{work}\"",
+                work, 300000, ct);
+
+            var readBack = Path.Combine(work, "verify.bin");
+            if (!File.Exists(readBack)) { log($"[!] 校验 {item.Name}: 回读文件不存在"); return false; }
+
+            // 计算哈希比对
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            using var fs1 = File.OpenRead(item.FilePath!);
+            var hash1 = sha.ComputeHash(fs1);
+            using var fs2 = File.OpenRead(readBack);
+            var hash2 = sha.ComputeHash(fs2);
+            var match = hash1.SequenceEqual(hash2);
+            log(match
+                ? $"[+] 校验 {item.Name}: SHA256 一致 ✓"
+                : $"[!] 校验 {item.Name}: SHA256 不一致 ✗（本地 {Convert.ToHexString(hash1)[..16]}… 回读 {Convert.ToHexString(hash2)[..16]}…）");
+            return match;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) { log($"[!] 校验 {item.Name} 失败: {ex.Message}"); return false; }
+        finally { try { Directory.Delete(work, true); } catch { } }
     }
 
     /// <summary>擦除选中的分区（逐分区执行，实时进度）。失败立即抛异常停止。</summary>
@@ -455,6 +587,17 @@ public static class EdlComTools
         var esz = BitConverter.ToUInt32(d, baseOff + 84);
         if (esz < 128 || num == 0 || num > 4096) return list;
         var backupLba = (long)BitConverter.ToUInt64(d, baseOff + 32);
+        // GPT CRC32 校验（头 CRC + 分区表 CRC）——不匹配时 GPT 可能已损坏
+        var headerCrc = BitConverter.ToUInt32(d, baseOff + 16);
+        var entryCrc = BitConverter.ToUInt32(d, baseOff + 88);
+        var entryLen = (int)(num * esz);
+        var entryOff = (int)((long)entryLba * sectorSize);
+        if (entryOff + entryLen <= d.Length)
+        {
+            var calcEntryCrc = Crc32(d, entryOff, entryLen);
+            if (calcEntryCrc != entryCrc)
+                System.Diagnostics.Debug.WriteLine($"[EDL] LUN{lun} GPT 分区表 CRC 不匹配（期望 {entryCrc:X8}，实际 {calcEntryCrc:X8}）");
+        }
 
         // 把 GPT 本体也列为两个分区（对齐主流 9008 工具与小米 rawprogram 的同名约定）：
         // gpt_mainN = 起始 6 扇区（保护 MBR + 主表，4096B 扇区即 24KB），
@@ -503,6 +646,10 @@ public static class EdlComTools
             var last = (long)BitConverter.ToUInt64(d, (int)off + 40);
             var name = Encoding.Unicode.GetString(d, (int)off + 56, 72).TrimEnd('\0', ' ');
             var sizeBytes = (last - first + 1) * sectorSize;
+            // Type GUID（前 16 字节，小端混合序）——用于识别分区类型（EFI System / Microsoft Basic Data 等）
+            var typeGuid = FormatGuid(d, (int)off);
+            // Unique GUID（+16 字节）——分区唯一标识
+            var uniqueGuid = FormatGuid(d, (int)off + 16);
 
             list.Add(new EdlPartitionItem
             {
@@ -514,6 +661,7 @@ public static class EdlComTools
                 NumSectors = last - first + 1,
                 FlashSectorSize = sectorSize,
                 SizeBytes = sizeBytes,
+                TypeGuid = typeGuid,
                 IsSelected = false,
                 Source = "gpt",
             });
@@ -526,6 +674,29 @@ public static class EdlComTools
         d[off + 3] == (byte)' ' && d[off + 4] == (byte)'P' && d[off + 5] == (byte)'A' &&
         d[off + 6] == (byte)'R' && d[off + 7] == (byte)'T';
 
+    /// <summary>格式化 GPT GUID（小端混合序：前 3 字段 little-endian，后 2 字段 big-endian）。</summary>
+    private static string FormatGuid(byte[] d, int off)
+    {
+        if (off + 16 > d.Length) return "";
+        var a = BitConverter.ToUInt32(d, off);
+        var b = BitConverter.ToUInt16(d, off + 4);
+        var c = BitConverter.ToUInt16(d, off + 6);
+        return $"{a:X8}-{b:X4}-{c:X4}-{d[off + 8]:X2}{d[off + 9]:X2}-{d[off + 10]:X2}{d[off + 11]:X2}{d[off + 12]:X2}{d[off + 13]:X2}{d[off + 14]:X2}{d[off + 15]:X2}";
+    }
+
+    /// <summary>GPT CRC32 校验（IEEE 802.3 多项式 0xEDB88320）。</summary>
+    private static uint Crc32(byte[] data, int offset, int length)
+    {
+        var crc = 0xFFFFFFFFu;
+        for (var i = offset; i < offset + length && i < data.Length; i++)
+        {
+            crc ^= data[i];
+            for (var j = 0; j < 8; j++)
+                crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+        }
+        return crc ^ 0xFFFFFFFFu;
+    }
+
     private static int FindEfiPart(byte[] d)
     {
         for (var i = 0; i + 8 <= d.Length; i += 8)
@@ -537,7 +708,7 @@ public static class EdlComTools
     {
         var dir = Path.Combine(Path.GetTempPath(), "taocat_qdl_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
-        lock (_workDirs) _workDirs.Add(dir);
+        lock (_workDirsLock) _workDirs.Add(dir);
         return dir;
     }
 

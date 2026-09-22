@@ -37,6 +37,31 @@ public sealed partial class FileManagerPage : Page
     private string? _adbPath;
     private string _serial = "";
     private readonly Microsoft.UI.Dispatching.DispatcherQueue _ui;
+    private const string KeyMultiSelect = "FileManagerMultiSelect";
+
+    /// <summary>界面下方的全局日志框（可能为 null：极早期构造时）。</summary>
+    private static RomExtractor.Controls.LogView? Logs => MainWindow.GlobalLogs;
+
+    /// <summary>
+    /// 把「执行的命令」+「输出结果」回显到界面日志框（加密日志文件仍由各方法写入）。
+    /// 单条输出最多回显 200 行，避免 ls 大目录把日志刷爆。
+    /// </summary>
+    private void LogCmd(string cmd, string? output, bool isError = false)
+    {
+        Logs?.Log("info", $"$ {cmd}");
+        var text = (output ?? "").Trim();
+        if (text.Length == 0) return;
+        var lines = text.Split('\n');
+        var shown = lines.Length > 200 ? lines.Take(200) : lines;
+        foreach (var raw in shown)
+        {
+            var l = raw.TrimEnd('\r');
+            if (l.Length == 0) continue;
+            Logs?.Log(isError ? "err" : "info", "  " + l);
+        }
+        if (lines.Length > 200)
+            Logs?.Log("warn", $"  …（输出过长，已截断，仅显示前 200 行，共 {lines.Length} 行）");
+    }
 
     public FileManagerPage()
     {
@@ -45,7 +70,25 @@ public sealed partial class FileManagerPage : Page
         _adbPath = AndroidTools.ToolPath("adb.exe");
         MainWindow.SelectedSerialChanged += OnGlobalSerialChanged;
         _serial = MainWindow.SelectedSerial ?? "";
+        // 恢复上次的「多选模式」选择（默认开启，多选才好批量操作）。
+        // 必须在 InitializeComponent 之后：赋值会触发 Toggled，处理器要访问 FileListView 等控件。
+        MultiSelectToggle.IsOn = AppSettings.GetInt(KeyMultiSelect, 1) != 0;
         _ = LoadDirectory(_currentPath);
+    }
+
+    /// <summary>单选 / 多选切换：多选时每行显示复选框，可勾选多项批量操作。</summary>
+    private void OnMultiSelectToggled(object sender, RoutedEventArgs e)
+    {
+        var multi = MultiSelectToggle.IsOn;
+        FileListView.SelectionMode = multi ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single;
+        FileListView.SelectedItems.Clear();
+        // 全选 / 反选只在多选下有意义
+        SelectAllBtn.IsEnabled = multi;
+        InvertBtn.IsEnabled = multi;
+        StatusText.Text = multi
+            ? "多选模式：点行首复选框可勾选多项"
+            : "单选模式：一次只选中一项";
+        try { AppSettings.Set(KeyMultiSelect, multi ? 1 : 0); } catch { }
     }
 
     private void OnGlobalSerialChanged(string? serial)
@@ -54,26 +97,80 @@ public sealed partial class FileManagerPage : Page
         _ = LoadDirectory(_currentPath);
     }
 
-    private async Task<string> Shell(string cmd)
+    private async Task<string> Shell(string cmd, bool echo = true)
     {
         if (string.IsNullOrEmpty(_serial) || _adbPath is null) return "";
-        // 非 root: adb shell <cmd>
-        // root:    adb shell su 0 sh -c "<cmd>" (KernelSU) 或 adb shell su -c "<cmd>" (Magisk)
-        var final = cmd;
-        if (_isRootMode)
-        {
-            // DetectSuPrefix 按 spfx 分设备缓存，必须带上 serial，否则会套用其它机型的 su 风格
-            var su = await AndroidTools.DetectSuPrefix(_adbPath, $"-s {_serial} ");
-            final = AndroidTools.SuShell(su, cmd);
-        }
-        var result = await RunAdbCommand($"shell {final}");
+        var final = await BuildSuCommand(cmd);
+        var result = await RunAdbCommand($"shell {final}", echo);
         try { EncryptedLogger.LogCommand($"shell {final}", result, 0, TimeSpan.Zero); } catch { }
         return result;
     }
 
-    private async Task<string> RunAdbCommand(string args)
+    /// <summary>
+    /// 按当前模式包装命令：非 root 直接 adb shell；root 用 su（KernelSU `su 0 sh -c` / Magisk `su -c`）。
+    /// DetectSuPrefix 按 spfx 分设备缓存，必须带 serial，否则会套用其它机型的 su 风格。
+    /// </summary>
+    private async Task<string> BuildSuCommand(string cmd)
+    {
+        if (!_isRootMode || _adbPath is null || string.IsNullOrEmpty(_serial)) return cmd;
+        var su = await AndroidTools.DetectSuPrefix(_adbPath, $"-s {_serial} ");
+        return AndroidTools.SuShell(su, cmd);
+    }
+
+    /// <summary>
+    /// 长时命令（复制/移动/删除大文件可能远超 adb 的 20s 默认超时）：
+    /// 命令尾部需自带 `2>&1`，正常无输出 = 成功，返回非空即错误文本。
+    /// </summary>
+    private async Task<string> RunShellLong(string cmd, int timeoutMinutes = 30)
+    {
+        if (_adbPath is null) return "adb 不可用";
+        if (string.IsNullOrEmpty(_serial)) return "未连接设备";
+        var final = await BuildSuCommand(cmd);
+        LogCmd($"adb -s {_serial} shell {final}", null);
+        var psi = new ProcessStartInfo
+        {
+            FileName = _adbPath,
+            Arguments = $"-s {_serial} shell {final}",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        using var proc = Process.Start(psi);
+        if (proc is null) return "启动 adb 失败";
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(timeoutMinutes));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            // 先起异步读排空缓冲，再等退出，避免输出写满管道把进程卡死
+            var outTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+            var errTask = proc.StandardError.ReadToEndAsync(cts.Token);
+            await proc.WaitForExitAsync(cts.Token);
+            sw.Stop();
+            var text = ((await outTask) + (await errTask)).Trim();
+            try { EncryptedLogger.LogCommand($"adb -s {_serial} shell {final}", text, proc.ExitCode, sw.Elapsed); } catch { }
+            LogCmd($"adb -s {_serial} shell {final}", text, proc.ExitCode != 0);
+            return text;
+        }
+        catch (OperationCanceledException)
+        {
+            try { proc.Kill(true); } catch { }
+            Logs?.Log("warn", $"  （命令超时 {timeoutMinutes} 分钟，已终止）");
+            return "操作超时（已强制终止）";
+        }
+        catch (Exception ex)
+        {
+            Logs?.Log("err", $"  {ex.Message}");
+            return ex.Message;
+        }
+    }
+
+    private async Task<string> RunAdbCommand(string args, bool echo = true)
     {
         if (_adbPath is null) return "";
+        if (echo) LogCmd($"adb -s {_serial} {args}", null);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var psi = new ProcessStartInfo
         {
@@ -97,6 +194,7 @@ public sealed partial class FileManagerPage : Page
             sw.Stop();
             var output = await outTask;
             try { EncryptedLogger.LogCommand($"adb -s {_serial} {args}", output, proc.ExitCode, sw.Elapsed); } catch { }
+            if (echo) LogCmd($"adb -s {_serial} {args}", output, proc.ExitCode != 0);
             return output;
         }
         catch (OperationCanceledException)
@@ -104,6 +202,7 @@ public sealed partial class FileManagerPage : Page
             sw.Stop();
             try { proc.Kill(true); } catch { }
             try { EncryptedLogger.LogCommand($"adb -s {_serial} {args}", "", -1, sw.Elapsed); } catch { }
+            if (echo) Logs?.Log("warn", "  （命令超时 20 秒，已终止）");
             return "";
         }
         catch
@@ -118,6 +217,7 @@ public sealed partial class FileManagerPage : Page
     {
         if (_adbPath is null) return;
         if (string.IsNullOrEmpty(_serial)) return;
+        LogCmd($"adb -s {_serial} {args}", null);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var psi = new ProcessStartInfo
         {
@@ -143,7 +243,10 @@ public sealed partial class FileManagerPage : Page
             if (m.Success && int.TryParse(m.Groups[1].Value, out var p))
             {
                 onProgress(Math.Clamp(p, 0, 100));
+                return; // 纯进度帧不回显，否则刷屏
             }
+            // 非进度帧（错误/提示）回显到日志框
+            Logs?.Log("info", "  " + frame.Trim());
         }
 
         async Task PumpFrames(StreamReader reader)
@@ -420,5 +523,196 @@ public sealed partial class FileManagerPage : Page
         TransferProgress.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         TransferProgress.Value = percent;
         TransferProgressText.Text = visible ? $"{prefix} {percent}%".Trim() : "";
+    }
+
+﻿    // ---------- 选中项操作：新建 / 重命名 / 复制 / 移动 / 删除 ----------
+
+    private List<FileItem> AllItems() => FileListView.ItemsSource as List<FileItem> ?? new List<FileItem>();
+
+    /// <summary>勾选项（SelectionMode=Multiple：点行首复选框或整行均可勾选）。</summary>
+    private List<FileItem> GetSelected() => FileListView.SelectedItems.Cast<FileItem>().ToList();
+
+    /// <summary>shell 单引号转义（' → '\''），整个路径包一层单引号，杜绝空格/特殊字符被拆词。</summary>
+    private static string Sh(string s) => "'" + (s ?? "").Replace("'", "'\\''") + "'";
+
+    private bool EnsureSelection(out List<FileItem> sel)
+    {
+        sel = GetSelected();
+        if (sel.Count == 0) { StatusText.Text = "请先选择文件或文件夹"; return false; }
+        return true;
+    }
+
+    private async Task<bool> ConfirmAsync(string title, string message, string primary)
+    {
+        var dlg = new ContentDialog
+        {
+            XamlRoot = this.XamlRoot,
+            Title = title,
+            Content = message,
+            PrimaryButtonText = primary,
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        return await dlg.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private async Task<string?> PromptAsync(string title, string placeholder, string initial)
+    {
+        var box = new TextBox
+        {
+            Text = initial ?? "",
+            PlaceholderText = placeholder,
+            SelectionStart = (initial ?? "").Length
+        };
+        var dlg = new ContentDialog
+        {
+            XamlRoot = this.XamlRoot,
+            Title = title,
+            Content = box,
+            PrimaryButtonText = "确定",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return null;
+        var t = box.Text?.Trim();
+        return string.IsNullOrEmpty(t) ? null : t;
+    }
+
+    /// <summary>右键落在未勾选的项上时，先把它变成唯一勾选项（资源管理器习惯，让右键菜单有明确目标）。</summary>
+    private void OnFileRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not FileItem item) return;
+        if (FileListView.SelectedItems.Contains(item)) return;
+        if (FileListView.SelectionMode == ListViewSelectionMode.Single)
+        {
+            FileListView.SelectedItem = item;
+        }
+        else
+        {
+            FileListView.SelectedItems.Clear();
+            FileListView.SelectedItems.Add(item);
+        }
+        StatusText.Text = $"已选中 1 项：{item.Name}";
+    }
+
+    private void OnSelectAll(object sender, RoutedEventArgs e)
+    {
+        FileListView.SelectAll();
+        StatusText.Text = $"已选中 {FileListView.SelectedItems.Count} 项";
+    }
+
+    private void OnInvertSelection(object sender, RoutedEventArgs e)
+    {
+        var sel = new HashSet<FileItem>(GetSelected());
+        FileListView.SelectedItems.Clear();
+        foreach (var it in AllItems().Where(x => !sel.Contains(x)))
+            FileListView.SelectedItems.Add(it);
+        StatusText.Text = $"已选中 {FileListView.SelectedItems.Count} 项";
+    }
+
+    private async void OnNewFolder(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_serial)) { StatusText.Text = "未连接设备"; return; }
+        var name = await PromptAsync("新建文件夹", "文件夹名称", "新建文件夹");
+        if (name is null) return;
+        if (name.Contains('/')) { StatusText.Text = "名称不能包含 /"; return; }
+
+        var target = _currentPath.TrimEnd('/') + "/" + name;
+        StatusText.Text = $"正在新建 {name}…";
+        var err = await RunShellLong($"mkdir -p -- {Sh(target)} 2>&1");
+        if (err.Length > 0) { StatusText.Text = $"新建失败: {err}"; return; }
+        StatusText.Text = $"已新建文件夹: {name}";
+        await LoadDirectory(_currentPath);
+    }
+
+    private async void OnNewFile(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_serial)) { StatusText.Text = "未连接设备"; return; }
+        var name = await PromptAsync("新建文件", "文件名（可带扩展名，如 note.txt）", "新建文件.txt");
+        if (name is null) return;
+        if (name.Contains('/')) { StatusText.Text = "名称不能包含 /"; return; }
+
+        var target = _currentPath.TrimEnd('/') + "/" + name;
+        StatusText.Text = $"正在新建 {name}…";
+        // touch 不存在时(极老系统)退回 `: > file`，两者都只建空文件不覆盖已有内容
+        var err = await RunShellLong(
+            $"if ! touch -- {Sh(target)} 2>/dev/null; then : > {Sh(target)} || echo 无法创建文件; fi; "
+            + $"[ -e {Sh(target)} ] || echo 无法创建文件");
+        if (err.Length > 0) { StatusText.Text = $"新建失败: {err}"; return; }
+        StatusText.Text = $"已新建文件: {name}";
+        await LoadDirectory(_currentPath);
+    }
+
+    private async void OnRename(object sender, RoutedEventArgs e)
+    {
+        if (!EnsureSelection(out var sel)) return;
+        if (sel.Count != 1) { StatusText.Text = "重命名一次只能选一项"; return; }
+        var item = sel[0];
+
+        var name = await PromptAsync("重命名", "新名称", item.Name);
+        if (name is null || name == item.Name) return;
+        if (name.Contains('/')) { StatusText.Text = "名称不能包含 /"; return; }
+
+        var parent = item.FullPath.Substring(0, item.FullPath.Length - item.Name.Length).TrimEnd('/');
+        var target = parent + "/" + name;
+        StatusText.Text = $"正在重命名 {item.Name}…";
+        var err = await RunShellLong($"mv -- {Sh(item.FullPath)} {Sh(target)} 2>&1");
+        if (err.Length > 0) { StatusText.Text = $"重命名失败: {err}"; return; }
+        StatusText.Text = $"已重命名为: {name}";
+        await LoadDirectory(_currentPath);
+    }
+
+    /// <summary>复制/移动共用的目标目录选择：输入设备侧路径，默认当前目录。</summary>
+    private async Task<string?> PickDestAsync(string title)
+    {
+        var dest = await PromptAsync(title, "设备上的目标目录，如 /storage/emulated/0/Download", _currentPath);
+        if (dest is null) return null;
+        return NormalizePath(dest).TrimEnd('/');
+    }
+
+    private async void OnCopyTo(object sender, RoutedEventArgs e) => await TransferAsync(move: false);
+    private async void OnMoveTo(object sender, RoutedEventArgs e) => await TransferAsync(move: true);
+
+    private async Task TransferAsync(bool move)
+    {
+        if (!EnsureSelection(out var sel)) return;
+        var dest = await PickDestAsync(move ? "移动到目录" : "复制到目录");
+        if (dest is null) return;
+
+        // 目标就在当前目录里、且没换名 → 等于原地复制，直接拒绝更省事
+        if (!move && sel.All(x => x.FullPath.StartsWith(dest + "/", StringComparison.Ordinal)))
+        {
+            StatusText.Text = "目标目录与源目录相同，请选择其它目录";
+            return;
+        }
+
+        var verb = move ? "移动" : "复制";
+        StatusText.Text = $"正在{verb} {sel.Count} 项…";
+        var srcs = string.Join(" ", sel.Select(x => Sh(x.FullPath)));
+        var cmd = move
+            ? $"mv -- {srcs} {Sh(dest)}/ 2>&1"
+            : $"cp -a -- {srcs} {Sh(dest)}/ 2>&1";
+        var err = await RunShellLong(cmd);
+        if (err.Length > 0) { StatusText.Text = $"{verb}失败: {err}"; return; }
+        StatusText.Text = $"已{verb} {sel.Count} 项 → {dest}";
+        await LoadDirectory(_currentPath);
+    }
+
+    private async void OnDelete(object sender, RoutedEventArgs e)
+    {
+        if (!EnsureSelection(out var sel)) return;
+
+        var names = string.Join("\n", sel.Take(8).Select(x => "• " + x.Name));
+        if (sel.Count > 8) names += $"\n…共 {sel.Count} 项";
+        if (!await ConfirmAsync("删除确认",
+                $"将永久删除以下 {sel.Count} 项，无法恢复：\n\n{names}", "删除"))
+            return;
+
+        StatusText.Text = $"正在删除 {sel.Count} 项…";
+        var cmd = "rm -rf -- " + string.Join(" ", sel.Select(x => Sh(x.FullPath))) + " 2>&1";
+        var err = await RunShellLong(cmd);
+        if (err.Length > 0) { StatusText.Text = $"删除失败: {err}"; return; }
+        StatusText.Text = $"已删除 {sel.Count} 项";
+        await LoadDirectory(_currentPath);
     }
 }

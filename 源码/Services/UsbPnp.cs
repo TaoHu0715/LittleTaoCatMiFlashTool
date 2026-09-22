@@ -68,8 +68,39 @@ public static class UsbPnp
                 {
                     if (n.Contains("VID_18D1", StringComparison.OrdinalIgnoreCase)  // Google/AOSP ADB & Fastboot
                         || n.Contains("VID_2717", StringComparison.OrdinalIgnoreCase) // 小米
+                        || n.Contains("VID_2A70", StringComparison.OrdinalIgnoreCase) // 小米备用
+                        || n.Contains("VID_0BB4", StringComparison.OrdinalIgnoreCase) // HTC 系（部分米系 bootloader）
+                        || n.Contains("VID_05C6", StringComparison.OrdinalIgnoreCase) // Qualcomm (ADB/9008/Fastboot)
+                        || n.Contains("VID_0FCE", StringComparison.OrdinalIgnoreCase) // Sony
+                        || n.Contains("VID_04E8", StringComparison.OrdinalIgnoreCase) // Samsung
+                        || n.Contains("VID_22D9", StringComparison.OrdinalIgnoreCase) // OPPO
+                        || n.Contains("VID_2AE5", StringComparison.OrdinalIgnoreCase) // OnePlus
+                        || n.Contains("VID_2345", StringComparison.OrdinalIgnoreCase) // 一加备用
+                        || n.Contains("VID_1D6B", StringComparison.OrdinalIgnoreCase)) // Linux Foundation (ADB/Fastboot)
+                        return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>USB 树是否有 Fastboot/Bootloader 模式设备（VID + fastboot 接口）。</summary>
+    public static bool HasFastbootUsb()
+    {
+        try
+        {
+            using var usb = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB");
+            if (usb is not null)
+            {
+                foreach (var n in usb.GetSubKeyNames())
+                {
+                    if ((n.Contains("VID_18D1", StringComparison.OrdinalIgnoreCase)  // Google Fastboot
+                        || n.Contains("VID_2717", StringComparison.OrdinalIgnoreCase) // 小米
                         || n.Contains("VID_2A70", StringComparison.OrdinalIgnoreCase)
-                        || n.Contains("VID_0BB4", StringComparison.OrdinalIgnoreCase)) // HTC 系（部分米系 bootloader）
+                        || n.Contains("VID_05C6", StringComparison.OrdinalIgnoreCase) // Qualcomm
+                        || n.Contains("VID_2AE5", StringComparison.OrdinalIgnoreCase)) // OnePlus
+                        && n.Contains("PID_", StringComparison.OrdinalIgnoreCase))
                         return true;
                 }
             }

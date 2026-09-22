@@ -740,10 +740,32 @@ public sealed partial class PatchPage : Page
         Logs.Log("warn", $"[!] 执行: fastboot flash {partition} \"{image}\"");
         try
         {
-            var lines = await AndroidTools.RunToolLines(fb, $"flash {partition} \"{image}\"", timeout: TimeSpan.FromMinutes(5));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var ct2 = cts.Token;
+            var lines = await AndroidTools.RunToolLines(fb, $"flash {partition} \"{image}\"", ct2, TimeSpan.FromSeconds(30));
             foreach (var l in lines) Logs.Log("info", l);
-            StatusText.Text = $"{partition} 刷入完成";
-            Logs.Log("ok", $"[+] fastboot flash {partition} 执行完成");
+            var hasError = lines.Any(l => l.Contains("FAILED", StringComparison.OrdinalIgnoreCase)
+                || l.Contains("error", StringComparison.OrdinalIgnoreCase));
+            if (hasError)
+            {
+                StatusText.Text = $"{partition} 刷入可能失败（见日志）";
+                Logs.Log("err", $"[-] fastboot flash {partition} 输出包含错误");
+            }
+            else
+            {
+                StatusText.Text = $"{partition} 刷入完成";
+                Logs.Log("ok", $"[+] fastboot flash {partition} 执行完成");
+            }
+        }
+        catch (TimeoutException)
+        {
+            StatusText.Text = $"刷入超时（30 秒），请检查设备连接";
+            Logs.Log("err", $"[-] fastboot flash {partition} 超时 30 秒，已终止");
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText.Text = "刷入已取消";
+            Logs.Log("warn", "[!] 刷入已取消");
         }
         catch (Exception ex)
         {
