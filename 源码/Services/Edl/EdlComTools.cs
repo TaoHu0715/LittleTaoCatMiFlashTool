@@ -143,20 +143,23 @@ public static class EdlComTools
         }
         // XML 放自己的临时目录，--search_path 指向镜像所在目录（fh_loader 按 filename 找镜像）
         var work = MakeWorkDir();
-        var xml = Path.Combine(work, "program_one.xml");
-        File.WriteAllText(xml,
-            $"<?xml version=\"1.0\" ?><data><program SECTOR_SIZE_IN_BYTES=\"{sectorSize}\" " +
-            $"filename=\"{Path.GetFileName(imagePath)}\" physical_partition_number=\"{lun}\" " +
-            $"start_sector=\"{startSector}\" num_partition_sectors=\"{numSectors}\"/></data>",
-            new UTF8Encoding(false));
-        // 超时按数据量估算（约 1MB/s 串口速率 + 2 分钟余量），下限 5 分钟、上限 60 分钟
-        var bytes = (double)numSectors * sectorSize;
-        var timeoutMs = Math.Clamp((int)(bytes / (1024 * 1024)) * 1000 + 120_000, 300_000, 3_600_000);
-        RunChecked(exe,
-            $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt " +
-            $"--sendxml=\"{xml}\" --search_path=\"{Path.GetDirectoryName(imagePath)}\"",
-            work, timeoutMs, ct, $"写入镜像 {Path.GetFileName(imagePath)}");
-        try { Directory.Delete(work, true); } catch { }
+        try
+        {
+            var xml = Path.Combine(work, "program_one.xml");
+            File.WriteAllText(xml,
+                $"<?xml version=\"1.0\" ?><data><program SECTOR_SIZE_IN_BYTES=\"{sectorSize}\" " +
+                $"filename=\"{Path.GetFileName(imagePath)}\" physical_partition_number=\"{lun}\" " +
+                $"start_sector=\"{startSector}\" num_partition_sectors=\"{numSectors}\"/></data>",
+                new UTF8Encoding(false));
+            // 超时按数据量估算（约 1MB/s 串口速率 + 2 分钟余量），下限 5 分钟、上限 60 分钟
+            var bytes = (double)numSectors * sectorSize;
+            var timeoutMs = Math.Clamp((int)(bytes / (1024 * 1024)) * 1000 + 120_000, 300_000, 3_600_000);
+            RunChecked(exe,
+                $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt " +
+                $"--sendxml=\"{xml}\" --search_path=\"{Path.GetDirectoryName(imagePath)}\"",
+                work, timeoutMs, ct, $"写入镜像 {Path.GetFileName(imagePath)}");
+        }
+        finally { try { Directory.Delete(work, true); } catch { } } // 抛异常也要清，否则每次失败漏一个临时目录
     }
 
     /// <summary>
@@ -203,9 +206,12 @@ public static class EdlComTools
         Reboot(comPort, "reset", memoryName, log, ct);
     }
 
-    /// <summary>回读选中的分区到本地目录（逐分区执行，实时进度）。单个分区失败不中断整批。</summary>
-    public static void ReadSelected(string comPort, IReadOnlyList<EdlPartitionItem> items, string outDir,
-        Action<int, int, string> progress, Action<string> log, string memoryName, CancellationToken ct = default)
+    /// <summary>回读选中的分区到本地目录（逐分区执行，实时进度）。单个分区失败不中断整批。
+    /// 回读进度是真数据：fh_loader 把读出的数据写到工作目录文件，轮询文件大小即真实字节，
+    /// 除以分区期望容量得真百分比，相邻两次的差 ÷ 间隔 = 真速度。</summary>
+    public static async Task ReadSelected(string comPort, IReadOnlyList<EdlPartitionItem> items, string outDir,
+        Action<int, int, string> progress, Action<string> log, string memoryName, CancellationToken ct = default,
+        Action<int, int, string, double>? live = null)
     {
         var exe = Path.Combine(ToolDir, "fh_loader.exe");
         if (!File.Exists(exe)) throw new IOException("缺少 fh_loader.exe");
@@ -231,21 +237,61 @@ public static class EdlComTools
                     $"physical_partition_number=\"{it.PhysicalPartition}\" start_sector=\"{it.StartSector}\" " +
                     $"num_partition_sectors=\"{it.NumSectors}\"/></data>",
                     new UTF8Encoding(false));
+                var src = Path.Combine(work, $"{Safe(it.Name)}.img");
+                var expectBytes = (long)it.NumSectors * it.FlashSectorSize;
                 try
                 {
-                    Run(exe,
-                        $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt " +
-                        $"--convertprogram2read --sendxml=\"{xml}\" --search_path=\"{work}\"",
-                        work, 900000, ct);
+                    // 流式运行 + 轮询输出文件大小：读出的数据落在 work\{分区}.img，文件实时长大 =
+                    // 真实进度（len / expectBytes）+ 真实速度（len 增量 ÷ 间隔），比 9008 串口协议黑盒可靠
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = exe,
+                        Arguments = $"--port=\\\\.\\{comPort} --memoryname={memoryName} --zlpawarehost=1 --noprompt " +
+                                    $"--convertprogram2read --sendxml=\"{xml}\" --search_path=\"{work}\"",
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        CreateNoWindow = true,
+                        WorkingDirectory = work,
+                        StandardOutputEncoding = Encoding.UTF8,
+                        StandardErrorEncoding = Encoding.UTF8
+                    };
+                    using var p = Process.Start(psi) ?? throw new IOException("fh_loader 启动失败");
+                    _ = Task.Run(() => { try { p.StandardOutput.ReadToEndAsync().Wait(ct); } catch { } });
+                    _ = Task.Run(() => { try { p.StandardError.ReadToEndAsync().Wait(ct); } catch { } });
+                    var lastLen = 0L;
+                    var lastTs = Stopwatch.GetTimestamp();
+                    var speed = 0.0;
+                    while (!p.HasExited)
+                    {
+                        await Task.Delay(500, ct);
+                        var len = File.Exists(src) ? new FileInfo(src).Length : 0;
+                        var dt = (Stopwatch.GetTimestamp() - lastTs) / (double)Stopwatch.Frequency;
+                        if (dt >= 0.4 && len > lastLen) { speed = (len - lastLen) / dt; lastLen = len; lastTs = Stopwatch.GetTimestamp(); }
+                        var pct = expectBytes > 0 ? Math.Min(99.9, len * 100.0 / expectBytes) : 0;
+                        live?.Invoke(i, sel.Count,
+                            $"{it.Name} {EdlPartitionItem.Fmt(len)} / {EdlPartitionItem.Fmt(expectBytes)} · {FmtRate(speed)}", pct);
+                    }
+                    await p.WaitForExitAsync(ct);
+                    await Task.WhenAll(
+                        p.StandardOutput.ReadToEndAsync(),
+                        p.StandardError.ReadToEndAsync());
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception e) { log($"[!] ({i + 1}/{sel.Count}) 回读 {it.Name} 出错: {e.Message}"); }
-                var src = Path.Combine(work, $"{Safe(it.Name)}.img");
-                if (File.Exists(src) && new FileInfo(src).Length > 0)
+                // 回读完整性：字节数不足 num_partition_sectors × 扇区大小 = 被超时截断，
+                // 只按「>0 字节」判断会把不完整镜像当成功导出（多于期望值可能是工具对齐填充，放行）。
+                var expectBytes2 = (long)it.NumSectors * it.FlashSectorSize;
+                var len2 = File.Exists(src) ? new FileInfo(src).Length : 0;
+                if (len2 >= expectBytes2 && len2 > 0)
                 {
-                    try { File.Copy(src, Path.Combine(outDir, $"{Safe(it.Name)}.img"), true); ok++; log($"[+] ({i + 1}/{sel.Count}) {it.Name}.img ({new FileInfo(src).Length / 1024} KB)"); }
+                    if (len2 > expectBytes2)
+                        log($"[*] ({i + 1}/{sel.Count}) {it.Name} 回读 {len2 / 1024} KB（分区 {expectBytes2 / 1024} KB，含对齐填充）");
+                    try { File.Copy(src, Path.Combine(outDir, $"{Safe(it.Name)}.img"), true); ok++; log($"[+] ({i + 1}/{sel.Count}) {it.Name}.img ({len2 / 1024} KB)"); }
                     catch (Exception e) { log($"[!] 保存 {it.Name} 失败: {e.Message}"); }
                 }
+                else if (len2 > 0)
+                    log($"[!] ({i + 1}/{sel.Count}) {it.Name} 回读不完整（期望 {expectBytes2 / 1024} KB，实际 {len2 / 1024} KB），已丢弃");
                 else log($"[!] ({i + 1}/{sel.Count}) 未读到 {it.Name}");
             }
             finally { try { Directory.Delete(work, true); } catch { } }
@@ -254,8 +300,32 @@ public static class EdlComTools
         log($"[+] 回读完成：{ok}/{sel.Count} 个分区 → {outDir}");
     }
 
-    /// <summary>读字库信息（fh_loader --getstorageinfo）。</summary>
-    public static EdlStorageInfo? ReadStorageInfo(string comPort, string memoryName, Action<string> log, CancellationToken ct = default)
+    /// <summary>读字库信息：优先自研串口探测（EdlSerialProbe，Sahara 握手 + firehose nop 一条龙，
+    /// 参考实测可靠的 MiUfsProbe 流程，能自愈卡在 Sahara 的设备），拿不到再回退
+    /// QSahara + fh_loader --getstorageinfo。programmer 可空（空则假定已在 firehose）。</summary>
+    public static EdlStorageInfo? ReadStorageInfo(string comPort, string memoryName, string? programmer,
+        Action<string> log, CancellationToken ct = default)
+    {
+        EdlStorageInfo? info = null;
+        try
+        {
+            info = EdlSerialProbe.Probe(comPort, programmer, log, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            log($"[!] 串口探测异常: {ex.Message}");
+        }
+        if (info is not null && info.Type != "未知") return info;
+
+        log("[*] 串口探测未拿到字库信息，回退 fh_loader --getstorageinfo …");
+        LoadProgrammer(comPort, programmer ?? "", log, ct);
+        return ReadStorageInfoViaFhLoader(comPort, memoryName, log, ct);
+    }
+
+    /// <summary>读字库信息（fh_loader --getstorageinfo，老路径：要求设备已在 firehose）。</summary>
+    private static EdlStorageInfo? ReadStorageInfoViaFhLoader(string comPort, string memoryName,
+        Action<string> log, CancellationToken ct = default)
     {
         var fh = Path.Combine(ToolDir, "fh_loader.exe");
         if (!File.Exists(fh)) { log("[!] 缺少 fh_loader.exe"); return null; }
@@ -355,14 +425,18 @@ public static class EdlComTools
         return result;
     }
 
-    /// <summary>刷入选中的分区（逐分区执行 + 分块写入，实时进度）。任一分区失败立即抛异常停止。</summary>
-    public static void FlashSelected(string comPort, IReadOnlyList<EdlPartitionItem> items, string imageDir,
-        Action<int, int, string> progress, Action<string> log, CancellationToken ct = default)
+    /// <summary>刷入选中的分区（逐分区执行 + 分块写入，实时进度）。任一分区失败立即抛异常停止。
+    /// 返回实际刷入的分区数（跳过的不计），供调用方如实汇报，杜绝“全部跳过也报完成”。
+    /// live = (已完成分区数, 总数, 当前分区名, 当前分区刷写百分比)：qcedlcmdhelper 若输出
+    /// 百分比行则给真值（-1 = 工具没报），UI 可用「已完成 + 当前百分比」合成总进度。</summary>
+    public static async Task<int> FlashSelected(string comPort, IReadOnlyList<EdlPartitionItem> items, string imageDir,
+        Action<int, int, string> progress, Action<string> log, CancellationToken ct = default,
+        Action<int, int, string, double>? live = null)
     {
         var exe = Path.Combine(ToolDir, "qcedlcmdhelper.exe");
         if (!File.Exists(exe)) throw new IOException("缺少 qcedlcmdhelper.exe");
         var sel = items.Where(i => i.IsSelected && i.HasFile).ToList();
-        if (sel.Count == 0) { log("[!] 没有勾选可刷的分区（需有匹配镜像）"); return; }
+        if (sel.Count == 0) { log("[!] 没有勾选可刷的分区（需有匹配镜像）"); return 0; }
         log($"[EDL] 串口刷入 {sel.Count} 个分区…");
 
         var ok = 0;
@@ -377,13 +451,23 @@ public static class EdlComTools
                 progress(i + 1, sel.Count, it.Name);
                 continue;
             }
-            // sparse 镜像自动展开
+            // sparse 镜像自动展开；展开失败必须中止 —— 旧版静默保留 sparse 原文件继续当 raw 刷，
+            // 写进去的是一坨打包错位的数据，设备起不来但界面报「已刷入」（2026-10-14 用户实证事故）
             if (EdlFlasher.IsSparseImage(it.FilePath))
             {
                 log($"[EDL] {it.Name} 是 sparse 镜像，展开中…");
                 var expanded = EdlFlasher.ExpandSparse(it.FilePath, log);
                 if (expanded is not null) it.FilePath = expanded;
+                else throw new IOException($"sparse 镜像展开失败: {Path.GetFileName(it.FilePath)}，" +
+                    "拒绝把 sparse 原文件当 raw 写入（会刷入损坏数据），已中止");
             }
+            // 容量校验：镜像大于分区会越界写穿相邻分区（变砖级），必须中止
+            var partBytes = (double)it.NumSectors * it.FlashSectorSize;
+            var fileLen = new FileInfo(it.FilePath).Length;
+            if (fileLen > partBytes)
+                throw new IOException(
+                    $"镜像 {Path.GetFileName(it.FilePath)}（{EdlPartitionItem.Fmt(fileLen)}）大于分区 {it.Name} 容量（{EdlPartitionItem.Fmt((long)partBytes)}），" +
+                    "继续刷写会覆盖相邻分区，已中止");
             // 分块写：-secpersend 控制每次写入的扇区数，避免串口大块传输卡死；
             // 超时按数据量估算（约 1MB/s 串口速率）再留 2 分钟余量，下限 5 分钟
             var bytes = (double)it.NumSectors * it.FlashSectorSize;
@@ -394,14 +478,22 @@ public static class EdlComTools
                        $"-secpersend {chunk}";
             try
             {
-                RunChecked(exe, args, MakeWorkDir(), timeoutMs, ct, $"刷入 {it.Name}");
+                // 流式运行：工具输出逐行转发到日志，机会性解析百分比行（qcedlcmdhelper
+                // 若输出百分比则给真值；不输出则进度条停留在分区计数，诚实不造假）
+                var (output, exitCode) = await RunStreamAsync(exe, args, MakeWorkDir(), timeoutMs, ct,
+                    liveLog: log, livePct: pct => live?.Invoke(i, sel.Count, it.Name, pct));
+                if (string.IsNullOrWhiteSpace(output))
+                    throw new IOException($"刷入 {it.Name} 失败（工具无输出，无法确认写入成功）");
+                if (exitCode != 0 || OutputIndicatesFailure(output))
+                    throw new IOException($"刷入 {it.Name} 失败（工具报错）：{FirstFailureLine(output)}");
             }
             finally { try { CleanupWorkDirs(); } catch { } }
             ok++;
             log($"[+] ({i + 1}/{sel.Count}) 已刷入 {it.Name} ← {Path.GetFileName(it.FilePath)}");
             progress(i + 1, sel.Count, it.Name);
         }
-        log($"[+] 刷入完成：{ok} 个分区");
+        log($"[+] 刷入完成：{ok}/{sel.Count} 个分区");
+        return ok;
     }
 
     /// <summary>应用 patch*.xml 修补条目（刷完分区表后修正 GPT 备份表偏移等）。</summary>
@@ -712,6 +804,9 @@ public static class EdlComTools
         return dir;
     }
 
+    /// <summary>给外部模块（如 EdlFlasher.ExpandSparse）用的登记式临时目录，随 CleanupWorkDirs 一起清理。</summary>
+    public static string NewWorkDir() => MakeWorkDir();
+
     private static readonly object _workDirsLock = new();
     private static readonly List<string> _workDirs = new();
 
@@ -747,9 +842,12 @@ public static class EdlComTools
     private static bool OutputIndicatesFailure(string text) =>
         text.Contains("value=\"NAK\"", StringComparison.OrdinalIgnoreCase)   // firehose XML NAK
         || text.Contains("error=\"", StringComparison.OrdinalIgnoreCase)    // firehose response error 属性
-        || text.Contains("ERROR:", StringComparison.Ordinal)                // qdl 工具错误行前缀
+        || text.Contains("Error:", StringComparison.OrdinalIgnoreCase)     // qcedlcmdhelper 参数/通用错误（不带 ERROR: 大写前缀，2026-10-14 实证漏检）
+        || text.Contains("write failed", StringComparison.OrdinalIgnoreCase) // qcedlcmdhelper 写传输失败的唯一报错格式（实证：不带 ERROR: 前缀 → 旧版漏检成假成功）
         || text.Contains("Function failed", StringComparison.OrdinalIgnoreCase)
-        || text.Contains("[EDL] 工具超时", StringComparison.Ordinal);       // Run 内部超时标记
+        || text.Contains("[EDL] 工具超时", StringComparison.Ordinal)         // Run 内部超时标记
+        || text.Contains("[EDL] 工具退出码=", StringComparison.Ordinal)      // Run 记录的非零退出码
+        || text.Contains("[EDL] 工具输出未读取完整", StringComparison.Ordinal); // Run 输出排空失败标记
 
     /// <summary>
     /// 运行 qdl 工具并等待结束。ct 取消时立即杀掉进程树并抛 OperationCanceledException；
@@ -769,7 +867,8 @@ public static class EdlComTools
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
-        using var p = Process.Start(psi)!;
+        var p = Process.Start(psi);
+        if (p is null) throw new IOException($"无法启动工具进程: {Path.GetFileName(exe)}");
         // 先启动异步读排空输出缓冲，再等退出 —— 否则缓冲写满会把进程卡死到超时
         var outTask = p.StandardOutput.ReadToEndAsync();
         var errTask = p.StandardError.ReadToEndAsync();
@@ -790,9 +889,22 @@ public static class EdlComTools
         {
             if (Task.WaitAll(new Task[] { outTask, errTask }, 6000))
                 text = outTask.Result + "\n" + errTask.Result;
+            else
+                // 输出没读完就当成功会制造虚假成功（RunChecked 靠输出判断成败），
+                // 打上标记让 RunChecked/OutputIndicatesFailure 按「无法确认」处理
+                text = "\n[EDL] 工具输出未读取完整";
         }
-        catch { }
+        catch
+        {
+            text = "\n[EDL] 工具输出未读取完整";
+        }
         if (timedOut) text += "\n[EDL] 工具超时（已强制终止）";
+        else
+        {
+            // 非零退出码打标记：RunChecked 按失败处理。qcedlcmdhelper 报错格式五花八门
+            // （write failed: / Error: …），只靠文本特征必有漏网 —— 退出码是最后的兜底
+            try { if (p.ExitCode != 0) text += $"\n[EDL] 工具退出码={p.ExitCode}"; } catch { }
+        }
         ct.ThrowIfCancellationRequested();
 
         try
@@ -804,14 +916,86 @@ public static class EdlComTools
         return text;
     }
 
-    /// <summary>运行并校验输出：发现失败特征立即抛 IOException（写操作必须失败即停，杜绝虚假成功）。</summary>
+    /// <summary>运行并校验输出：发现失败特征立即抛 IOException（写操作必须失败即停，杜绝虚假成功）。
+    /// 工具零输出同样按失败处理——写操作没有响应回显就无法确认成功。</summary>
     private static string RunChecked(string exe, string args, string workDir, int timeoutMs,
         CancellationToken ct, string what)
     {
         var text = Run(exe, args, workDir, timeoutMs, ct);
+        if (string.IsNullOrWhiteSpace(text))
+            throw new IOException($"{what} 失败（工具无输出，无法确认写入成功）");
         if (OutputIndicatesFailure(text))
             throw new IOException($"{what} 失败（工具报错）：{FirstFailureLine(text)}");
         return text;
+    }
+
+    private static string FmtRate(double b)
+        => b >= 1024 * 1024 ? $"{b / 1024 / 1024:0.0} MB/s" : $"{b / 1024:0} KB/s";
+
+    /// <summary>流式运行 EDL 工具：输出逐行实时转发（liveLog），转发时机会性解析百分比行
+    /// （工具输出形如 "xx%"/"xx.x%" 时给 livePct 真值；不输出则 livePct 永远不触发，UI 保持分区计数进度）。
+    /// 超时/取消杀进程树。返回（完整输出, 退出码）——语义与 RunChecked 一致。</summary>
+    private static async Task<(string Output, int ExitCode)> RunStreamAsync(
+        string exe, string args, string workDir, int timeoutMs, CancellationToken ct,
+        Action<string>? liveLog, Action<double>? livePct)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe,
+            Arguments = args,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            WorkingDirectory = workDir,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        var p = Process.Start(psi);
+        if (p is null) throw new IOException($"无法启动工具进程: {Path.GetFileName(exe)}");
+        var capture = new System.Text.StringBuilder();
+        var lines = new List<string>();
+
+        async Task PumpAsync(StreamReader reader)
+        {
+            while (await reader.ReadLineAsync(ct) is { } l)
+            {
+                lock (lines) lines.Add(l);
+                liveLog?.Invoke(l);
+                var m = System.Text.RegularExpressions.Regex.Match(l, @"(\d{1,3}(?:\.\d+)?)\s*%");
+                if (m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var pct))
+                    livePct?.Invoke(Math.Min(pct, 100.0));
+            }
+        }
+
+        bool timedOut = false;
+        using (ct.Register(() => { try { p.Kill(entireProcessTree: true); } catch { } }))
+        {
+            var outTask = PumpAsync(p.StandardOutput);
+            var errTask = PumpAsync(p.StandardError);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(timeoutMs);
+            try
+            {
+                await p.WaitForExitAsync(timeoutCts.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                timedOut = true;
+                try { p.Kill(entireProcessTree: true); } catch { }
+            }
+            await Task.WhenAll(outTask, errTask);
+        }
+        lock (lines)
+        {
+            foreach (var l in lines) capture.AppendLine(l);
+        }
+        var text = capture.ToString().Trim();
+        if (timedOut)
+            throw new IOException($"[EDL] 工具超时（{timeoutMs / 1000} 秒）已终止");
+        if (text.Contains("[EDL] 工具超时", StringComparison.Ordinal))
+            throw new IOException("[EDL] 工具超时已终止");
+        return (text, p.ExitCode);
     }
 
     /// <summary>从工具输出里摘出第一条失败行，给用户看。</summary>
@@ -823,9 +1007,12 @@ public static class EdlComTools
             if (l.Length == 0) continue;
             if (l.Contains("value=\"NAK\"", StringComparison.OrdinalIgnoreCase) ||
                 l.Contains("error=\"", StringComparison.OrdinalIgnoreCase) ||
-                l.Contains("ERROR:", StringComparison.Ordinal) ||
+                l.Contains("Error:", StringComparison.OrdinalIgnoreCase) ||
+                l.Contains("write failed", StringComparison.OrdinalIgnoreCase) ||
                 l.Contains("Function failed", StringComparison.OrdinalIgnoreCase) ||
-                l.Contains("[EDL] 工具超时", StringComparison.Ordinal))
+                l.Contains("[EDL] 工具超时", StringComparison.Ordinal) ||
+                l.Contains("[EDL] 工具退出码=", StringComparison.Ordinal) ||
+                l.Contains("[EDL] 工具输出未读取完整", StringComparison.Ordinal))
                 return l.Length > 200 ? l[..200] : l;
         }
         return "(无详细信息)";

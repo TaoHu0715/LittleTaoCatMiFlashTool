@@ -34,11 +34,9 @@
                     Click="OnClearClick" AutomationProperties.Name="清空日志"/>
         </Grid>
 
-        <ListView x:Name="LogList" Grid.Row="1" Height="168" SelectionMode="None" Padding="8,4"
-                  Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                  BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+        <ListView x:Name="LogList" Grid.Row="1" Height="168" SelectionMode="None" Padding="8,4,14,4"
                   BorderThickness="1"
-                  CornerRadius="6"
+                  CornerRadius="16"
                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
                   ScrollViewer.VerticalScrollBarVisibility="Auto"
                   ScrollViewer.IsDeferredScrollingEnabled="True">
@@ -51,9 +49,14 @@
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
                 <DataTemplate>
-                    <TextBlock Text="{Binding Text}" FontFamily="Cascadia Mono,Consolas"
-                               FontSize="12" Foreground="{Binding Brush}"
-                               TextWrapping="Wrap"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding Time}" FontFamily="Cascadia Mono,Consolas"
+                                   FontSize="11" Margin="0,0,8,0" Opacity="0.55"
+                                   VerticalAlignment="Top"/>
+                        <TextBlock Text="{Binding Text}" FontFamily="Cascadia Mono,Consolas"
+                                   FontSize="12" Foreground="{Binding Brush}"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>

@@ -1,10 +1,9 @@
-using System.Diagnostics;
 using System.Text.RegularExpressions;
 
 namespace RomExtractor.Services;
 
 /// <summary>
-/// 解析 xiaomirom 下载页里的镜像直链，并下载 ROM 包。不依赖 romx。
+/// 解析 xiaomirom 下载页里的镜像直链。不依赖 romx。（整包下载走 AbDownload 多线程引擎）
 /// 镜像直链藏在 onclick="window.open('<url>', ...)" 中。
 /// 系统代理不可用时自动回退直连。
 /// </summary>
@@ -29,6 +28,11 @@ public static class RomUrlTools
         http.DefaultRequestHeaders.AcceptLanguage.ParseAdd("zh-CN,zh;q=0.9,en;q=0.8");
         return http;
     }
+
+    // 共享长驻客户端：每次解析都 new 会造成 socket/TIME_WAIT 堆积，直连/代理各一条。
+    //（整包下载已迁至 RomExtractor.AbDownload 多线程引擎，不再在此直下）
+    private static readonly HttpClient PageProxy = MakeClient(useProxy: true);
+    private static readonly HttpClient PageDirect = MakeClient(useProxy: false);
 
     /// <summary>给定下载页 URL（或直链），返回镜像直链列表。
     /// <paramref name="wantRecovery"/> 为 true 时只保留卡刷包（.zip），
@@ -68,68 +72,11 @@ public static class RomUrlTools
         return path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>下载到 destFile，输出 [prog]/[spd] 进度行。代理不可用自动回退直连。</summary>
-    public static async Task<bool> DownloadAsync(string url, string destFile, Action<string> log, CancellationToken ct)
-    {
-        try
-        {
-            return await DownloadOnceAsync(url, destFile, log, useProxy: true, ct);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (HttpRequestException)
-        {
-            log("[!] 代理不可用，改用直连重试…");
-            try { return await DownloadOnceAsync(url, destFile, log, useProxy: false, ct); }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex) { log($"[-] 下载失败: {ex.Message}"); return false; }
-        }
-        catch (Exception ex)
-        {
-            log($"[-] 下载失败: {ex.Message}");
-            return false;
-        }
-    }
-
-    private static async Task<bool> DownloadOnceAsync(string url, string destFile, Action<string> log, bool useProxy, CancellationToken ct)
-    {
-        var dir = Path.GetDirectoryName(destFile);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-        using var http = MakeClient(useProxy, Timeout.InfiniteTimeSpan);
-        using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
-        resp.EnsureSuccessStatusCode();
-        var total = resp.Content.Headers.ContentLength ?? -1;
-        log($"[*] 下载中: {url}（{(total > 0 ? (total / 1024.0 / 1024.0).ToString("0.0") + " MB" : "大小未知")}）");
-
-        using var src = await resp.Content.ReadAsStreamAsync(ct);
-        using var dst = File.Create(destFile);
-        var buf = new byte[1 << 20];
-        long read = 0;
-        var sw = Stopwatch.StartNew();
-        long lastMs = 0;
-        int n;
-        while ((n = await src.ReadAsync(buf, ct)) > 0)
-        {
-            await dst.WriteAsync(buf.AsMemory(0, n), ct);
-            read += n;
-            if (total > 0) log($"[prog]{(int)(read * 100 / total)}");
-            if (sw.ElapsedMilliseconds - lastMs >= 800)
-            {
-                lastMs = sw.ElapsedMilliseconds;
-                var mbps = read / 1024.0 / 1024.0 / Math.Max(0.001, sw.Elapsed.TotalSeconds);
-                log($"[spd]{mbps:0.0}");
-            }
-        }
-        log("[+] 下载完成");
-        return true;
-    }
-
     private static async Task<string?> HttpGetStringAsync(string url, CancellationToken ct)
     {
         try
         {
-            using var http = MakeClient(useProxy: true);
-            using var resp = await http.GetAsync(url, ct);
+            using var resp = await PageProxy.GetAsync(url, ct);
             if (!resp.IsSuccessStatusCode) return null;
             return await resp.Content.ReadAsStringAsync(ct);
         }
@@ -137,8 +84,7 @@ public static class RomUrlTools
         {
             try
             {
-                using var http = MakeClient(useProxy: false);
-                using var resp = await http.GetAsync(url, ct);
+                using var resp = await PageDirect.GetAsync(url, ct);
                 if (!resp.IsSuccessStatusCode) return null;
                 return await resp.Content.ReadAsStringAsync(ct);
             }

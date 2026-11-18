@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using Microsoft.UI.Dispatching;
@@ -28,15 +28,17 @@ public sealed partial class DownloadPage : Page
         var limit = DownloadManager.GlobalSpeedLimit;
         SpeedLimitText.Text = limit > 0 ? $"限速 {limit / 1e6:0.#} MB/s" : "不限速";
         ConcurrencyText.Text = $"同时下载 {DownloadManager.MaxConcurrent}";
-        // 加载代理设置
+        // 加载代理设置（探活是异步的，fire-and-forget；应用默认客户端是直连，探活结果只影响后续请求）
         var proxy = ProxySettings.Load();
-        DownloadManager.Engine.UpdateProxy(proxy);
         ProxyText.Text = proxy.GetDescription();
+        _ = DownloadManager.Engine.UpdateProxyAsync(proxy);
+        // 历史必须先加载：恢复任务时会把「已完成但当时没写历史」的补进 History，
+        // 去重靠 History 已有内容，顺序颠倒就会补出重复记录
+        DownloadManager.LoadHistory();
         RestoreSavedTasks();
         UpdateEmptyState();
 
         // 下载历史
-        DownloadManager.LoadHistory();
         HistoryList.ItemsSource = DownloadManager.History;
         DownloadManager.History.CollectionChanged += (_, _) => UpdateHistoryEmpty();
         UpdateHistoryEmpty();
@@ -52,7 +54,12 @@ public sealed partial class DownloadPage : Page
     {
         if ((sender as FrameworkElement)?.DataContext is not DownloadHistoryRecord r) return;
         var dir = Path.GetDirectoryName(r.DestPath);
-        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+        {
+            // 文件被移动/删除后按钮静默失效 = 用户以为程序坏了
+            HintText.Text = "文件夹不存在，可能已被移动或删除";
+            return;
+        }
         try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true }); } catch { }
     }
 
@@ -71,6 +78,7 @@ public sealed partial class DownloadPage : Page
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
         DownloadManager.ClearHistory();
         Logs.Log("info", "[*] 已清空下载历史");
+        try { EncryptedLogger.Log("INFO", "下载-清空历史", ""); } catch { }
     }
 
     private async void OnPickOutDir(object sender, RoutedEventArgs e)
@@ -83,6 +91,7 @@ public sealed partial class DownloadPage : Page
         DownloadManager.SaveOutDir(folder.Path);
         OutDirBox.Text = folder.Path;
         HintText.Text = $"将保存到 {folder.Path}\\，暂停后重新开始自动续传";
+        try { EncryptedLogger.Log("INFO", "下载-设置目录", $"dir={folder.Path}"); } catch { }
     }
 
     private void OnResetOutDir(object sender, RoutedEventArgs e)
@@ -91,6 +100,7 @@ public sealed partial class DownloadPage : Page
         DownloadManager.SaveOutDir("");
         OutDirBox.Text = "";
         HintText.Text = "已恢复默认：下载文件夹\\TaoCat\\，暂停后重新开始自动续传";
+        try { EncryptedLogger.Log("INFO", "下载-恢复默认目录", ""); } catch { }
     }
 
     private void OnUrlChanged(object sender, TextChangedEventArgs e)
@@ -119,16 +129,20 @@ public sealed partial class DownloadPage : Page
         // 单个链接：弹窗配置线程数/保存目录
         if (urls.Count == 1)
         {
-            var added = await DownloadManager.ShowAddDialogAsync(XamlRoot, urls[0], _queue);
+            var (added, canceled) = await DownloadManager.ShowAddDialogAsync(XamlRoot, urls[0], _queue);
+            if (canceled) return; // 用户关闭弹窗：不是「重复」，不能误报
             if (!added)
             {
-                HintText.Text = "该链接已在任务列表中";
+                HintText.Text = "该链接已在任务列表中（未完成的可在列表点继续重试；需重新下载请先删除旧任务）";
                 Logs.Log("warn", $"[!] 链接已在任务列表: {urls[0]}");
                 return;
             }
             UrlBox.Text = "";
-            HintText.Text = $"已添加 · 保存到 {(DownloadManager.CustomOutDir is { Length: > 0 } d ? d + "\\" : "默认 下载文件夹\\TaoCat\\设备代号_版本号\\")}，暂停后重新开始自动续传";
+            var savedDir = DownloadManager.Tasks.FirstOrDefault(t =>
+                string.Equals(t.Url, urls[0], StringComparison.OrdinalIgnoreCase))?.OutDir;
+            HintText.Text = $"已添加 · 保存到 {(savedDir is { Length: > 0 } d ? d + "\\" : RomExtractor.Services.TaoCatPaths.DownloadRoot() + "\\")}，暂停后重新开始自动续传";
             Logs.Log("ok", $"[+] 已添加下载任务: {urls[0]}");
+            try { EncryptedLogger.Log("INFO", "下载-添加任务", $"url={urls[0]}, workers=single"); } catch { }
             return;
         }
 
@@ -139,11 +153,13 @@ public sealed partial class DownloadPage : Page
             UrlBox.Text = "";
             HintText.Text = $"已批量导入 {count} 个下载链接";
             Logs.Log("ok", $"[+] 批量导入 {count} 个链接");
+            try { EncryptedLogger.Log("INFO", "下载-批量导入", $"count={count}"); } catch { }
         }
         else
         {
             HintText.Text = "未新增任务（链接已在列表中或无效）";
             Logs.Log("warn", "[!] 批量导入未新增任务");
+            try { EncryptedLogger.Log("WARN", "下载-批量导入", "count=0"); } catch { }
         }
     }
 
@@ -161,12 +177,19 @@ public sealed partial class DownloadPage : Page
     private void OnPauseResume(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not DownloadTask task) return;
+        if (task.IsPausing)
+        {
+            // 暂停收尾中（引擎在停段/存断点）：此时继续会被引擎静默跳过，任务会卡住
+            HintText.Text = $"「{task.FileName}」正在保存断点，马上就好，请稍候";
+            return;
+        }
         if (task.IsRunning || task.State is TaskState.Downloading or TaskState.Waiting)
         {
             // 真正在下载 / 排队 → 暂停
             task.Pause();
             SetPauseGlyph(sender, "\uE768"); // 继续
             Logs.Log("warn", $"[!] 已暂停: {task.FileName}");
+            try { EncryptedLogger.Log("WARN", "下载-暂停", $"file={task.FileName}"); } catch { }
         }
         else if (task.State is TaskState.Paused or TaskState.Failed or TaskState.Added)
         {
@@ -174,6 +197,7 @@ public sealed partial class DownloadPage : Page
             task.Resume();
             SetPauseGlyph(sender, "\uE769"); // 暂停
             Logs.Log("info", $"[*] 已继续: {task.FileName}");
+            try { EncryptedLogger.Log("INFO", "下载-继续", $"file={task.FileName}"); } catch { }
         }
     }
 
@@ -185,10 +209,13 @@ public sealed partial class DownloadPage : Page
     private async void OnDelete(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not DownloadTask task) return;
+        var hasFile = File.Exists(task.DestPath);
         var dlg = new ContentDialog
         {
             Title = "确认删除",
-            Content = $"删除下载任务「{task.FileName}」？\n将同时清除未完成的不完整文件。",
+            Content = hasFile
+                ? $"删除下载任务「{task.FileName}」？\n已下载的文件将一并删除：\n{task.DestPath}"
+                : $"删除下载任务「{task.FileName}」？\n将同时清除未完成的不完整文件。",
             PrimaryButtonText = "删除",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
@@ -196,7 +223,8 @@ public sealed partial class DownloadPage : Page
         };
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
         DownloadManager.Remove(task);
-        Logs.Log("warn", $"[!] 已删除任务: {task.FileName}");
+        Logs.Log("warn", hasFile ? $"[!] 已删除任务及文件: {task.FileName}" : $"[!] 已删除任务: {task.FileName}");
+        try { EncryptedLogger.Log("WARN", "下载-删除任务", $"file={task.FileName} fileDeleted={hasFile}"); } catch { }
     }
 
     private void OnOpenFolder(object sender, RoutedEventArgs e)
@@ -209,12 +237,14 @@ public sealed partial class DownloadPage : Page
     {
         DownloadManager.PauseAll();
         Logs.Log("warn", "[!] 已全部暂停");
+        try { EncryptedLogger.Log("WARN", "下载-全部暂停", ""); } catch { }
     }
 
     private void OnResumeAll(object sender, RoutedEventArgs e)
     {
         DownloadManager.ResumeAll();
         Logs.Log("info", "[*] 已全部继续");
+        try { EncryptedLogger.Log("INFO", "下载-全部继续", ""); } catch { }
     }
 
     private void OnClearFinished(object sender, RoutedEventArgs e)
@@ -228,6 +258,7 @@ public sealed partial class DownloadPage : Page
         DownloadManager.ClearFinished();
         HintText.Text = $"已清理 {done} 个已完成任务（文件保留）";
         Logs.Log("info", $"[*] 已清理 {done} 个已完成任务（文件保留）");
+        try { EncryptedLogger.Log("INFO", "下载-清理已完成", $"count={done}"); } catch { }
     }
 
     private void OnSetPriority(object sender, RoutedEventArgs e)
@@ -303,6 +334,7 @@ public sealed partial class DownloadPage : Page
         DownloadManager.GlobalSpeedLimit = (long)(mbps * 1e6);
         SpeedLimitText.Text = mbps > 0 ? $"限速 {mbps:0.#} MB/s" : "不限速";
         Logs.Log("info", mbps > 0 ? $"[*] 全局限速设为 {mbps:0.#} MB/s" : "[*] 已取消全局限速");
+        try { EncryptedLogger.Log("INFO", "下载-限速", $"limit={mbps}MB/s"); } catch { }
     }
 
     private async void OnSetConcurrency(object sender, RoutedEventArgs e)
@@ -346,15 +378,23 @@ public sealed partial class DownloadPage : Page
         DownloadManager.MaxConcurrent = v;
         ConcurrencyText.Text = $"同时下载 {v}";
         Logs.Log("info", $"[*] 同时下载任务数设为 {v}");
+        try { EncryptedLogger.Log("INFO", "下载-并发", $"maxConcurrent={v}"); } catch { }
     }
 
-    /// <summary>首次创建时从保存的任务恢复未完成任务。</summary>
+    /// <summary>任务恢复已在 App 启动时完成（幂等，这里的调用只为兜住老路径）；提示文案取启动时的恢复结果。</summary>
     private void RestoreSavedTasks()
     {
-        var restored = DownloadManager.RestoreTasks(_queue);
+        DownloadManager.RestoreTasks(_queue);
+        var restored = DownloadManager.LastRestoreCount;
         if (restored > 0)
         {
-            HintText.Text = $"已从上次会话恢复 {restored} 个未完成任务（默认暂停，点「继续」或「全部继续」开始）";
+            HintText.Text = $"已从上次会话恢复 {restored} 个任务（未完成已暂停可继续，已完成保留为记录）";
+        }
+        else if (restored < 0)
+        {
+            // 任务列表 JSON 损坏：文件已备份为 .corrupt-*，必须让用户知道任务没能恢复
+            HintText.Text = "上次任务列表读取失败（文件已备份），未能恢复下载任务";
+            Logs.Log("err", "[-] download_tasks.json 读取失败，已备份为 .corrupt-*，未能恢复任务");
         }
     }
 
@@ -444,9 +484,10 @@ public sealed partial class DownloadPage : Page
         };
 
         proxy.Save();
-        DownloadManager.Engine.UpdateProxy(proxy);
+        await DownloadManager.Engine.UpdateProxyAsync(proxy);
         ProxyText.Text = proxy.GetDescription();
         HintText.Text = $"代理已设置: {proxy.GetDescription()}";
         Logs.Log("info", $"[*] 代理已更新: {proxy.GetDescription()}");
+        try { EncryptedLogger.Log("INFO", "下载-代理设置", $"desc={proxy.GetDescription()}, type={proxy.Type}"); } catch { }
     }
 }

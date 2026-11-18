@@ -38,6 +38,7 @@ public static class Ak3Patcher
             var ak3dir = Path.Combine(work, "ak3");
             log("[*] 解压 AnyKernel3 包…");
             try { await Task.Run(() => ZipFile.ExtractToDirectory(ak3Zip, ak3dir, true), ct); }
+            catch (OperationCanceledException) { throw; } // 取消不能报成「解压失败」
             catch (Exception ex) { return new Result(false, null, $"解压 AK3 失败: {ex.Message}"); }
 
             var kernel = FindKernel(ak3dir);
@@ -174,8 +175,11 @@ public static class Ak3Patcher
         p.Start();
         var t1 = Task.Run(async () => { string? l; while ((l = await p.StandardOutput.ReadLineAsync()) is not null) log(l); });
         var t2 = Task.Run(async () => { string? l; while ((l = await p.StandardError.ReadLineAsync()) is not null) log(l); });
-        try { await Task.WhenAll(t1, t2); await p.WaitForExitAsync(ct); }
+        // 先等进程退出（唯一能感知取消的一步），退出后再收干净输出：
+        // 泵任务要等子进程关管道（即退出）才完成，顺序反了取消在子进程运行期间完全失效
+        try { await p.WaitForExitAsync(ct); }
         catch (OperationCanceledException) { try { p.Kill(true); } catch { } throw; }
+        await Task.WhenAll(t1, t2);
         return p.ExitCode;
     }
 }

@@ -1,26 +1,69 @@
-﻿<Page
+<Page
     x:Class="RomExtractor.Pages.SettingsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Loaded="OnPageLoaded" NavigationCacheMode="Required">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,12,24">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,0,24">
         <StackPanel Spacing="12">
 
-            <TextBlock Text="设置" Style="{StaticResource PageTitleTextStyle}"/>
+            <StackPanel Style="{StaticResource PageHeaderPanelStyle}">
+                <Border Style="{StaticResource PageBadgeStyle}">
+                    <FontIcon Glyph="&#xE713;" Style="{StaticResource PageBadgeIconStyle}"/>
+                </Border>
+                <TextBlock Text="设置" Style="{StaticResource PageTitleTextStyle}" Margin="0" VerticalAlignment="Center"/>
+            </StackPanel>
 
             <Border Style="{StaticResource SectionCardStyle}">
                 <StackPanel>
                     <TextBlock Text="外观" Style="{StaticResource SectionHeaderTextStyle}"/>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
-                        <TextBlock Text="主题模式" FontSize="12" VerticalAlignment="Center"
+                    <!-- 共享标签列：三行设置与状态行全部纵向对齐 -->
+                    <Grid ColumnSpacing="12" RowSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="主题模式" FontSize="12" VerticalAlignment="Center"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                        <ComboBox x:Name="ThemeBox" MinWidth="160" SelectionChanged="OnThemeChanged">
+                        <ComboBox Grid.Row="0" Grid.Column="1" x:Name="ThemeBox" MinWidth="160" HorizontalAlignment="Left" SelectionChanged="OnThemeChanged">
                             <ComboBoxItem Content="跟随系统" Tag="default"/>
                             <ComboBoxItem Content="浅色" Tag="light"/>
                             <ComboBoxItem Content="深色" Tag="dark"/>
                         </ComboBox>
-                    </StackPanel>
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="背景材质" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="12">
+                            <TextBlock Text="亚克力磨砂 Acrylic" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="唯一材质：壁纸模糊透出「玻璃」感" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="强调色" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="12">
+                            <ComboBox x:Name="AccentBox" MinWidth="160" SelectionChanged="OnAccentChanged">
+                                <ComboBoxItem Content="系统主题色" Tag="system"/>
+                                <ComboBoxItem Content="莫奈取色（跟随壁纸）" Tag="monet"/>
+                            </ComboBox>
+                            <Button x:Name="ReextractAccentBtn" Content="重新取色" FontSize="12"
+                                    Background="Transparent" BorderThickness="0" Padding="4,2"
+                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                    Click="OnReextractAccent" Visibility="Collapsed" VerticalAlignment="Center"
+                                    ToolTipService.ToolTip="壁纸换了之后点这个，重新提取强调色"/>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="3" Grid.Column="1" x:Name="AccentStatusText" Text="" FontSize="11"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    </Grid>
                 </StackPanel>
             </Border>
 
@@ -40,7 +83,7 @@
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextWrapping="NoWrap"
                                    TextTrimming="CharacterEllipsis"/>
                         <Button x:Name="OpenLogFolderBtn" Grid.Column="2" Content="打开文件夹"
-                                Style="{ThemeResource AccentButtonStyle}" FontSize="11"
+                                Style="{StaticResource AccentButtonStyle}" FontSize="11"
                                 Padding="10,4" Click="OnOpenLogFolder"/>
                     </Grid>
 
@@ -82,6 +125,25 @@
 
                     <Button x:Name="CleanNowBtn" Content="立即清理" FontSize="12"
                             Padding="10,5" HorizontalAlignment="Left" Click="OnCleanNow"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="Root / su" Style="{StaticResource SectionHeaderTextStyle}"/>
+                    <Grid Margin="0,0,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="自定义 su 路径" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,0,12,0"/>
+                        <TextBox x:Name="SuPathBox" Grid.Column="1" FontSize="12"
+                                 PlaceholderText="留空 = 设备 PATH 里的默认 su"/>
+                    </Grid>
+                    <TextBlock Text="设备端 su 二进制的绝对路径（如 /data/adb/ksu/bin/su）。KernelSU/APatch 的 su 常不在设备默认 PATH 里，root 探测一直失败时填这里；改动后自动重新探测 su 风格。"
+                               FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                               TextWrapping="Wrap" Margin="0,2,0,0"/>
                 </StackPanel>
             </Border>
 

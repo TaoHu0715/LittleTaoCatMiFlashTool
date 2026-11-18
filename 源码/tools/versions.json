@@ -1,0 +1,178 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "id": "magisk",
+      "name": "Magisk（官方稳定版）",
+      "repo": "topjohnwu/Magisk",
+      "dir": "magisk",
+      "builtinVersion": "31.1",
+      "atomic": true,
+      "magiskApk": {
+        "asset": "^Magisk-v.*\\.apk$",
+        "variant": "modern"
+      }
+    },
+    {
+      "id": "magisk-alpha",
+      "name": "Magisk Alpha",
+      "repo": "vvb2060/Magisk",
+      "dir": "magisk-alpha",
+      "builtinVersion": "31100",
+      "atomic": true,
+      "magiskApk": {
+        "asset": "^app-release\\.apk$",
+        "variant": "modern"
+      }
+    },
+    {
+      "id": "magisk-delta",
+      "name": "Magisk Delta / Kitsune",
+      "repo": "Jordan231111/KitsuneMagisk",
+      "dir": "magisk-delta",
+      "builtinVersion": "kitsune-canary-5869bd7f9612e1f07e7ec07420afb8f11b868cf6",
+      "atomic": true,
+      "magiskApk": {
+        "asset": "^app-release\\.apk$",
+        "variant": "delta"
+      }
+    },
+    {
+      "id": "kernelsu",
+      "name": "KernelSU（官方）",
+      "repo": "tiann/KernelSU",
+      "dir": "ksu",
+      "builtinVersion": "3.3.1",
+      "kmiLkm": {
+        "asset": "lkm-aarch64-{kmi}_kernelsu.ko",
+        "out": "{kmi}_kernelsu.ko"
+      },
+      "items": [
+        {
+          "asset": "ksud-x86_64-pc-windows-gnu.exe",
+          "out": "ksud.exe"
+        },
+        {
+          "asset": "ksuinit-aarch64",
+          "out": "ksuinit"
+        }
+      ]
+    },
+    {
+      "id": "sukisu",
+      "name": "SukiSU",
+      "repo": "SukiSU-Ultra/SukiSU-Ultra",
+      "dir": "sukisu",
+      "builtinVersion": "4.3.0",
+      "kmiLkm": {
+        "asset": "lkm-aarch64-{kmi}_kernelsu.ko",
+        "out": "{kmi}_kernelsu.ko"
+      },
+      "items": [
+        {
+          "asset": "ksuinit-aarch64",
+          "out": "ksuinit"
+        }
+      ]
+    },
+    {
+      "id": "resukisu",
+      "name": "ReSukiSU",
+      "repo": "ReSukiSU/ReSukiSU",
+      "dir": "resukisu",
+      "builtinVersion": null,
+      "checkOnly": true,
+      "checkNote": "LKM / ksuinit 不在其 Release 资产中，请到项目主页手动获取；GKI 内核需带 aarch64 vermagic 的 LKM，不匹配会在修补时被预检拦截"
+    },
+    {
+      "id": "apatch",
+      "name": "APatch（KernelPatch 内核）",
+      "repo": "bmax121/KernelPatch",
+      "dir": "apatch",
+      "builtinVersion": "0.13.9",
+      "atomic": true,
+      "items": [
+        {
+          "asset": "kpimg-android",
+          "out": "kpimg"
+        },
+        {
+          "asset": "kptools-msys2-win.7z",
+          "inner": "win/kptools.exe",
+          "out": "kptools.exe"
+        },
+        {
+          "asset": "kptools-msys2-win.7z",
+          "inner": "win/msys-2.0.dll",
+          "out": "msys-2.0.dll"
+        },
+        {
+          "asset": "kptools-msys2-win.7z",
+          "inner": "win/msys-z.dll",
+          "out": "msys-z.dll"
+        }
+      ]
+    },
+    {
+      "id": "payload-dumper-go",
+      "name": "payload-dumper-go（payload 提取）",
+      "repo": "ssut/payload-dumper-go",
+      "dir": "payload-dumper",
+      "builtinVersion": "2.1.0",
+      "atomic": true,
+      "items": [
+        {
+          "assetPattern": "payload-dumper-go_[0-9.]+_windows_amd64\\.tar\\.gz",
+          "inner": "payload-dumper-go.exe",
+          "out": "payload-dumper-go.exe"
+        }
+      ]
+    },
+    {
+      "id": "scrcpy",
+      "name": "scrcpy（投屏）",
+      "repo": "Genymobile/scrcpy",
+      "dir": "platform-tools",
+      "builtinVersion": "3.1",
+      "items": [
+        {
+          "assetPattern": "scrcpy-win64-.*\\.zip",
+          "inner": "*/scrcpy.exe",
+          "out": "scrcpy.exe"
+        },
+        {
+          "assetPattern": "scrcpy-win64-.*\\.zip",
+          "inner": "*/scrcpy-server",
+          "out": "scrcpy-server"
+        },
+        {
+          "assetPattern": "scrcpy-win64-.*\\.zip",
+          "inner": "*/SDL3.dll",
+          "out": "SDL3.dll"
+        },
+        {
+          "assetPattern": "scrcpy-win64-.*\\.zip",
+          "inner": "*/libusb-1.0.dll",
+          "out": "libusb-1.0.dll"
+        },
+        {
+          "assetPattern": "scrcpy-win64-.*\\.zip",
+          "inner": "*/av*.dll",
+          "out": "auto",
+          "all": true
+        },
+        {
+          "assetPattern": "scrcpy-win64-.*\\.zip",
+          "inner": "*/swresample*.dll",
+          "out": "auto",
+          "all": true
+        },
+        {
+          "assetPattern": "scrcpy-win64-.*\\.zip",
+          "inner": "*/scrcpy.png",
+          "out": "scrcpy.png"
+        }
+      ]
+    }
+  ]
+}

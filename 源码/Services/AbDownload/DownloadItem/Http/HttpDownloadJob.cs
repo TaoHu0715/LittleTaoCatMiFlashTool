@@ -1,3 +1,10 @@
+// ------------------------------------------------------------------
+// Ported from AB Download Manager (https://github.com/amir1376/ab-download-manager)
+// Copyright (c) amir1376. Licensed under the Apache License, Version 2.0.
+// Modified: ported from Kotlin to C# and adapted for RomExtractor.
+// See THIRD-PARTY-NOTICES.md and Services/AbDownload/NOTICE.md.
+// ------------------------------------------------------------------
+
 using System.Text.Json;
 using RomExtractor.AbDownload.Connection;
 using RomExtractor.AbDownload.Destination;
@@ -19,6 +26,11 @@ public interface IHttpJobHost
     int MaxDownloadRetryCount { get; }
     bool DynamicPartCreationMode { get; }
     bool UseServerLastModifiedTime { get; }
+
+    /// <summary>探测改名时的输出文件名去重（宿主注入；未注入则原名返回）。
+    /// Add() 的去重按 URL 名做，探测到的服务器文件名可能与别的任务撞车——不在这里去重，
+    /// 两个任务会写进同一个输出文件、完成时互相删除对方的成品。</summary>
+    string DedupOutputName(string folder, string name, long selfId);
 
     /// <summary>当前生效的下载客户端（代理设置变化后宿主会换新实例，job 每次取值都应拿最新的）。</summary>
     HttpDownloaderClient Client { get; }
@@ -42,6 +54,7 @@ public sealed class HttpDownloadJob
 
     private readonly List<RangedPart> _parts = new();
     private SimpleDownloadDestination? _destination;
+    private string? _incompleteFilePath; // destination 创建时缓存的精确 .part 路径（改名后仍可命中）
 
     private bool? _supportsConcurrent;
     private long? _serverLastModified;
@@ -49,6 +62,11 @@ public sealed class HttpDownloadJob
     private volatile bool _strictDownload = true;
     private int _failedDownloadTries;
     private long _downloadedSizeBeforeRetry;
+
+    /// <summary>用户暂停意图（粘性）：Pause 置位、用户 Resume 清位。
+    /// 自动重试 RetryAsync 的延迟窗口内 IsDownloadActive 为 false，若无此标志，
+    /// 用户在窗口里点的暂停会被随后的自动重启静默撤销（任务又开始下载）。</summary>
+    private volatile bool _pauseRequested;
 
     private readonly object _partSplitLock = new();
     private readonly object _partListLock = new();
@@ -104,6 +122,8 @@ public sealed class HttpDownloadJob
         _destination = new SimpleDownloadDestination(
             outFile, _host.EmptyFileCreator,
             _host.AppendExtensionToIncompleteDownloads, DownloadItem.Id);
+        // 缓存精确 .part 路径：探测改名（Name 变化）后，停稳清理仍需命中最初创建的那个文件
+        _incompleteFilePath ??= _destination.IncompleteFile;
     }
 
     // ==================== 生命周期 ====================
@@ -119,13 +139,26 @@ public sealed class HttpDownloadJob
         DownloadItem.Status = DownloadStatus.Added;
         _strictDownload = true;
         _downloadedSizeBeforeRetry = 0;
-        _destination?.CleanUpJunkFiles();
+        // 注意：这里不删 .part —— Pause 只发停止信号，parts 后台还在写，句柄未释放时
+        // File.Delete 会静默失败。.part 删除由 DownloadTask.DeleteIncomplete 在停稳后做。
         _destination = null;
         DeletePartsStateFile();
     }
 
+    /// <summary>精确的不完整文件（.part）路径。优先用 destination 创建时缓存的路径（改名后仍命中），
+    /// 无 destination 时按 OutputFile+id 构造。供外部在引擎停稳后清理。</summary>
+    public string GetIncompleteFilePath() =>
+        _incompleteFilePath
+        ?? _destination?.IncompleteFile
+        ?? IncompleteFileUtil.AddIncompleteIndicator(
+            Path.Combine(DownloadItem.Folder, DownloadItem.Name), DownloadItem.Id);
+
     /// <summary>开始/恢复下载（对齐原版 resume）。用户/队列主动恢复，重试计数清零。</summary>
-    public Task ResumeAsync() => ResumeCoreAsync(resetRetryState: true);
+    public Task ResumeAsync()
+    {
+        _pauseRequested = false; // 用户主动恢复：解除粘性暂停意图
+        return ResumeCoreAsync(resetRetryState: true);
+    }
 
     private async Task ResumeCoreAsync(bool resetRetryState)
     {
@@ -254,7 +287,8 @@ public sealed class HttpDownloadJob
                 if (list is null) return;
                 foreach (var r in list)
                 {
-                    if (r.To is { } to && r.Current >= to + 1) continue; // 已完成的段跳过
+                    // 已完成的段也恢复（Current == To+1），全部完成时 ResumeInternal 直接走收尾改名，
+                    // 不再整包重下
                     _parts.Add(new RangedPart(r.From, r.To, r.Current));
                 }
             }
@@ -268,7 +302,8 @@ public sealed class HttpDownloadJob
         }
     }
 
-    /// <summary>保存分段进度到磁盘（暂停时调用）。</summary>
+    /// <summary>保存分段进度到磁盘（暂停时调用）。已完成段一并保存：
+    /// 若暂停瞬间所有段恰好完成而把状态写成空数组，下次恢复会从 0 整包重下。</summary>
     private void SavePartsState()
     {
         try
@@ -280,7 +315,6 @@ public sealed class HttpDownloadJob
             List<RangedPart> parts;
             lock (_partListLock) parts = _parts.ToList();
             var records = parts
-                .Where(p => !p.IsCompleted)
                 .Select(p => new PartRecord(p.From, p.To, p.Current))
                 .ToList();
             // 串行 + 原子写：先写临时文件再替换，避免并发写冲突与半写文件
@@ -324,6 +358,9 @@ public sealed class HttpDownloadJob
             if (_host.UseServerLastModifiedTime && lastModified is { } lm)
                 _destination?.SetLastModified(lm);
 
+            // 改名成"已完成"前强制刷盘：所有分段数据此刻还在 OS 写缓存里，
+            // 不 Flush 就改名+持久化任务状态，断电/崩溃会留下"已完成"标记的截断文件
+            _destination?.Flush();
             _destination?.OnAllPartsCompleted();
             DeletePartsStateFile(); // 完成，删除断点状态
             DownloadItem.Status = DownloadStatus.Completed;
@@ -342,6 +379,7 @@ public sealed class HttpDownloadJob
     public void Pause()
     {
         AbLog.W("job.Pause", $"id={DownloadItem.Id} name={DownloadItem.Name}");
+        _pauseRequested = true; // 先立暂停意图，挡住自动重试在延迟窗口内的自行重启
         try { _activeCts?.Cancel(); } catch { }
         StopAllParts(); // 只发停止信号，parts 在后台退出
         SavePartsState(); // 立即保存分段进度（跨重启续传）
@@ -419,6 +457,9 @@ public sealed class HttpDownloadJob
         var clean = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
         if (string.IsNullOrWhiteSpace(clean)) return;
         if (string.Equals(clean, DownloadItem.Name, StringComparison.OrdinalIgnoreCase)) return;
+        // 服务器名也要走去重：Add() 只按 URL 名去重过，两任务服务器名撞车会写同一输出文件
+        clean = _host.DedupOutputName(DownloadItem.Folder, clean, DownloadItem.Id);
+        if (string.Equals(clean, DownloadItem.Name, StringComparison.OrdinalIgnoreCase)) return;
         DownloadItem.Name = clean;
         _destination = null; // 目标文件改名，需重建
         InitializeDestination();
@@ -451,6 +492,11 @@ public sealed class HttpDownloadJob
             if (DownloadItem.ContentLength == IDownloadItem.LengthUnknown)
             {
                 _parts.Add(new RangedPart(0, null, 0));
+            }
+            else if (DownloadItem.ContentLength == 0)
+            {
+                // 0 字节空文件：不建任何段（Split 不接受 size=0），空段列表会让
+                // 下载循环的 All(IsCompleted) 立即为真 → 直接走收尾改名出空文件
             }
             else if (_supportsConcurrent == true)
             {
@@ -541,7 +587,8 @@ public sealed class HttpDownloadJob
     private Task DownloadAllPartsAsync(CancellationToken ct)
     {
         var tcs = new TaskCompletionSource();
-        ct.Register(() => tcs.TrySetResult());
+        // 保存注册句柄并在收尾时释放：不 Dispose 会随每次下载泄漏一个回调注册
+        var reg = ct.Register(() => tcs.TrySetResult());
 
         void Check()
         {
@@ -557,6 +604,19 @@ public sealed class HttpDownloadJob
         var timer = new System.Threading.Timer(_ =>
         {
             if (ct.IsCancellationRequested) { tcs.TrySetResult(); return; }
+
+            // 僵尸连接看门狗：30 秒没有任何字节流动的活跃分段 → 踢掉（Stop 会取消其 ReadAsync
+            // 并释放槽位），下一轮 BeginDownloadParts 自动重连。没有它，一个静默断流的分段会
+            // 把整只下载挂死在「部分线程已完成、其余全部闲置」的状态（2026-10-14 用户实证）。
+            List<HttpPartDownloader> stalled;
+            lock (_partDownloaders)
+                stalled = _partDownloaders.Values.Where(d => d.Active && d.Stalled(30_000)).ToList();
+            foreach (var d in stalled)
+            {
+                AbLog.W("job.Watchdog", $"分段 from={d.Part.From} 停滞超过 30 秒（僵尸连接），断开重连");
+                d.Stop();
+            }
+
             BeginDownloadParts();
             var nowBytes = GetDownloadedSize();
             var now = DateTime.UtcNow;
@@ -574,6 +634,7 @@ public sealed class HttpDownloadJob
         return tcs.Task.ContinueWith(t =>
         {
             timer.Dispose();
+            reg.Dispose();
             StopAllParts();
         });
     }
@@ -608,9 +669,10 @@ public sealed class HttpDownloadJob
                     inactive.Remove(candidate);
                     dl = GetOrCreatePartDownloader(candidate);
                 }
-                else if (_supportsConcurrent == true && _host.DynamicPartCreationMode)
+                else if (_supportsConcurrent == true && _host.DynamicPartCreationMode
+                         && _parts.Count < GetRequestedPartitionCount() * 4)
                 {
-                    // 动态拆分最大的可拆段
+                    // 动态拆分最大的可拆段（段数上限 4×线程数，防止慢源下拆出海量碎段撑爆 UI）
                     var biggest = _partDownloaders.Values
                         .Where(d => d.CanBeSplit())
                         .OrderByDescending(d => d.Part.RemainingLength ?? 0)
@@ -702,6 +764,9 @@ public sealed class HttpDownloadJob
             if (ExceptionUtils.IsNetworkError(e) || ExceptionUtils.IsResponseError(e) || e is ObjectDisposedException)
             {
                 LastError = e.Message;
+                // 首探失败前没有任何状态事件（任务还在「等待中」）：必须补发 Canceled，
+                // 否则 UI 收不到结束信号、永远显示「等待中」——Pause 只停引擎不发事件
+                StatusChanged?.Invoke(new DownloadJobStatus.Canceled(e));
                 Pause();
                 return;
             }
@@ -709,6 +774,7 @@ public sealed class HttpDownloadJob
         if (e is DownloadValidationException ve && ve.IsCritical())
         {
             LastError = e.Message;
+            StatusChanged?.Invoke(new DownloadJobStatus.Canceled(e));
             Pause();
             return;
         }
@@ -738,6 +804,14 @@ public sealed class HttpDownloadJob
             await StopAllPartsAsync().ConfigureAwait(false);
             await Task.Delay((int)PartDownloaderConst.RetryDelay).ConfigureAwait(false);
             IsDownloadActive = false;
+            // 延迟期间用户点过暂停：不再自行重启（否则暂停被静默撤销），按已暂停收敛
+            if (_pauseRequested)
+            {
+                AbLog.I("job.Retry", "重试延迟期间收到暂停请求，放弃自动重启");
+                DownloadItem.Status = DownloadStatus.Paused;
+                StatusChanged?.Invoke(new DownloadJobStatus.Canceled(new OperationCanceledException()));
+                return;
+            }
             // 自动重试不清重试计数，保证 _failedDownloadTries 能累加到 MaxDownloadRetryCount 上限
             await ResumeCoreAsync(resetRetryState: false).ConfigureAwait(false);
         }

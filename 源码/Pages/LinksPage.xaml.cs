@@ -89,7 +89,8 @@ public sealed partial class LinksPage : Page
         var t = await DetectDeviceTypeAsync();
         if (t is null)
         {
-            StatusText.Text = "未检测到设备 · 连接手机（recovery/fastboot）后会自动切换包类型";
+            // ROM 搜索本身不需要设备，别让用户误以为没连接就不能用
+            StatusText.Text = "未连接设备（不影响搜索）· 连接后可自动切换卡刷/线刷包类型";
             return;
         }
         SelectType(t);
@@ -118,10 +119,14 @@ public sealed partial class LinksPage : Page
         var region = (RegionBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "global";
         var type = (TypeBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "recovery";
 
-        StatusText.Text = "正在匹配机型…";
+        StatusText.Text = XiaomiSearch.HasIndexCache
+            ? "正在匹配机型…"
+            : "首次搜索需要先建立机型索引（约几十秒，之后 24 小时内秒搜）…";
         GoButton.IsEnabled = false;
+        CancelSearchBtn.Visibility = Visibility.Visible;
         try
         {
+            try { EncryptedLogger.Log("INFO", "固件搜索", $"query={device}, region={region}, type={type}"); } catch { }
             var (similarModels, selectedDevice) = await QuickSearchAsync(device, region, type);
 
             // 没匹配到任何机型时，别弹空选择框，直接给出提示
@@ -129,23 +134,43 @@ public sealed partial class LinksPage : Page
             {
                 StatusText.Text = $"未找到机型「{device}」· 请尝试机型代号（如 zorn / k60）、完整型号，或粘贴 xiaomirom.com 的 ROM 页面 URL";
                 Logs.Log("warn", $"[!] 未匹配到机型: {device}");
+                try { EncryptedLogger.Log("WARN", "固件搜索", $"未匹配到机型 query={device}"); } catch { }
                 return;
             }
 
             var chosen = await ShowDevicePickerAsync(device, similarModels, selectedDevice, region, type);
-            if (chosen is null) return;
+            if (chosen is null)
+            {
+                // 用户取消选择：状态栏不能停在「正在匹配机型…」
+                StatusText.Text = "已取消";
+                return;
+            }
 
             await SearchDeviceAsync(chosen, region, type);
         }
+        catch (OperationCanceledException)
+        {
+            StatusText.Text = "已取消";
+            Logs.Log("warn", "[!] 已取消");
+        }
         catch (Exception ex)
         {
-            StatusText.Text = $"错误: {ex.Message}";
+            StatusText.Text = $"错误: {ErrorText.Describe(ex)}";
             Logs.Log("err", $"[-] {ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "固件搜索", ex.ToString()); } catch { }
         }
         finally
         {
             GoButton.IsEnabled = true;
+            CancelSearchBtn.Visibility = Visibility.Collapsed;
         }
+    }
+
+    private void OnCancelSearch(object sender, RoutedEventArgs e)
+    {
+        try { _cts?.Cancel(); } catch { }
+        StatusText.Text = "正在取消…";
+        Logs.Log("warn", "[!] 已请求取消搜索");
     }
 
     private async Task<(List<string> similarModels, string selectedDevice)> QuickSearchAsync(string device, string region, string type)
@@ -181,10 +206,10 @@ public sealed partial class LinksPage : Page
         MirrorList.Visibility = Visibility.Collapsed;
         SendBtn.Visibility = Visibility.Collapsed;
         DlBtn.Visibility = Visibility.Collapsed;
-        CopyMirrorBtn.Visibility = Visibility.Collapsed;
         StatusText.Text = "搜索中…";
         Logs.Clear();
         Logs.Log("info", "[*] 开始解析…");
+        try { EncryptedLogger.Log("INFO", "固件搜索-列版本", $"device={device}, region={region}, type={type}"); } catch { }
 
         try
         {
@@ -203,22 +228,26 @@ public sealed partial class LinksPage : Page
             {
                 StatusText.Text = "未找到版本";
                 Logs.Log("warn", "[!] 未找到版本");
+                try { EncryptedLogger.Log("WARN", "固件搜索-列版本结果", $"device={device}, count=0"); } catch { }
             }
             else
             {
                 StatusText.Text = $"共 {versions.Count} 个版本，点击版本加载直链";
                 Logs.Log("ok", $"[+] 共 {versions.Count} 个版本");
+                try { EncryptedLogger.Log("INFO", "固件搜索-列版本结果", $"device={device}, count={versions.Count}"); } catch { }
             }
         }
         catch (OperationCanceledException)
         {
             StatusText.Text = "已取消";
             Logs.Log("warn", "[!] 已取消");
+            try { EncryptedLogger.Log("WARN", "固件搜索-列版本", "用户取消"); } catch { }
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"错误: {ex.Message}";
+            StatusText.Text = $"错误: {ErrorText.Describe(ex)}";
             Logs.Log("err", $"[-] {ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "固件搜索-列版本", ex.ToString()); } catch { }
         }
         finally
         {
@@ -410,9 +439,9 @@ public sealed partial class LinksPage : Page
         MirrorList.Items.Clear();
         SendBtn.Visibility = Visibility.Collapsed;
         DlBtn.Visibility = Visibility.Collapsed;
-        CopyMirrorBtn.Visibility = Visibility.Collapsed;
         StatusText.Text = $"加载 {item.Version} 的直链…";
         Logs.Log("info", $"[*] 加载直链: {item.Version}");
+        try { EncryptedLogger.Log("INFO", "固件搜索-加载镜像", $"version={item.Version}, recovery={item.IsRecovery}"); } catch { }
 
         _cts?.Cancel();
         _cts?.Dispose();
@@ -423,53 +452,67 @@ public sealed partial class LinksPage : Page
         {
             var mirrors = await RomUrlTools.ResolveMirrorsAsync(_currentDlUrl!,
                 msg => Logs.Log("info", msg), ct, item.IsRecovery);
-            foreach (var m in mirrors) MirrorList.Items.Add(m);
+            foreach (var m in mirrors) MirrorList.Items.Add(new MirrorRow(m));
             var isFastboot = item.Kind == "fastboot";
             SendBtn.Visibility = mirrors.Count > 0 && !isFastboot ? Visibility.Visible : Visibility.Collapsed;
             DlBtn.Visibility = mirrors.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            CopyMirrorBtn.Visibility = DlBtn.Visibility;
             StatusText.Text = mirrors.Count > 0
                 ? (isFastboot
                     ? $"共 {mirrors.Count} 个镜像（线刷包不可提取），点选一个后复制/下载"
                     : $"共 {mirrors.Count} 个镜像，点选一个后发送/复制/下载")
                 : "未找到直链";
             Logs.Log("ok", $"[+] 共 {mirrors.Count} 个镜像");
+            try { EncryptedLogger.Log(mirrors.Count > 0 ? "INFO" : "WARN", "固件搜索-加载镜像结果", $"version={item.Version}, mirrors={mirrors.Count}"); } catch { }
         }
         catch (OperationCanceledException)
         {
             StatusText.Text = "已取消";
+            try { EncryptedLogger.Log("WARN", "固件搜索-加载镜像", "用户取消"); } catch { }
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"错误: {ex.Message}";
+            StatusText.Text = $"错误: {ErrorText.Describe(ex)}";
             Logs.Log("err", $"[-] {ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "固件搜索-加载镜像", ex.ToString()); } catch { }
         }
     }
 
     private void OnMirrorSelected(object sender, SelectionChangedEventArgs e)
     {
         var has = MirrorList.SelectedItem is not null;
-        SendBtn.IsEnabled = has;
-        CopyMirrorBtn.IsEnabled = has;
+        SendBtn.IsEnabled = has; // 测速按钮不在此管：它测全部镜像，加载完即可用
+    }
+
+    /// <summary>镜像直链行（保留类型便于行内复制/tooltip 绑定）。</summary>
+    public sealed class MirrorRow
+    {
+        public string Url { get; }
+        public MirrorRow(string url) { Url = url; }
+        public override string ToString() => Url;
     }
 
     private void OnSendToExtract(object sender, RoutedEventArgs e)
     {
-        if (MirrorList.SelectedItem is not string url || url.Trim().Length == 0) return;
-        App.PendingUrl = url.Trim();
+        if (MirrorList.SelectedItem is not MirrorRow row || row.Url.Trim().Length == 0) return;
+        App.PendingUrl = row.Url.Trim();
+        try { EncryptedLogger.Log("INFO", "固件搜索-发送提取", $"url={row.Url.Trim()}"); } catch { }
         (App.MainWindowInstance as MainWindow)?.GoToExtract();
     }
 
     private async void OnAddDownload(object sender, RoutedEventArgs e)
     {
-        if (MirrorList.SelectedItem is not string url || url.Trim().Length == 0) return;
-        var added = await DownloadManager.ShowAddDialogAsync(XamlRoot, url.Trim(), _queue);
+        if (MirrorList.SelectedItem is not MirrorRow row || row.Url.Trim().Length == 0) return;
+        try { EncryptedLogger.Log("INFO", "固件搜索-加入下载", $"url={row.Url.Trim()}"); } catch { }
+        var (added, canceled) = await DownloadManager.ShowAddDialogAsync(XamlRoot, row.Url.Trim(), _queue);
+        if (canceled) return; // 用户关闭弹窗，不提示
         if (!added)
         {
             StatusText.Text = "该链接已在下载管理中";
+            try { EncryptedLogger.Log("WARN", "固件搜索-加入下载", "链接已在任务列表"); } catch { }
             return;
         }
         StatusText.Text = "已添加到下载管理";
+        try { EncryptedLogger.Log("INFO", "固件搜索-加入下载结果", "added=true"); } catch { }
         (App.MainWindowInstance as MainWindow)?.GoToDownloads();
     }
 
@@ -480,12 +523,13 @@ public sealed partial class LinksPage : Page
         Clipboard.SetContent(dp);
     }
 
-    private void OnCopyMirror(object sender, RoutedEventArgs e)
+    /// <summary>行内复制：点直链行尾的复制按钮，复制该行 URL（悬停 tooltip 同步显示完整 URL）。</summary>
+    private void OnCopyMirrorRow(object sender, RoutedEventArgs e)
     {
-        if (MirrorList.SelectedItem is not string url || url.Trim().Length == 0) return;
-        CopyToClipboard(url.Trim());
+        if ((sender as FrameworkElement)?.DataContext is not MirrorRow row || row.Url.Trim().Length == 0) return;
+        CopyToClipboard(row.Url.Trim());
         StatusText.Text = "已复制直链";
-        Logs.Log("ok", $"[+] 已复制直链: {url.Trim()}");
+        Logs.Log("ok", $"[+] 已复制直链: {row.Url.Trim()}");
     }
 
     private void OnVersionFilterChanged(object sender, SelectionChangedEventArgs e)

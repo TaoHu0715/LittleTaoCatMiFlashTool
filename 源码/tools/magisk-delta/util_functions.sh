@@ -2,8 +2,18 @@
 # Magisk General Utility Functions
 ############################################
 
-MAGISK_VER='31.0-kitsune'
+MAGISK_VER='0.1.0-dev-kitsune.5869bd7f'
 MAGISK_VER_CODE=31000
+KITSUNE_APP_VERSION_CODE=31024
+KITSUNE_PRODUCT_VERSION='0.1.0-dev'
+KITSUNE_SOURCE_COMMIT='5869bd7f9612e1f07e7ec07420afb8f11b868cf6'
+KITSUNE_SOURCE_DIRTY=false
+KITSUNE_UPSTREAM_BASE='96221b69fae9910b1c0c75c2f92a4ebb2c2dc698'
+KITSUNE_UPSTREAM_VERSION='31.0'
+KITSUNE_CHANNEL='next-system-experimental'
+KITSUNE_PROTOCOL_VERSION=1
+KITSUNE_BUILD_ID='d7a4dff985cd5e51cf86378f7ef8dabe02905a806908504ea67d80f17c826713'
+KITSUNE_CAPABILITIES='kitsune.boot-completed.v1 kitsune.build-info.v1 kitsune.early-mount.v2 kitsune.hide.v1 kitsune.module-root.v2 kitsune.su-consent.v1 kitsune.system-mode.direct.v1 kitsune.system-mode.transaction.v1 kitsune.zygisk-provider.v1'
 
 ###################
 # Global Variables
@@ -14,10 +24,6 @@ MAGISK_VER_CODE=31000
 
 # The path to store temporary files that don't need to persist
 # TMPDIR=
-
-# The path to store files that can be persisted (non-volatile storage)
-# Any modification to this variable should go through the function `set_nvbase`
-# NVBASE=
 
 # The non-volatile path where magisk executables are stored
 # MAGISKBIN=
@@ -85,11 +91,6 @@ abort() {
   exit 1
 }
 
-set_nvbase() {
-  NVBASE="$1"
-  MAGISKBIN="$1/magisk"
-}
-
 print_title() {
   local len line1len line2len bar
   line1len=$(echo -n $1 | wc -c)
@@ -152,22 +153,19 @@ ensure_bb() {
 
   export ASH_STANDALONE=1
 
-  # Find our current arguments
-  # Run in busybox environment to ensure consistent results
-  # /proc/<pid>/cmdline shall be <interpreter> <script> <arguments...>
-  local cmds="$($bb sh -c "
-  for arg in \$(tr '\0' '\n' < /proc/$$/cmdline); do
-    if [ -z \"\$cmds\" ]; then
-      # Skip the first argument as we want to change the interpreter
-      cmds=\"sh\"
-    else
-      cmds=\"\$cmds '\$arg'\"
-    fi
-  done
-  echo \$cmds")"
-
-  # Re-exec our script
-  echo $cmds | $bb xargs $bb
+  # Read the original NUL-delimited arguments in BusyBox, replacing only
+  # the interpreter. Keep this parent alive until its cmdline is read.
+  "$bb" sh -c '
+    bb=$1
+    {
+      IFS= read -r -d "" arg
+      set --
+      while IFS= read -r -d "" arg; do
+        set -- "$@" "$arg"
+      done
+    } < /proc/$2/cmdline
+    exec "$bb" sh "$@"
+  ' sh "$bb" "$$"
   exit
 }
 
@@ -217,7 +215,7 @@ find_block() {
   for BLOCK in "$@"; do
     DEVICE=$(find /dev/block \( -type b -o -type c -o -type l \) -iname $BLOCK | head -n 1) 2>/dev/null
     if [ ! -z $DEVICE ]; then
-      readlink -f $DEVICE
+      echo $DEVICE
       return 0
     fi
   done
@@ -236,7 +234,7 @@ find_block() {
   for DEV in "$@"; do
     DEVICE=$(find /dev \( -type b -o -type c -o -type l \) -maxdepth 1 -iname $DEV | head -n 1) 2>/dev/null
     if [ ! -z $DEVICE ]; then
-      readlink -f $DEVICE
+      echo $DEVICE
       return 0
     fi
   done
@@ -335,7 +333,7 @@ mount_partitions() {
 
 # After calling this method, the following variables will be set:
 # ISENCRYPTED, PATCHVBMETAFLAG,
-# KEEPVERITY, KEEPFORCEENCRYPT, RECOVERYMODE
+# KEEPVERITY, KEEPFORCEENCRYPT, RECOVERYMODE, VENDORBOOT
 get_flags() {
   if grep ' /data ' /proc/mounts | grep -q 'dm-'; then
     ISENCRYPTED=true
@@ -358,6 +356,7 @@ get_flags() {
   getvar KEEPVERITY
   getvar KEEPFORCEENCRYPT
   getvar RECOVERYMODE
+  getvar VENDORBOOT
   if [ -z $KEEPVERITY ]; then
     if $SYSTEM_AS_ROOT; then
       KEEPVERITY=true
@@ -375,16 +374,35 @@ get_flags() {
     fi
   fi
   [ -z $RECOVERYMODE ] && RECOVERYMODE=false
+  [ -z $VENDORBOOT ] && VENDORBOOT=false
 }
 
+# Returns whether the device is GKI 13+
+is_gt_gki_13() {
+  [ "$(uname -r | cut -d. -f1)" -ge 5 ] && uname -r | grep -Evq "android12-|^5\.4"
+}
+
+# Require RECOVERYMODE, VENDORBOOT, SLOT to be set.
+# After calling this method, BOOTIMAGE will be set.
 find_boot_image() {
   BOOTIMAGE=
-  if $RECOVERYMODE; then
-    BOOTIMAGE=$(find_block "recovery_ramdisk$SLOT" "recovery$SLOT" "sos")
-  elif [ ! -z $SLOT ]; then
-    BOOTIMAGE=$(find_block "ramdisk$SLOT" "recovery_ramdisk$SLOT" "init_boot$SLOT" "boot$SLOT")
+  if $VENDORBOOT; then
+    BOOTIMAGE="/dev/block/by-name/vendor_boot$SLOT"
+  elif $RECOVERYMODE; then
+    BOOTIMAGE=$(find_block "recovery$SLOT" "sos")
+  elif [ -e "/dev/block/by-name/init_boot$SLOT" ] && is_gt_gki_13; then
+    # init_boot is only used with GKI 13+. It is possible that some devices with init_boot
+    # partition still uses Android 12 GKI or previous kernels, so we need to explicitly detect that scenario.
+    BOOTIMAGE="/dev/block/by-name/init_boot$SLOT"
+  elif [ -e "/dev/block/by-name/boot$SLOT" ]; then
+    # Standard location since AOSP Android 10+
+    BOOTIMAGE="/dev/block/by-name/boot$SLOT"
+  elif [ -n "$SLOT" ]; then
+    # Fallback for A/B devices running < Android 10
+    BOOTIMAGE=$(find_block "ramdisk$SLOT" "boot$SLOT")
   else
-    BOOTIMAGE=$(find_block ramdisk recovery_ramdisk kern-a android_boot kernel bootimg init_boot boot lnx boot_a)
+    # Fallback for all legacy and non-standard devices
+    BOOTIMAGE=$(find_block ramdisk kern-a android_boot kernel bootimg boot lnx boot_a)
   fi
   if [ -z $BOOTIMAGE ]; then
     # Lets see what fstabs tells me
@@ -492,11 +510,7 @@ remove_system_su() {
 api_level_arch_detect() {
   API=$(grep_get_prop ro.build.version.sdk)
   ABI=$(grep_get_prop ro.product.cpu.abi)
-  if [ "$ABI" = "x86" ]; then
-    ARCH=x86
-    ABI32=x86
-    IS64BIT=false
-  elif [ "$ABI" = "arm64-v8a" ]; then
+  if [ "$ABI" = "arm64-v8a" ]; then
     ARCH=arm64
     ABI32=armeabi-v7a
     IS64BIT=true
@@ -504,11 +518,18 @@ api_level_arch_detect() {
     ARCH=x64
     ABI32=x86
     IS64BIT=true
-  else
+  elif [ "$ABI" = "armeabi-v7a" ]; then
     ARCH=arm
-    ABI=armeabi-v7a
     ABI32=armeabi-v7a
     IS64BIT=false
+  elif [ "$ABI" = "x86" ]; then
+    ARCH=x86
+    ABI32=x86
+    IS64BIT=false
+  elif [ "$ABI" = "riscv64" ]; then
+    ARCH=riscv64
+    ABI32=riscv32
+    IS64BIT=true
   fi
 }
 
@@ -522,13 +543,13 @@ check_data() {
     $DATA && [ -d /data/adb ] && touch /data/adb/.rw && rm /data/adb/.rw && DATA_DE=true
     $DATA_DE && [ -d /data/adb/magisk ] || mkdir /data/adb/magisk || DATA_DE=false
   fi
-  set_nvbase "/data"
-  $DATA || set_nvbase "/cache/data_adb"
-  $DATA_DE && set_nvbase "/data/adb"
+  MAGISKBIN="/data/magisk"
+  $DATA || MAGISKBIN="/cache/data_adb/magisk"
+  $DATA_DE && MAGISKBIN="/data/adb/magisk"
 }
 
 run_migrations() {
-  local LOCSHA1
+  local SHA1
   local TARGET
   # Legacy app installation
   local BACKUP=$MAGISKBIN/stock_boot*.gz
@@ -540,54 +561,192 @@ run_migrations() {
   # Legacy backup
   for gz in /data/stock_boot*.gz; do
     [ -f $gz ] || break
-    LOCSHA1=$(basename $gz | sed -e 's/stock_boot_//' -e 's/.img.gz//')
-    [ -z $LOCSHA1 ] && break
-    mkdir /data/magisk_backup_${LOCSHA1} 2>/dev/null
-    mv $gz /data/magisk_backup_${LOCSHA1}/boot.img.gz
+    SHA1=$(basename $gz | sed -e 's/stock_boot_//' -e 's/.img.gz//')
+    [ -z $SHA1 ] && break
+    mkdir /data/magisk_backup_${SHA1} 2>/dev/null
+    mv $gz /data/magisk_backup_${SHA1}/boot.img.gz
   done
 
   # Stock backups
-  LOCSHA1=$SHA1
+  SHA1=
   for name in boot dtb dtbo dtbs; do
     BACKUP=$MAGISKBIN/stock_${name}.img
     [ -f $BACKUP ] || continue
     if [ $name = 'boot' ]; then
-      LOCSHA1=$($MAGISKBIN/magiskboot sha1 $BACKUP)
-      mkdir /data/magisk_backup_${LOCSHA1} 2>/dev/null
+      SHA1=$($MAGISKBIN/magiskboot sha1 $BACKUP)
+      mkdir /data/magisk_backup_${SHA1} 2>/dev/null
     fi
-    TARGET=/data/magisk_backup_${LOCSHA1}/${name}.img
+    [ -z $SHA1 ] && break
+    TARGET=/data/magisk_backup_${SHA1}/${name}.img
     cp $BACKUP $TARGET
     rm -f $BACKUP
     gzip -9f $TARGET
   done
+
+  copy_preinit_files
 }
 
-copy_preinit_files() {
-  local PREINITDIR=$(magisk --path)/.magisk/preinit
-  if ! grep -q " $PREINITDIR " /proc/mounts; then
-    ui_print "- Unable to find preinit dir"
-    return 1
+copy_preinit_files() (
+  # customize.sh may change IFS. Budget and df output contain space-separated
+  # numeric fields; parse them independently of the module's shell settings.
+  local IFS=' '
+  # Serialize manager toggles and installers. A crash releases the descriptor;
+  # a directory lock would strand future refreshes after SIGKILL or power loss.
+  local PREINITDIR=$MAGISKTMP/.magisk/preinit
+  if [ ! -d "$PREINITDIR" ] && grep -qxF 'SYSTEMMODE=true' /data/adb/magisk/config 2>/dev/null; then
+    # The managed launcher already runs after /data is available. This file is
+    # in its existing transaction contract; it is not raw pre-init storage.
+    PREINITDIR=/data/adb
   fi
-
-  if ! grep -q "/adb/modules $PREINITDIR " /proc/self/mountinfo; then
-    rm -rf $PREINITDIR/*
+  [ -d "$PREINITDIR" ] || { ui_print "- Unable to find preinit dir"; return 1; }
+  umask 077
+  local EARLY=false STATE="$MAGISKTMP/.magisk/module-policy" POLICY=
+  if [ "$(cat "$MAGISKTMP/.magisk/early-mount-api" 2>/dev/null)" = 2 ]; then
+    [ -L "$PREINITDIR" ] || { ui_print "! Pre-init storage is not mapped"; return 1; }
+    EARLY=true
+    STATE="$PREINITDIR/kitsune-v2"
   fi
-
-  # Copy all enabled sepolicy.rule
-  for d in $NVBASE/modules*/*; do
-    r="${d}/sepolicy.rule"
-    e="${d}/early-mount"
-    local MODDIR=$d
-    [ -d $MODDIR ] || continue
-    [ -f $MODDIR/disable ] && continue
-    [ -f $MODDIR/remove ] && continue
-    [ -f $MODDIR/update ] && continue
-    local MODNAME=${MODDIR##*/}
-    mkdir -p "$PREINITDIR/$MODNAME"
-    [ -f "$r" ] && cp -f $r $PREINITDIR/$MODNAME/sepolicy.rule
-    [ -d "$e" ] && cp -afc $e $PREINITDIR/$MODNAME/early-mount
+  [ ! -L "$STATE" ] || return 1
+  mkdir -p "$STATE" || return 1
+  exec 9>"$STATE/lock" || return 1
+  flock -x 9 || return 1
+  local CURRENT= PREVIOUS= generation
+  if $EARLY; then
+    [ ! -e "$STATE/current" ] || [ -L "$STATE/current" ] || return 1
+    [ ! -e "$STATE/previous" ] || [ -L "$STATE/previous" ] || return 1
+    CURRENT=$(readlink "$STATE/current") || CURRENT=
+    PREVIOUS=$(readlink "$STATE/previous") || PREVIOUS=
+    for generation in "$CURRENT" "$PREVIOUS"; do
+      case "$generation" in ""|gen.????????) ;; *) return 1 ;; esac
+      case "$generation" in *[!a-zA-Z0-9.]*) return 1 ;; esac
+      [ -z "$generation" ] || { [ -d "$STATE/$generation" ] && [ ! -L "$STATE/$generation" ]; } || return 1
+    done
+    # Only unpublished generations are garbage. Keep both complete recovery
+    # points, including after a writer was killed while copying its payload.
+    for generation in "$STATE"/gen.????????; do
+      [ "${generation##*/}" = "$CURRENT" ] || [ "${generation##*/}" = "$PREVIOUS" ] ||
+        rm -rf "$generation" || return 1
+    done
+  fi
+  local STAGE=
+  trap 'rm -rf "$STAGE"; rm -f "$POLICY" "$STATE/link.$$" "$PREINITDIR/.policy.$$"' EXIT
+  # A failed refresh must never resurrect a just-disabled module/policy. System
+  # Mode owns only sepolicy.rule, so keep its working state in the runtime tmpfs.
+  if $EARLY; then
+    touch "$STATE/disabled" && sync -f "$STATE" || return 1
+  else
+    POLICY=$(mktemp "$PREINITDIR/.policy.XXXXXXXX") || return 1
+    sync -f "$POLICY" && mv -Tf "$POLICY" "$PREINITDIR/sepolicy.rule" || return 1
+    sync -f "$PREINITDIR" || return 1
+  fi
+  # Account for logical file sizes (including sparse files) and directory
+  # metadata before allocating a persistent generation. Leave room for Android
+  # even if power loss strands the entire new staging tree.
+  local sizes totals bytes entries space total free needed reserve d id live
+  sizes=$(
+    for d in /data/adb/modules/* /data/adb/modules_update/*; do
+      [ -d "$d" ] && [ ! -L "$d" ] || continue
+      id=${d##*/}
+      case "$id" in .*|*[!a-zA-Z0-9._-]*) continue ;; esac
+      live=/data/adb/modules/$id
+      [ ! -e "$live/disable" ] && [ ! -e "$live/remove" ] || continue
+      [ ! -e "$d/disable" ] && [ ! -e "$d/remove" ] || continue
+      [ "$d" != "$live" ] || [ ! -d "/data/adb/modules_update/$id" ] || continue
+      [ ! -f "$d/sepolicy.rule" ] || stat -c %s "$d/sepolicy.rule" || exit 1
+      if $EARLY && [ -d "$d/early-mount" ] && [ ! -L "$d/early-mount" ]; then
+        find "$d/early-mount" -exec stat -c %s '{}' ';' || exit 1
+        stat -c %s "$d/module.prop" || exit 1
+      fi
+    done
+    if $EARLY && [ -d /data/adb/early-mount.d ] && [ ! -L /data/adb/early-mount.d ] &&
+       [ ! -e /data/adb/early-mount.d/disable ]; then
+      find /data/adb/early-mount.d -exec stat -c %s '{}' ';' || exit 1
+    fi
+  ) || return 1
+  totals=$(printf '%s\n' "$sizes" | awk 'NF { if ($0 !~ /^[0-9]+$/) exit 1; size += $1; count++ }
+    END { printf "%.0f %d\n", size, count }') || return 1
+  set -- $totals
+  bytes=$1 entries=$2
+  [ "$bytes" -le 33554432 ] && [ "$entries" -le 4096 ] || {
+    ui_print "! Pre-init input exceeds the snapshot budget"; return 1;
+  }
+  space=$(df -Pk "$PREINITDIR" | awk 'NR == 2 { print $2, $4 }') || return 1
+  set -- $space
+  [ "$#" = 2 ] || return 1
+  total=$1 free=$2
+  case "$total:$free" in *[!0-9:]*) return 1 ;; esac
+  reserve=$((total / 4))
+  [ "$reserve" -le 16384 ] || reserve=16384
+  [ "$reserve" -ge 1024 ] || reserve=1024
+  needed=$(((bytes + 1023) / 1024 + (entries + 32) * 8))
+  [ "$free" -ge $((needed * 2 + reserve)) ] || {
+    ui_print "! Insufficient pre-init space; the previous snapshot is preserved"; return 1;
+  }
+  STAGE=$(mktemp -d "$STATE/gen.XXXXXXXX") || return 1
+  mkdir "$STAGE/modules" || return 1
+  printf '2\n' > "$STAGE/version" || return 1
+  : > "$STAGE/sepolicy.rule" || return 1
+  local d id live
+  for d in /data/adb/modules/* /data/adb/modules_update/*; do
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    id=${d##*/}
+    case "$id" in .*|*[!a-zA-Z0-9._-]*) continue ;; esac
+    live=/data/adb/modules/$id
+    [ ! -e "$live/disable" ] && [ ! -e "$live/remove" ] || continue
+    [ ! -e "$d/disable" ] && [ ! -e "$d/remove" ] || continue
+    # An installed module is superseded only by a completely published update.
+    [ "$d" != "$live" ] || [ ! -d "/data/adb/modules_update/$id" ] || continue
+    if [ -f "$d/sepolicy.rule" ] && [ ! -L "$d/sepolicy.rule" ]; then
+      cat "$d/sepolicy.rule" >> "$STAGE/sepolicy.rule" || return 1
+      printf '\n' >> "$STAGE/sepolicy.rule" || return 1
+    fi
+    if $EARLY && [ -d "$d/early-mount" ] && [ ! -L "$d/early-mount" ]; then
+      [ -z "$(find "$d/early-mount" ! -type f ! -type d -print)" ] || {
+        ui_print "! $id: early-mount v2 requires regular files and directories"
+        return 1
+      }
+      mkdir "$STAGE/modules/$id" || return 1
+      cp -af "$d/early-mount" "$STAGE/modules/$id/" || return 1
+      cp "$d/module.prop" "$STAGE/modules/$id/" || return 1
+    fi
   done
-}
+  if ! $EARLY; then
+    POLICY=$(mktemp "$PREINITDIR/.policy.XXXXXXXX") || return 1
+    cat "$STAGE/sepolicy.rule" > "$POLICY" || return 1
+    sync -f "$POLICY" && mv -Tf "$POLICY" "$PREINITDIR/sepolicy.rule" || return 1
+    sync -f "$PREINITDIR" || return 1
+    return 0
+  fi
+  if [ -d /data/adb/early-mount.d ] && [ ! -L /data/adb/early-mount.d ] &&
+     [ ! -e /data/adb/early-mount.d/disable ]; then
+    [ -z "$(find /data/adb/early-mount.d ! -type f ! -type d -print)" ] || return 1
+    cp -af /data/adb/early-mount.d "$STAGE/global" || return 1
+  fi
+  # Every payload is durable before the one-name publication. Interrupted copies
+  # are unreachable; the prior complete generation remains available for recovery.
+  (cd "$STAGE" && find . -type f ! -path ./manifest -exec sha256sum '{}' ';' > manifest) || return 1
+  sync -f "$STAGE" || return 1
+  local OLD=$CURRENT
+  if [ -n "$OLD" ]; then
+    ln -s "$OLD" "$STATE/link.$$" || return 1
+    mv -Tf "$STATE/link.$$" "$STATE/previous" || return 1
+  fi
+  ln -s "${STAGE##*/}" "$STATE/link.$$" || return 1
+  mv -Tf "$STATE/link.$$" "$STATE/current" || return 1
+  STAGE=
+  sync -f "$STATE" || return 1
+  ln -s kitsune-v2/current/sepolicy.rule "$PREINITDIR/.policy.$$" || return 1
+  mv -Tf "$PREINITDIR/.policy.$$" "$PREINITDIR/sepolicy.rule" || return 1
+  sync -f "$PREINITDIR" || return 1
+  rm -f "$STATE/disabled" || return 1
+  sync -f "$STATE" || return 1
+  # Retain one previous generation. Only our own generation names are eligible.
+  local CURRENT
+  CURRENT=$(readlink "$STATE/current")
+  for d in "$STATE"/gen.*; do
+    [ "${d##*/}" = "$CURRENT" ] || [ "${d##*/}" = "$OLD" ] || rm -rf "$d"
+  done
+)
 
 #################
 # Module Related
@@ -624,12 +783,21 @@ is_legacy_script() {
   return $?
 }
 
+# $1 = MODPATH
+set_default_perm() {
+  set_perm_recursive $1 0 0 0755 0644
+  set_perm_recursive $1/system/bin 0 2000 0755 0755
+  set_perm_recursive $1/system/xbin 0 2000 0755 0755
+  set_perm_recursive $1/system/system_ext/bin 0 2000 0755 0755
+  set_perm_recursive $1/system/vendor/bin 0 2000 0755 0755 u:object_r:vendor_file:s0
+}
+
 # Require OUTFD, ZIPFILE to be set
 install_module() {
-  rm -rf $TMPDIR
-  mkdir -p $TMPDIR
-  chcon u:object_r:system_file:s0 $TMPDIR
-  cd $TMPDIR
+  local TMPDIR
+  TMPDIR=$(mktemp -d /dev/kitsune-install.XXXXXXXX) || return 1
+  chcon u:object_r:system_file:s0 "$TMPDIR"
+  cd "$TMPDIR" || return 1
 
   setup_flashable
   mount_partitions
@@ -644,19 +812,30 @@ install_module() {
 
   # Extract prop file
   unzip -o "$ZIPFILE" module.prop -d $TMPDIR >&2
-  [ ! -f $TMPDIR/module.prop ] && abort "! Unable to extract zip file!"
+  [ ! -f $TMPDIR/module.prop ] && abort "! This zip is not a Magisk module!"
 
   local MODDIRNAME=modules
   $BOOTMODE && MODDIRNAME=modules_update
-  local MODULEROOT=$NVBASE/$MODDIRNAME
+  local MODULEROOT=/data/adb/$MODDIRNAME
   MODID=$(grep_prop id $TMPDIR/module.prop)
   MODNAME=$(grep_prop name $TMPDIR/module.prop)
   MODAUTH=$(grep_prop author $TMPDIR/module.prop)
-  MODPATH=$MODULEROOT/$MODID
-
-  # Create mod paths
-  rm -rf $MODPATH
-  mkdir -p $MODPATH
+  case "$MODID" in
+    ""|.*|*[!a-zA-Z0-9._-]*) abort "! Invalid module ID" ;;
+  esac
+  mkdir -p "$MODULEROOT" || abort "! Cannot create module directory"
+  exec 8>/data/adb/.module-install.lock || abort "! Cannot lock module installation"
+  flock -x 8 || abort "! Cannot lock module installation"
+  local FINALPATH=$MODULEROOT/$MODID
+  local PREVIOUS=$MODULEROOT/.previous-$MODID
+  # Recover an interrupted publication before starting another install.
+  if [ -d "$PREVIOUS" ] && [ ! -e "$FINALPATH" ]; then
+    mv -T "$PREVIOUS" "$FINALPATH" || abort "! Cannot recover previous module"
+  fi
+  MODPATH=$(mktemp -d "$MODULEROOT/.staging-$MODID.XXXXXXXX") || abort "! Cannot stage module"
+  local INSTALL_STAGE=$MODPATH
+  trap 'rm -rf "$INSTALL_STAGE" "$TMPDIR"' EXIT
+  chcon u:object_r:system_file:s0 "$MODPATH"
 
   if is_legacy_script; then
     unzip -oj "$ZIPFILE" module.prop install.sh uninstall.sh 'common/*' -d $TMPDIR >&2
@@ -686,13 +865,7 @@ install_module() {
     if ! grep -q '^SKIPUNZIP=1$' $MODPATH/customize.sh 2>/dev/null; then
       ui_print "- Extracting module files"
       unzip -o "$ZIPFILE" -x 'META-INF/*' -d $MODPATH >&2
-
-      # Default permissions
-      set_perm_recursive $MODPATH 0 0 0755 0644
-      set_perm_recursive $MODPATH/system/bin 0 2000 0755 0755
-      set_perm_recursive $MODPATH/system/xbin 0 2000 0755 0755
-      set_perm_recursive $MODPATH/system/system_ext/bin 0 2000 0755 0755
-      set_perm_recursive $MODPATH/system/vendor/bin 0 2000 0755 0755 u:object_r:vendor_file:s0
+      set_default_perm $MODPATH
     fi
 
     # Load customization script
@@ -707,22 +880,51 @@ install_module() {
 
   for TARGET in $REMOVE; do
     ui_print "- Remove target: $TARGET"
+    mkdir -p $(dirname $MODPATH$TARGET) 2>/dev/null
     mknod $MODPATH$TARGET c 0 0
   done
 
-  if $BOOTMODE; then
-    # Update info for Magisk app
-    mktouch $NVBASE/modules/$MODID/update
-    rm -rf $NVBASE/modules/$MODID/remove 2>/dev/null
-    rm -rf $NVBASE/modules/$MODID/disable 2>/dev/null
-    cp -af $MODPATH/module.prop $NVBASE/modules/$MODID/module.prop
+  if [ -d "$MODPATH/early-mount" ] && ! magisk --early-mount-status >/dev/null 2>&1; then
+    abort "! Early mounting is unavailable on this boot route"
+  fi
+  if [ -d "$MODPATH/early-mount" ] || [ -d "$FINALPATH/early-mount" ] ||
+     [ -d "/data/adb/modules/$MODID/early-mount" ]; then
+    # Inhibit the old early plan before making a different ordinary version
+    # pending. A failed refresh leaves a recoverable safe-mode boundary.
+    (
+      umask 077
+      state=$MAGISKTMP/.magisk/preinit/kitsune-v2
+      [ ! -L "$state" ] && mkdir -p "$state" || exit 1
+      exec 9>"$state/lock" || exit 1
+      flock -x 9 && touch "$state/disabled" && sync -f "$state"
+    ) || abort "! Cannot inhibit the previous early snapshot"
   fi
 
-  # Copy over custom sepolicy rules
-  if [ -f $MODPATH/sepolicy.rule ] || [ -d $MODPATH/early-mount ]; then
-    ui_print "- Installing custom sepolicy rules, early-mount files"
-    copy_preinit_files
+  # Publish only after extraction and customization completed successfully.
+  # A process death before this rename cannot expose an incomplete new module.
+  sync -f "$MODPATH" || abort "! Cannot sync module"
+  rm -rf "$PREVIOUS"
+  if [ -e "$FINALPATH" ]; then
+    mv -T "$FINALPATH" "$PREVIOUS" || abort "! Cannot preserve previous module"
+    sync -f "$MODULEROOT" || abort "! Cannot sync previous module"
   fi
+  if ! mv -T "$MODPATH" "$FINALPATH"; then
+    [ ! -e "$PREVIOUS" ] || mv -T "$PREVIOUS" "$FINALPATH"
+    abort "! Cannot publish module"
+  fi
+  MODPATH=$FINALPATH
+  sync -f "$MODULEROOT" || abort "! Cannot sync module publication"
+  rm -rf "$PREVIOUS"
+
+  if $BOOTMODE; then
+    # Update info for Magisk app
+    mktouch /data/adb/modules/$MODID/update
+    rm -rf /data/adb/modules/$MODID/remove 2>/dev/null
+    cp -af $MODPATH/module.prop /data/adb/modules/$MODID/module.prop
+  fi
+
+  # Removing rules or early files in an update also invalidates the old snapshot.
+  copy_preinit_files || ui_print "! Pre-init refresh failed; early modules remain disabled"
 
   # Remove stuff that doesn't belong to modules and clean up any empty directories
   rm -rf \
@@ -734,53 +936,9 @@ install_module() {
   $BOOTMODE || recovery_cleanup
   rm -rf $TMPDIR
 
+  trap - EXIT
+  exec 8>&-
   ui_print "- Done"
-}
-
-# Magisk Delta
-
-is_rootfs(){
-    local root_blkid="$(mountpoint -d /)"
-    if ! $BOOTMODE && [ -d /system_root ] && mountpoint /system_root; then
-        return 1
-    fi
-    mnt_type="$(head -1 /proc/self/mountinfo | awk '{ printf $9 }')"
-    if $BOOTMODE && [ "$mnt_type" == "rootfs" -o "$mnt_type" == "tmpfs" ]; then
-        return 0
-    fi
-    return 1
-}
-
-mkblknode(){
-    local blk_mm="$(mountpoint -d "$2" | sed "s/:/ /g")"
-    mknod "$1" -m 666 b $blk_mm
-}
-
-warn_system_ro(){
-    ui_print "! System partition is read-only"
-    return 1
-}
-
-remount_check(){
-    local mode="$1"
-    local part="$(realpath "$2")"
-    local ignore_not_exist="$3"
-    local i
-    if ! grep -q " $part " /proc/mounts && [ ! -z "$ignore_not_exist" ]; then
-        return "$ignore_not_exist"
-    fi
-    mount -o "$mode,remount" "$part"
-    local IFS=$'\t\n ,'
-    for i in $(cat /proc/mounts | grep " $part " | awk '{ print $4 }'); do
-        test "$i" == "$mode" && return 0
-    done
-    return 1
-}
-
-force_bind_mount(){
-    mount -o bind,private "$1" "$2"
-    mount -o rw,remount "$2"
-    remount_check rw "$2" || warn_system_ro
 }
 
 ##########
@@ -793,4 +951,4 @@ force_bind_mount(){
 [ -z $BOOTMODE ] && BOOTMODE=false
 
 TMPDIR=/dev/tmp
-set_nvbase "/data/adb"
+MAGISKBIN="/data/adb/magisk"

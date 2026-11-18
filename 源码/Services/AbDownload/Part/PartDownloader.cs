@@ -1,3 +1,10 @@
+// ------------------------------------------------------------------
+// Ported from AB Download Manager (https://github.com/amir1376/ab-download-manager)
+// Copyright (c) amir1376. Licensed under the Apache License, Version 2.0.
+// Modified: ported from Kotlin to C# and adapted for RomExtractor.
+// See THIRD-PARTY-NOTICES.md and Services/AbDownload/NOTICE.md.
+// ------------------------------------------------------------------
+
 using RomExtractor.AbDownload.Destination;
 using RomExtractor.AbDownload.Exceptions;
 
@@ -43,14 +50,17 @@ public abstract class PartDownloader<TPart> where TPart : IDownloadPart
 
     public void Start()
     {
+        CancellationToken ct;
         lock (this)
         {
             if (_active) return;
             StopRequested = false;
             _active = true;
+            _lastProgressTicks = Environment.TickCount64;
+            // CTS 创建放进锁内：否则 Stop() 可能恰在赋值前后取消到旧/空实例
+            _cts = new CancellationTokenSource();
+            ct = _cts.Token;
         }
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
         _ = Task.Run(() => RunLoopAsync(ct));
     }
 
@@ -69,6 +79,20 @@ public abstract class PartDownloader<TPart> where TPart : IDownloadPart
     }
 
     public bool Injured() => HaveTooManyErrors() || _lastCriticalException is not null;
+
+    // ==================== 僵尸连接检测 ====================
+    // HttpClient.Timeout 只覆盖到响应头（ResponseHeadersRead），正文 ReadAsync 没有任何超时：
+    // TCP 静默断开（NAT 过期/CDN 掐线不发 RST）会让本段永久悬挂 —— 段不完成、槽位被占死，
+    // 其余已下完的线程全部闲置。看门狗按「多少毫秒没有任何字节流动」判定僵尸并踢掉重连。
+
+    private long _lastProgressTicks = Environment.TickCount64;
+
+    /// <summary>记录一次数据流动（每收到一批字节调用）。</summary>
+    public void MarkProgress() => Interlocked.Exchange(ref _lastProgressTicks, Environment.TickCount64);
+
+    /// <summary>仍在运行但已超过 stallMs 毫秒没有任何数据流动 → 僵尸连接。</summary>
+    public bool Stalled(int stallMs) =>
+        _active && Environment.TickCount64 - Interlocked.Read(ref _lastProgressTicks) > stallMs;
 
     private bool HaveTooManyErrors() => Tries >= PartDownloaderConst.PartMaxTries;
 
@@ -100,10 +124,25 @@ public abstract class PartDownloader<TPart> where TPart : IDownloadPart
                 {
                     completed = await DownloadOnceAsync(ct).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested || StopRequested)
                 {
+                    // 用户取消/暂停：正常退出
                     OnCanceled(new OperationCanceledException());
                     break;
+                }
+                catch (OperationCanceledException oce) when (!ct.IsCancellationRequested && !StopRequested)
+                {
+                    // HttpClient.Timeout 到点抛 TaskCanceledException：这不是用户取消，
+                    // 按网络错误计入重试。此前被当取消静默吞掉后会无限重连且永不报错。
+                    Tries++;
+                    OnCanceled(new IOException("下载连接超时（HttpClient Timeout），自动重试", oce));
+                    if (HaveTooManyErrors())
+                    {
+                        ICantRetryAnymore(new PartTooManyErrorException(Part,
+                            _lastException ?? new Exception("download connection timeout")));
+                        break;
+                    }
+                    continue;
                 }
                 catch (Exception e)
                 {

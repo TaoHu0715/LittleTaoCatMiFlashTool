@@ -37,6 +37,8 @@ public sealed partial class AbkPage : Page
         "RomExtractor", "abk_artifacts");
 
     private bool _loadingSettings;
+    // 加载完成前禁写设置文件：构造/Loaded 里的默认赋值都会触发保存，会把用户上次保存的设置覆盖成默认值
+    private bool _settingsLoaded;
     /// <summary>模块缓存恢复/刷新重建进行中：此期间的勾选回调不允许写缓存（_modules 尚不完整，写入=截断缓存）。</summary>
     private bool _restoringModules;
     private bool _kernelTouched;
@@ -47,6 +49,12 @@ public sealed partial class AbkPage : Page
     private HttpClient? _client;
     private string _login = "";
     private GhRun? _currentRun;
+    // 产物上下文：「构建产物」页选中的已完成构建（与运行页跟踪的 _currentRun 分开）
+    private GhRun? _artifactRun;
+    // 上次刷新运行列表的时间（切页签 15 秒内不重复拉）
+    private DateTimeOffset _lastRunsRefresh;
+    /// <summary>产物操作（加载产物/产物目录/产物页日志）的目标 run：优先产物页选中；轮询完成时指向刚完成的 run。</summary>
+    private GhRun? ArtifactRun => _artifactRun ?? (_currentRun is { Status: "completed" } ? _currentRun : null);
     private string _artifactsDir = "";
     private string _liveJobUrl = "";
     private readonly List<KmiEntry> _kmiDb = new();
@@ -153,15 +161,27 @@ public sealed partial class AbkPage : Page
     protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        // 看门狗与轮询定时器在 Unloaded 时停了；切回来必须重启，否则切页一次后全部永久失效
+        if (_hangWatchdog is null) StartHangWatchdog();
+        if (!_timerRunning)
+        {
+            _timerRunning = true;
+            _timer.Start();
+        }
         if (_autoLoginStarted) return;
         _autoLoginStarted = true;
         _ = AutoLoginAsync();
     }
 
+    private bool _timerRunning;
+
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         CancelPoll();
+        // 卸载同样要取消详情请求：它的 continuation 会把大文本塞进已切换/卸载的控件，触发 DirectUI 布局崩溃
+        CancelDetail();
         _timer.Stop();
+        _timerRunning = false;
         StopHangWatchdog();
     }
 
@@ -300,6 +320,8 @@ public sealed partial class AbkPage : Page
         {
             ForkBtn.Visibility = Visibility.Collapsed;
             SyncBtn.Visibility = Visibility.Collapsed;
+            if (WorkflowText is not null)
+                WorkflowText.Text = $"工作流 {CurrentWorkflowFile()}：登录后校验";
         }
     }
 
@@ -311,11 +333,16 @@ public sealed partial class AbkPage : Page
             var user = await GitHubService.GetUserAsync(_client, CancellationToken.None);
             if (user is null) throw new Exception("令牌无效");
             _login = user.Login;
+            GitHubAuth.ReportLoggedIn(user.Login); // 同步给全局登录通道（标题栏/更新卡片按钮）
             LoginText.Text = $"已登录: {user.Login}";
             Logs.Log("ok", $"[+] GitHub 登录成功: {user.Login}");
+            try { EncryptedLogger.Log("INFO", "ABK-登录", $"成功: {user.Login}"); } catch { }
             UpdateAuthUi();
             // 自动：检查 fork → 无则创建 → 落后则同步
             _ = AutoForkAndSyncAsync();
+            _ = RefreshWorkflowStateAsync();
+            // 登录后自动拉一次运行列表：进 ABK 页不必手动点「刷新运行」
+            _ = RefreshRunsAsync();
         }
         catch (Exception ex)
         {
@@ -325,6 +352,7 @@ public sealed partial class AbkPage : Page
             LoginText.Text = $"登录失败: {DescribeLoginError(ex)}";
             ForkText.Text = "";
             Logs.Log("err", $"[-] GitHub 登录失败: {DescribeLoginError(ex)}");
+            try { EncryptedLogger.Log("ERROR", "ABK-登录", $"失败: {DescribeLoginError(ex)}"); } catch { }
             UpdateAuthUi();
         }
         finally
@@ -356,7 +384,7 @@ public sealed partial class AbkPage : Page
                 || m.Contains("证书", StringComparison.OrdinalIgnoreCase)
                 || m.Contains("TLS", StringComparison.OrdinalIgnoreCase))
             {
-                sb.Append("。如为证书/SSL 报错：请检查系统时间是否正确，或打开上方「忽略证书错误」开关后重试（代理/抓包环境常见）");
+                sb.Append("。如为证书/SSL 报错：请检查系统时间是否正确，或在「网络」里打开「忽略证书」、填好代理后重试（代理/抓包环境常见）");
                 break;
             }
         }
@@ -371,18 +399,31 @@ public sealed partial class AbkPage : Page
     private static void Trace(string msg)
         => RomExtractor.Services.CrashLog.Write("TRACE", msg);
 
-    private void OnIgnoreCertToggled(object sender, RoutedEventArgs e)
+    /// <summary>把界面上的网络设置真正应用到 GitHubService（自定义代理 + 忽略证书）。</summary>
+    /// <param name="quiet">恢复已保存设置时用静默模式，不刷屏日志。</param>
+    private void ApplyNetworkSettings(bool quiet)
     {
-        // 已回归默认网络行为（与修复前能登录的版本一致），此开关暂不干预 HTTP 客户端
-        Logs.Log("info", "[*] 网络层已恢复默认（不再自定义代理/证书），如仍登录失败请检查系统网络/代理");
+        if (NetStateText is null || ProxyBox is null || IgnoreCertSw is null) return;
+        var err = GitHubService.ConfigureNetwork(ProxyBox.Text, IgnoreCertSw.IsOn);
+        if (err.Length > 0)
+        {
+            NetStateText.Text = "✗ " + err;
+            Logs.Log("err", $"[-] {err}");
+            return;
+        }
+        NetStateText.Text = "✓ " + GitHubService.NetworkDescription;
+        if (!quiet)
+        {
+            Logs.Log("info", $"[*] 网络已更新: {GitHubService.NetworkDescription}");
+            try { EncryptedLogger.Log("INFO", "ABK-网络设置", GitHubService.NetworkDescription); } catch { }
+        }
     }
 
+    private void OnIgnoreCertToggled(object sender, RoutedEventArgs e)
+        => ApplyNetworkSettings(quiet: true);
+
     private void OnApplyProxy(object sender, RoutedEventArgs e)
-    {
-        // 已回归默认网络行为：使用系统默认代理，此按钮暂不自定义代理
-        Logs.Log("info", "[*] 网络层已恢复默认：使用系统代理/直连（与修复前能登录的版本一致）");
-        ProxyBox.Text = "";
-    }
+        => ApplyNetworkSettings(quiet: false);
 
     private async void OnLoginDeviceFlow(object sender, RoutedEventArgs e)
     {
@@ -506,7 +547,7 @@ public sealed partial class AbkPage : Page
     private void OnClearToken(object sender, RoutedEventArgs e)
     {
         _deviceCts?.Cancel();
-        AbkStore.Clear();
+        GitHubAuth.Logout(); // 删令牌 + 清进程内 token + 广播，标题栏/更新卡片同步刷新
         TokenBox.Password = "";
         _client = null;
         _login = "";
@@ -653,16 +694,19 @@ public sealed partial class AbkPage : Page
             ForkBtn.IsEnabled = false;
             ForkText.Text = "fork 创建中…（GitHub 后台执行，约 1-5 分钟）";
             Logs.Log("info", "[*] 提交 fork 创建请求…");
+            try { EncryptedLogger.Log("INFO", "ABK-创建fork", "提交 fork 请求"); } catch { }
             await GitHubService.ForkAsync(_client, CancellationToken.None);
             Logs.Log("ok", "[+] fork 请求已提交");
+            try { EncryptedLogger.Log("INFO", "ABK-创建fork结果", "请求已提交"); } catch { }
             // 后台轮询直到 fork 就绪
             _ = WaitForkReadyAsync();
         }
         catch (Exception ex)
         {
             ForkBtn.IsEnabled = true;
-            ForkText.Text = $"fork 创建失败: {ex.Message}";
+            ForkText.Text = $"fork 创建失败: {ErrorText.Describe(ex)}";
             Logs.Log("err", $"[-] fork 创建失败: {ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "ABK-创建fork", ex.ToString()); } catch { }
         }
     }
 
@@ -703,6 +747,7 @@ public sealed partial class AbkPage : Page
         {
             SyncBtn.IsEnabled = false;
             Logs.Log("info", "[*] 同步上游 dev 分支…");
+            try { EncryptedLogger.Log("INFO", "ABK-同步上游", "开始同步 dev 分支"); } catch { }
             var (status, body) = await GitHubService.SyncUpstreamAsync(_client, _login, CancellationToken.None);
             if (status == 204)
             {
@@ -720,10 +765,12 @@ public sealed partial class AbkPage : Page
             {
                 Logs.Log("warn", $"[!] 同步返回 {status}: {body}");
             }
+            try { EncryptedLogger.Log(status is 200 or 201 or 204 ? "INFO" : "ERROR", "ABK-同步上游结果", $"status={status}, body={body}"); } catch { }
         }
         catch (Exception ex)
         {
             Logs.Log("err", $"[-] 同步失败: {ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "ABK-同步上游", ex.ToString()); } catch { }
         }
         finally
         {
@@ -772,7 +819,7 @@ public sealed partial class AbkPage : Page
         }
         catch (Exception ex)
         {
-            DetectText.Text = $"检测失败: {ex.Message}";
+            DetectText.Text = $"检测失败: {ErrorText.Describe(ex)}";
         }
         finally
         {
@@ -838,6 +885,58 @@ public sealed partial class AbkPage : Page
         OnePlusParamsPanel.Visibility = idx == 2 ? Visibility.Visible : Visibility.Collapsed;
         if (DetectBtn is not null) DetectBtn.Visibility = idx == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (DetectText is not null) DetectText.Visibility = idx == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (WorkflowText is null) return;
+        _ = RefreshWorkflowStateAsync();
+    }
+
+    /// <summary>当前模式对应的 workflow 文件名。</summary>
+    private string CurrentWorkflowFile()
+        => SourceModeBox?.SelectedIndex switch
+        {
+            1 => "kernel-source.yml",
+            2 => "oneplus-custom.yml",
+            _ => GitHubService.WorkflowFile
+        };
+
+    private CancellationTokenSource? _wfCts;
+
+    /// <summary>切换构建模式时，向上游确认这个 workflow 到底存不存在，
+    /// 把「界面上能选」和「真的能提交」区分开（LOS 模式上游就没这个工作流）。</summary>
+    private async Task RefreshWorkflowStateAsync()
+    {
+        _wfCts?.Cancel();
+        _wfCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _wfCts = cts;
+        var wf = CurrentWorkflowFile();
+        if (WorkflowText is null) return;
+        if (_client is null || _login.Length == 0)
+        {
+            WorkflowText.Text = $"工作流 {wf}：登录后校验";
+            return;
+        }
+        WorkflowText.Text = $"工作流 {wf}：校验中…";
+        try
+        {
+            var (_, exists) = await GitHubService.CheckWorkflowAsync(_client, _login, wf, cts.Token);
+            if (cts.IsCancellationRequested || WorkflowText is null) return;
+            if (exists)
+            {
+                WorkflowText.Text = $"工作流 {wf}：可用 ✓";
+                Logs.Log("info", $"[*] 工作流校验通过: {wf}");
+            }
+            else
+            {
+                WorkflowText.Text = $"工作流 {wf}：上游不存在 ✗，此模式无法提交，请切换到其它构建模式";
+                Logs.Log("warn", $"[!] 上游仓库没有 {wf}，该构建模式不可用");
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (WorkflowText is not null && !cts.IsCancellationRequested)
+                WorkflowText.Text = $"工作流 {wf}：校验失败（{ErrorText.Describe(ex)}），提交时会再次确认";
+        }
     }
 
     private void OnFieldChanged(object sender, TextChangedEventArgs e)
@@ -872,11 +971,30 @@ public sealed partial class AbkPage : Page
             KpmPasswordBox.IsEnabled = !KpmPwdSw.IsOn;
     }
 
+    /// <summary>页签切换：提交栏只在「构建配置」出现；切到「构建运行」时若还没拉过就顺手拉一次。</summary>
+    private void OnAbkPivotChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (AbkPivot is null || BuildBar is null) return;
+        var idx = AbkPivot.SelectedIndex;
+        BuildBar.Visibility = idx == 0 ? Visibility.Visible : Visibility.Collapsed;
+        // 切到「构建运行」：空列表必刷；有数据则 15 秒节流刷（新构建/构建完成切回来就能看到）
+        if (idx == 1 && RunsList is not null && _login.Length > 0 && !_refreshing && !_building
+            && (RunsList.Items.Count == 0 || DateTimeOffset.UtcNow - _lastRunsRefresh > TimeSpan.FromSeconds(15)))
+        {
+            _ = RefreshRunsAsync();
+        }
+    }
+
     private void OnPageLoaded(object sender, RoutedEventArgs e)
     {
-        SourceModeBox.SelectedIndex = 0;
+        // 只在还没有选中项时补默认值：本页 NavigationCacheMode=Required，每次重导航无条件赋 0 会把用户保存的模式重置掉
+        if (SourceModeBox.SelectedIndex == -1) SourceModeBox.SelectedIndex = 0;
         OnZramFullAlgoToggled(ZramFullAlgoSw, new RoutedEventArgs());
         OnKpmPwdToggled(KpmPwdSw, new RoutedEventArgs());
+        // 恢复上次的网络配置并把真实状态显示出来（避免界面摆着两个不生效的控件）
+        ProxyBox.Text = GitHubService.ConfiguredProxy;
+        if (IgnoreCertSw.IsOn != GitHubService.IgnoreCert) IgnoreCertSw.IsOn = GitHubService.IgnoreCert;
+        ApplyNetworkSettings(quiet: true);
         LoadAbkSettings();
         LoadModulesCache();
     }
@@ -885,6 +1003,8 @@ public sealed partial class AbkPage : Page
 
     private void SaveAbkSettings()
     {
+        // 加载完成前禁写，防默认值覆盖用户设置（构造函数/Loaded 里的默认赋值都会触发本方法）
+        if (!_settingsLoaded) return;
         if (_loadingSettings) return;
         try
         {
@@ -1009,6 +1129,8 @@ public sealed partial class AbkPage : Page
         finally
         {
             _loadingSettings = false;
+            // 无论是否读到配置文件都算「加载完成」：首启无文件时也必须放行保存，否则设置永远写不进去
+            _settingsLoaded = true;
         }
     }
 
@@ -1255,12 +1377,39 @@ public sealed partial class AbkPage : Page
         if (_client is null || _login.Length == 0)
         {
             BuildStatus.Text = "请先登录 GitHub";
+            var dlg = new ContentDialog
+            {
+                Title = "还没有登录 GitHub",
+                Content = "ABK 内核编译依赖 GitHub Actions 云端构建。\n\n请先到「构建配置」页完成 GitHub 授权（设备码登录即可），再回来触发构建。",
+                PrimaryButtonText = "知道了",
+                XamlRoot = XamlRoot
+            };
+            try { await dlg.ShowAsync(); } catch { }
             return;
         }
         try
         {
+            _building = true;
             BuildBtn.IsEnabled = false;
             BuildStatus.Text = "提交中…";
+            // 先确认上游真有这个工作流，否则 GitHub 只会回一句 404，用户看不出是模式选错了
+            var wfFile = SourceModeBox.SelectedIndex switch
+            {
+                1 => "kernel-source.yml",
+                2 => "oneplus-custom.yml",
+                _ => GitHubService.WorkflowFile
+            };
+            BuildStatus.Text = $"校验工作流 {wfFile}…";
+            var (_, wfExists) = await GitHubService.CheckWorkflowAsync(_client, _login, wfFile, CancellationToken.None);
+            if (!wfExists)
+            {
+                BuildStatus.Text = $"无法提交：上游仓库没有 {wfFile}";
+                Logs.Log("err", $"[-] 上游没有工作流 {wfFile}，当前构建模式不可用，请切换构建模式");
+                try { EncryptedLogger.Log("ERROR", "ABK-触发构建", $"workflow missing: {wfFile}"); } catch { }
+                if (WorkflowText is not null)
+                    WorkflowText.Text = $"工作流 {wfFile}：上游不存在 ✗，此模式无法提交";
+                return;
+            }
             var inputs = new Dictionary<string, string>
             {
                 ["android_version"] = SelTag(AndroidBox),
@@ -1307,7 +1456,6 @@ public sealed partial class AbkPage : Page
                 // 只保留 kernel-source.yml 声明的输入，剔除 GKI 基础键（GitHub 忽略未声明输入，保持 1:1 干净）
                 inputs = FilterInputs(inputs, KernelSourceInputs);
                 Logs.Log("info", $"[*] LOS 模式: {inputs["source_repo"]} @ {inputs["source_ref"]}");
-                Logs.Log("warn", "[!] 上游 workflows 里没有 kernel-source.yml，该模式可能已失效；如提交失败请改用标准构建");
             }
             // OnePlus 一加设备构建参数
             var isOnePlus = SourceModeBox.SelectedIndex == 2;
@@ -1335,34 +1483,59 @@ public sealed partial class AbkPage : Page
                 Logs.Log("info", $"[*] OnePlus 构建: {inputs["device_manifest"]} / {inputs["cpu"]} / {inputs["kernel_version"]}");
             else
                 Logs.Log("info", $"[*] 触发构建: {inputs["kernel_version"]}.{inputs["sub_level"]} / {inputs["android_version"]} / {inputs["kernelsu_variant"]} {inputs["kernelsu_branch"]}");
+            try { EncryptedLogger.Log("INFO", "ABK-触发构建", $"mode={(isCustomSource ? "LOS" : isOnePlus ? "OnePlus" : "标准")}, kernel={inputs.GetValueOrDefault("kernel_version","")}.{inputs.GetValueOrDefault("sub_level","")}, android={inputs.GetValueOrDefault("android_version","")}, ksu={inputs.GetValueOrDefault("kernelsu_variant","")}"); } catch { }
             await GitHubService.DispatchBuildAsync(_client, _login, inputs, CancellationToken.None,
                 isOnePlus ? "oneplus-custom.yml" : isCustomSource ? "kernel-source.yml" : null);
             BuildStatus.Text = "已提交！正在刷新运行列表…";
             Logs.Log("ok", "[+] 工作流已触发，等待 GitHub 创建运行…");
+            try { EncryptedLogger.Log("INFO", "ABK-触发构建结果", "已提交，等待创建 run"); } catch { }
+            // 提交后立刻切到「构建运行」：提交结果要在看得见的地方反馈
+            if (AbkPivot is not null) AbkPivot.SelectedIndex = 1;
+            if (PollText is not null) PollText.Text = "已提交新构建，等待 GitHub 创建运行…";
             // GitHub 创建 run 需要时间，多次重试确保拿到最新列表
+            var gotNewRun = false;
             for (int i = 0; i < 5; i++)
             {
                 await Task.Delay(TimeSpan.FromSeconds(3));
                 await RefreshRunsAsync();
                 if (RunsList.Items.Count > 0 && _runs.Any(r => r.CreatedAt > DateTime.UtcNow.AddMinutes(-2)))
+                {
+                    gotNewRun = true;
                     break;
+                }
                 Logs.Log("info", $"[*] 第 {i + 1} 次刷新，等待新 run 出现…");
+                if (PollText is not null)
+                    PollText.Text = $"已提交，等待新运行出现…（第 {i + 1} 次刷新）";
             }
             // 选中最新 run 并启动轮询
-            if (RunsList.Items.Count > 0)
+            if (gotNewRun)
             {
                 RunsList.SelectedIndex = 0;
-                BuildStatus.Text = $"已跟踪运行 #{(_currentRun?.Id ?? 0)}，每 30 秒自动刷新";
+                if (PollText is not null)
+                    PollText.Text = $"已跟踪运行 #{_currentRun?.Id ?? 0}，每 30 秒自动刷新";
                 if (!_timer.IsRunning) _timer.Start();
+            }
+            else if (RunsList.Items.Count > 0)
+            {
+                RunsList.SelectedIndex = 0;
+                if (PollText is not null)
+                    PollText.Text = "提交成功，但暂时没刷到新运行（GitHub 创建 run 有延迟），稍后点「刷新运行」确认";
+            }
+            else
+            {
+                if (PollText is not null)
+                    PollText.Text = "提交成功，但没有拉到任何运行，请点「刷新运行」重试（网络或权限问题）";
             }
         }
         catch (Exception ex)
         {
-            BuildStatus.Text = $"触发失败: {ex.Message}";
+            BuildStatus.Text = $"触发失败: {ErrorText.Describe(ex)}";
             Logs.Log("err", $"[-] 触发构建失败: {ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "ABK-触发构建", ex.ToString()); } catch { }
         }
         finally
         {
+            _building = false;
             BuildBtn.IsEnabled = true;
         }
     }
@@ -1419,7 +1592,7 @@ public sealed partial class AbkPage : Page
         }
         catch (Exception ex)
         {
-            ModulesHint.Text = $"加载失败: {ex.Message}";
+            ModulesHint.Text = $"加载失败: {ErrorText.Describe(ex)}";
             Logs.Log("err", $"[-] 模块目录加载失败: {ex.Message}");
         }
         finally
@@ -1482,7 +1655,7 @@ public sealed partial class AbkPage : Page
         {
             btn.Content = "展开子模块";
             Logs.Log("err", $"[-] 模块集「{vm.Name}」子模块加载失败: {ex.Message}");
-            ModulesHint.Text = $"模块集「{vm.Name}」加载失败: {ex.Message}";
+            ModulesHint.Text = $"模块集「{vm.Name}」加载失败: {ErrorText.Describe(ex)}";
         }
         finally
         {
@@ -1499,6 +1672,8 @@ public sealed partial class AbkPage : Page
     // ---------- 运行跟踪 ----------
 
     private bool _refreshing;
+    /// <summary>提交构建进行中：此时不要让页签切换再触发一次运行列表刷新（OnBuild 自己会刷）。</summary>
+    private bool _building;
 
     private async void OnRefreshRuns(object sender, RoutedEventArgs e)
     {
@@ -1532,18 +1707,32 @@ public sealed partial class AbkPage : Page
             var runs = await GitHubService.ListRunsAsync(_client, _login, ct: cts.Token);
             _runs.Clear();
             _runs.AddRange(runs);
+            _lastRunsRefresh = DateTimeOffset.UtcNow;
+            // 分类：运行页只放进行中的（queued/in_progress/waiting），已完成的去「构建产物」页
+            var active = runs.Where(r => r.Status != "completed").ToList();
+            var done = runs.Where(r => r.Status == "completed").ToList();
             RunsList.ItemsSource = null;
-            RunsList.ItemsSource = _runs;
-            Logs.Log("info", $"[*] 共 {runs.Count} 个自定义内核构建运行（含 OnePlus）");
-            if (runs.Count > 0) RunsList.SelectedIndex = 0;
+            RunsList.ItemsSource = active;
+            ArtifactRunsList.ItemsSource = null;
+            ArtifactRunsList.ItemsSource = done;
+            if (RunsEmptyText is not null)
+                RunsEmptyText.Visibility = active.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (ArtRunsEmptyText is not null)
+                ArtRunsEmptyText.Visibility = done.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            Logs.Log("info", $"[*] 共 {runs.Count} 个构建运行：进行中 {active.Count} · 已完成 {done.Count}（含 OnePlus）");
+            try { EncryptedLogger.Log("INFO", "ABK-刷新运行", $"共 {runs.Count}：进行中 {active.Count} · 已完成 {done.Count}"); } catch { }
+            if (active.Count > 0) RunsList.SelectedIndex = 0;
+            else RunsList.SelectedItem = null;
         }
         catch (OperationCanceledException)
         {
             Logs.Log("err", "[-] 刷新运行超时（网络不通？请检查代理/网络后重试）");
+            try { EncryptedLogger.Log("ERROR", "ABK-刷新运行", "超时（网络不通或代理问题）"); } catch { }
         }
         catch (Exception ex)
         {
             Logs.Log("err", $"[-] 刷新运行失败: {ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "ABK-刷新运行", ex.ToString()); } catch { }
         }
         finally
         {
@@ -1563,6 +1752,7 @@ public sealed partial class AbkPage : Page
             _runSeq++;
             Trace($"OnRunSelected 已停轮询 (seq={_runSeq})");
             _currentRun = RunsList.SelectedItem as GhRun;
+            _artifactRun = null; // 运行页选中 = 跟踪上下文，清掉产物页旧选中
             if (_currentRun is null) { Trace("OnRunSelected 无选中退出"); BuildProgressGrid.Visibility = Visibility.Collapsed; return; }
             // ★ PollText.Text 是纯 TextBlock，所有历史版本修改它都没问题
             PollText.Text = $"运行 #{_currentRun.Id} · {_currentRun.Status} · {_currentRun.Conclusion ?? ""}";
@@ -1576,6 +1766,21 @@ public sealed partial class AbkPage : Page
         catch (Exception ex)
         {
             LogCrash("OnRunSelected", ex);
+        }
+    }
+
+    /// <summary>产物页选中已完成构建：只设产物上下文，不打断运行页的跟踪轮询。</summary>
+    private void OnArtifactRunSelected(object sender, SelectionChangedEventArgs e)
+    {
+        try
+        {
+            _artifactRun = ArtifactRunsList.SelectedItem as GhRun;
+            if (_artifactRun is not null)
+                Trace($"OnArtifactRunSelected ({_artifactRun.Id})");
+        }
+        catch (Exception ex)
+        {
+            LogCrash("OnArtifactRunSelected", ex);
         }
     }
 
@@ -1758,7 +1963,7 @@ public sealed partial class AbkPage : Page
                     header.Children.Add(new TextBlock
                     {
                         Text = timeText,
-                        FontSize = 10,
+                        FontSize = 11,
                         Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(4, 0, 0, 0)
@@ -1769,7 +1974,7 @@ public sealed partial class AbkPage : Page
                     header.Children.Add(new TextBlock
                     {
                         Text = s.Conclusion,
-                        FontSize = 10,
+                        FontSize = 11,
                         Foreground = StepColor(s.Status, s.Conclusion),
                         VerticalAlignment = VerticalAlignment.Center
                     });
@@ -1796,7 +2001,7 @@ public sealed partial class AbkPage : Page
                         {
                             Text = sb.ToString().TrimEnd(),
                             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono,Consolas"),
-                            FontSize = 10,
+                            FontSize = 11,
                             TextWrapping = TextWrapping.Wrap,
                             Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                             Margin = new Thickness(16, 4, 0, 4)
@@ -1808,7 +2013,7 @@ public sealed partial class AbkPage : Page
                     expander.Content = new TextBlock
                     {
                         Text = $"完成于 {s.CompletedAt:yyyy-MM-dd HH:mm:ss}",
-                        FontSize = 10,
+                        FontSize = 11,
                         Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                         Margin = new Thickness(16, 4, 0, 4)
                     };
@@ -1841,6 +2046,7 @@ public sealed partial class AbkPage : Page
                 BuildProgressLabel.Text = $"步骤 全部完成";
                 PollText.Text = $"运行 #{run.Id} 构建成功，已加载产物列表";
                 Logs.Log("ok", $"[+] 构建成功: {run.DisplayTitle}");
+                _artifactRun = run; // 刚完成的构建就是产物上下文
                 await LoadArtifactsAsync(token);
             }
             else
@@ -1869,13 +2075,30 @@ public sealed partial class AbkPage : Page
             Logs.Log("warn", "[!] 暂无运行可查看日志");
             return;
         }
+        OpenUrl(url);
+    }
+
+    /// <summary>产物页：打开选中构建的 GitHub 网页日志（失败排错入口）。</summary>
+    private void OnOpenArtifactWebLog(object sender, RoutedEventArgs e)
+    {
+        var run = ArtifactRun;
+        if (run is null)
+        {
+            Logs.Log("warn", "[!] 请先选中一个已完成的构建");
+            return;
+        }
+        OpenUrl(run.HtmlUrl);
+    }
+
+    private void OpenUrl(string url)
+    {
         try
         {
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
         catch (Exception ex)
         {
-            Logs.Log("err", $"[-] 打开网页日志失败: {ex.Message}");
+            Logs.Log("err", $"[-] 打开网页失败: {ex.Message}");
         }
     }
 
@@ -1958,21 +2181,20 @@ public sealed partial class AbkPage : Page
                 Logs.Log("err", "[-] 未登录 GitHub，请先登录");
                 return;
             }
-            // 没选中运行 → 自动选最近成功的，找不到再提示
-            if (_currentRun is null || !_runs.Contains(_currentRun))
+            // 没有产物上下文 → 自动选最近成功的，找不到再提示
+            if (ArtifactRun is null || !_runs.Contains(ArtifactRun))
             {
-                var best = _runs
-                    .FirstOrDefault(r => r.Status == "completed" && r.Conclusion == "success")
-                    ?? _runs.FirstOrDefault();
+                var best = _runs.FirstOrDefault(r => r.Status == "completed" && r.Conclusion == "success")
+                    ?? _runs.FirstOrDefault(r => r.Status == "completed");
                 if (best is null)
                 {
-                    Logs.Log("warn", "[!] 请先在「③ 构建运行」里刷新运行列表并选中一个运行");
+                    Logs.Log("warn", "[!] 请先在「④ 构建产物」里选择一个已完成的构建");
                     return;
                 }
-                RunsList.SelectedItem = best;
-                if (_currentRun is null) _currentRun = best;
+                _artifactRun = best;
+                if (ArtifactRunsList is not null) ArtifactRunsList.SelectedItem = best;
             }
-            var runId = _currentRun.Id;
+            var runId = (ArtifactRun ?? _currentRun!)!.Id;
 
             // 1. 先加载本地缓存，立即显示
             var cached = LoadArtifactCache(runId);
@@ -2061,7 +2283,7 @@ public sealed partial class AbkPage : Page
 
     private string ArtifactDir()
     {
-        var dir = TaoCatPaths.AbkDir(_currentRun?.Id ?? 0);
+        var dir = TaoCatPaths.AbkDir(ArtifactRun?.Id ?? _currentRun?.Id ?? 0);
         Directory.CreateDirectory(dir);
         return dir;
     }
@@ -2091,6 +2313,7 @@ public sealed partial class AbkPage : Page
             var zip = Path.Combine(dir, zipName);
 
             Logs.Log("info", $"[*] 解析产物 {art.Name} 下载地址…");
+            try { EncryptedLogger.Log("INFO", "ABK-产物下载", $"artifact={art.Name}, expired={art.Expired}"); } catch { }
             var resolvedUrl = await GitHubService.ResolveArtifactRedirectUrlAsync(_client, art.ArchiveDownloadUrl, CancellationToken.None);
             Logs.Log("info", $"[*] 加入 ABDownload 队列 → {zip}");
 
@@ -2098,12 +2321,14 @@ public sealed partial class AbkPage : Page
             if (task is null)
             {
                 Logs.Log("warn", "[!] 该产物已在下载队列中");
+                try { EncryptedLogger.Log("WARN", "ABK-产物下载", "已在下载队列中"); } catch { }
                 DownloadArtBtn.IsEnabled = true;
                 return false;
             }
 
             Logs.Log("ok", $"[+] 已加入下载队列，可在「下载管理」页查看进度");
             Logs.Log("info", $"[*] 下载完成后自动解压到 {dir}");
+            try { EncryptedLogger.Log("INFO", "ABK-产物下载结果", $"queued=true, dest={zip}"); } catch { }
 
             // 后台监听下载完成，自动解压
             _ = WatchAndExtractAsync(task, art, dir, zip);
@@ -2112,6 +2337,7 @@ public sealed partial class AbkPage : Page
         catch (Exception ex)
         {
             Logs.Log("err", $"[-] 产物下载失败: {ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "ABK-产物下载", ex.ToString()); } catch { }
         }
         finally
         {
@@ -2132,11 +2358,13 @@ public sealed partial class AbkPage : Page
         if (task.State == TaskState.Failed)
         {
             Logs.Log("err", $"[-] 产物 {art.Name} 下载失败");
+            try { EncryptedLogger.Log("ERROR", "ABK-产物解压", $"下载失败 artifact={art.Name}"); } catch { }
             return;
         }
         if (task.State != TaskState.Finished)
         {
             Logs.Log("warn", $"[!] 产物 {art.Name} 下载超时");
+            try { EncryptedLogger.Log("WARN", "ABK-产物解压", $"下载超时 artifact={art.Name}"); } catch { }
             return;
         }
 
@@ -2168,11 +2396,13 @@ public sealed partial class AbkPage : Page
             RefreshFilesList(extractDir, files);
             OpenDirBtn.IsEnabled = true;
             Logs.Log("ok", $"[+] 解压完成，共 {files.Count} 个文件");
+            try { EncryptedLogger.Log("INFO", "ABK-产物解压结果", $"ok=true, files={files.Count}, dir={extractDir}"); } catch { }
             await OfferPatchAsync(extractDir, files);
         }
         catch (Exception ex)
         {
             Logs.Log("err", $"[-] 解压失败: {ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "ABK-产物解压", ex.ToString()); } catch { }
         }
     }
 
@@ -2231,7 +2461,8 @@ public sealed partial class AbkPage : Page
             {
                 Logs.Log("warn", $"[!] Bundle 解包失败 {bundleName}: {ex.Message}");
             }
-            File.Delete(b);
+            // 删除失败（杀毒占用等）不能中断剩余 bundle 处理
+            try { File.Delete(b); } catch (Exception ex) { Logs.Log("warn", $"[!] 临时 bundle 删除失败: {Path.GetFileName(b)} ({ex.Message})"); }
         }
     }
 
@@ -2420,11 +2651,19 @@ public sealed partial class AbkPage : Page
             };
             if (partition is null) return;
             Logs.Log("warn", $"[!] 执行: fastboot flash {partition} \"{file}\"");
+            try { EncryptedLogger.Log("WARN", "ABK-刷入内核", $"partition={partition}, file={file}"); } catch { }
             var lines = await AndroidTools.RunToolLines(fb, $"flash {partition} \"{file}\"", timeout: TimeSpan.FromMinutes(5));
             foreach (var l in lines) Logs.Log("info", l);
-            Logs.Log("ok", $"[+] fastboot flash {partition} 执行完成");
+            var flashOk = lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase));
+            Logs.Log(flashOk ? "ok" : "err", flashOk
+                ? $"[+] fastboot flash {partition} 执行完成"
+                : $"[-] fastboot flash {partition} 执行失败");
+            try { EncryptedLogger.Log(flashOk ? "INFO" : "ERROR", "ABK-刷入内核结果", $"partition={partition}, ok={flashOk}"); } catch { }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            try { EncryptedLogger.Log("ERROR", "ABK-刷入内核", ex.ToString()); } catch { }
+        }
     }
 }
 

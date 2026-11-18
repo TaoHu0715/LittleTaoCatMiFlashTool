@@ -1,3 +1,10 @@
+// ------------------------------------------------------------------
+// Ported from AB Download Manager (https://github.com/amir1376/ab-download-manager)
+// Copyright (c) amir1376. Licensed under the Apache License, Version 2.0.
+// Modified: ported from Kotlin to C# and adapted for RomExtractor.
+// See THIRD-PARTY-NOTICES.md and Services/AbDownload/NOTICE.md.
+// ------------------------------------------------------------------
+
 using System.Net.Http.Headers;
 using System.Text;
 using RomExtractor.AbDownload.DownloadItem.Http;
@@ -48,7 +55,9 @@ public sealed class HttpClientDownloaderClient : HttpDownloaderClient
         }
 
         var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        return new Connection<HttpResponseInfo>(stream, info.ContentLength ?? -1, info);
+        // 把响应对象一并交给 Connection 释放：分段下载频繁重连，
+        // 只 Dispose 流会让 HttpResponseMessage 堆积到 GC 才回收
+        return new Connection<HttpResponseInfo>(stream, info.ContentLength ?? -1, info, resp);
     }
 
     private HttpRequestMessage BuildRequest(

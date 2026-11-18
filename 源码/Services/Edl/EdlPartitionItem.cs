@@ -1,11 +1,22 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using Microsoft.UI.Dispatching;
 
 namespace RomExtractor.Services.Edl;
 
 /// <summary>EDL 页面里的一个分区行（GPT 信息 + 匹配到的镜像文件 + 勾选状态）。</summary>
 public sealed class EdlPartitionItem : INotifyPropertyChanged
 {
+    /// <summary>可选的 UI 线程 DispatcherQueue：EDL 刷写循环在后台线程改 FilePath/IsSelected，
+    /// 而 x:Bind 的 PropertyChanged 不会自动跨线程调度（同 EdlPage 的 _queue.TryEnqueue 模式）。
+    /// 创建点没传时保持 null（非 UI 场景/单元测试），PropertyChanged 直接触发。</summary>
+    private DispatcherQueue? _uiQueue;
+
+    public EdlPartitionItem(DispatcherQueue? uiQueue = null) => _uiQueue = uiQueue;
+
+    /// <summary>UI 线程队列（setter 便于在页面统一注入，如 PopulateParts 里 it.UiQueue = _queue）。</summary>
+    public DispatcherQueue? UiQueue { get => _uiQueue; set => _uiQueue = value; }
+
     public string Name { get; init; } = "";
     public int PhysicalPartition { get; init; }
 
@@ -104,6 +115,20 @@ public sealed class EdlPartitionItem : INotifyPropertyChanged
         $"{bytes / 1024.0:0.##} KB";
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>触发 PropertyChanged：刷写循环在后台线程改 FilePath 等绑定属性，
+    /// x:Bind 不跨线程调度——有 UI 队列就投递回 UI 线程再触发（已有线程访问权则直接执行），
+    /// 没有队列（非 UI 场景/单元测试）直接触发，行为与旧版一致。</summary>
     private void OnPropertyChanged([CallerMemberName] string? n = null)
-        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
+    {
+        var args = new PropertyChangedEventArgs(n);
+        var q = _uiQueue;
+        if (q is null || q.HasThreadAccess)
+        {
+            PropertyChanged?.Invoke(this, args);
+            return;
+        }
+        if (!q.TryEnqueue(() => PropertyChanged?.Invoke(this, args)))
+            PropertyChanged?.Invoke(this, args); // 队列关闭/入队失败兜底：至少别丢通知
+    }
 }

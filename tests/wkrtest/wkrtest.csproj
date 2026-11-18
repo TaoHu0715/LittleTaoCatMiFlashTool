@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>wkrtest</AssemblyName>
+    <NoWarn>CS8618;CS8600;CS8601;CS8602;CS8603;CS8604</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 直接编译真实引擎源码（排掉依赖 ProxySettings 的管理器层） -->
+    <Compile Include="..\..\源码\Services\AbDownload\**\*.cs"
+             Exclude="..\..\源码\Services\AbDownload\AbDownloadManager.cs" />
+  </ItemGroup>
+</Project>

@@ -1,3 +1,10 @@
+// ------------------------------------------------------------------
+// Ported from AB Download Manager (https://github.com/amir1376/ab-download-manager)
+// Copyright (c) amir1376. Licensed under the Apache License, Version 2.0.
+// Modified: ported from Kotlin to C# and adapted for RomExtractor.
+// See THIRD-PARTY-NOTICES.md and Services/AbDownload/NOTICE.md.
+// ------------------------------------------------------------------
+
 using System.Runtime.InteropServices;
 
 namespace RomExtractor.AbDownload.Utils;
@@ -92,6 +99,9 @@ public sealed class EmptyFileCreator
     private static void WriteAtLast(string path, long length)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None);
+        // 空文件（0 字节下载）的边界保护：TryCreateSparse 已建好 0 字节文件，无需再补尾字节；
+        // 此时 Seek(length - 1) 即 Seek(-1) 会抛 ArgumentOutOfRangeException
+        if (length <= 0) return;
         fs.Seek(length - 1, SeekOrigin.Begin);
         fs.WriteByte(0);
     }

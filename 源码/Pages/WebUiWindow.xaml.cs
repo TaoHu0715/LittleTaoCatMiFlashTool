@@ -17,6 +17,10 @@ public sealed partial class WebUiWindow : Window
     private readonly string _url;
     private readonly int _port;
 
+    /// <summary>受信来源（模块 WebUI 自身的 httpd）。JS 桥消息与页内导航都限制在这个源内，
+    /// 否则页面里引用的任何第三方 JS / 用户点出去的任意网页都能通过桥拿到手机 root shell。</summary>
+    private readonly string _allowedOrigin;
+
     public WebUiWindow(string adb, string serial, string url, int port)
     {
         InitializeComponent();
@@ -24,6 +28,9 @@ public sealed partial class WebUiWindow : Window
         _serial = serial;
         _url = url;
         _port = port;
+        _allowedOrigin = Uri.TryCreate(url, UriKind.Absolute, out var u)
+            ? u.GetLeftPart(UriPartial.Authority)
+            : "";
 
         Title = "模块 WebUI";
         UrlText.Text = url;
@@ -144,18 +151,50 @@ public sealed partial class WebUiWindow : Window
             core.Settings.IsStatusBarEnabled = false;
             await core.AddScriptToExecuteOnDocumentCreatedAsync(WebUiBridge.ShimScript);
             core.WebMessageReceived += OnWebMessage;
-            core.NavigationStarting += (_, e) => UrlText.Text = e.Uri;
+            // 跨源导航一律拦下转系统浏览器：桥注入在所有文档上，
+            // 若允许在窗口内跳到任意网站，任意网页的 JS 都能调用 root exec
+            core.NavigationStarting += async (_, e) =>
+            {
+                UrlText.Text = e.Uri;
+                if (!IsAllowedOrigin(e.Uri))
+                {
+                    e.Cancel = true;
+                    // 跨源 → 转系统浏览器打开（窗口内导航禁止）
+                    await OpenInBrowserAsync(e.Uri);
+                }
+            };
             core.NavigationCompleted += (_, _) => UrlText.Text = core.Source;
             Web.Source = new Uri(_url);
         }
         catch (Exception ex)
         {
-            UrlText.Text = $"WebView2 初始化失败: {ex.Message}（可点「浏览器打开」）";
+            UrlText.Text = $"WebView2 初始化失败: {ErrorText.Describe(ex)}（可点「浏览器打开」）";
         }
+    }
+
+    /// <summary>uri 是否属于模块 WebUI 自身的来源。</summary>
+    private bool IsAllowedOrigin(string uri)
+    {
+        if (_allowedOrigin.Length == 0) return false;
+        return Uri.TryCreate(uri, UriKind.Absolute, out var u) &&
+               string.Equals(u.GetLeftPart(UriPartial.Authority), _allowedOrigin, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task OpenInBrowserAsync(string uri)
+    {
+        try
+        {
+            if (Uri.TryCreate(uri, UriKind.Absolute, out var u))
+                await Windows.System.Launcher.LaunchUriAsync(u);
+        }
+        catch { }
     }
 
     private async void OnWebMessage(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        // 只有模块 WebUI 自身页面允许调用桥：第三方页面的 postMessage 一律忽略
+        if (!IsAllowedOrigin(e.Source)) return;
+
         string raw;
         try { raw = e.TryGetWebMessageAsString(); }
         catch { return; }

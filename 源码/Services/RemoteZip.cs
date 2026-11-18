@@ -125,12 +125,15 @@ public sealed class HttpRangeSource : IRandomAccessSource
     private static HttpClient NewClient()
     {
         // 镜像 CDN（bigota/aliyun 等）直连最优；不走系统代理，避免代理客户端未开导致失败
-        var handler = new HttpClientHandler
+        // 整体超时保持无限（大文件 Range 读取中途掐断没法续），但连接建立必须有上限：
+        // 否则既不吐数据也不断开的挂起连接会让重试逻辑永远等不到异常
+        var sockets = new System.Net.Http.SocketsHttpHandler
         {
+            ConnectTimeout = TimeSpan.FromSeconds(30),
             UseProxy = false,
             AutomaticDecompression = System.Net.DecompressionMethods.All
         };
-        var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var http = new HttpClient(sockets) { Timeout = Timeout.InfiniteTimeSpan };
         http.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
         return http;
     }

@@ -33,6 +33,8 @@ public class FileItem
 public sealed partial class FileManagerPage : Page
 {
     private string _currentPath = "/storage/emulated/0";
+    // LoadDirectory 并发序号：构造/切换设备都 fire-and-forget 调它，慢的旧调用后完成会用旧目录内容覆盖新列表
+    private int _loadSeq;
     private bool _isRootMode;
     private string? _adbPath;
     private string _serial = "";
@@ -81,7 +83,8 @@ public sealed partial class FileManagerPage : Page
     {
         var multi = MultiSelectToggle.IsOn;
         FileListView.SelectionMode = multi ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single;
-        FileListView.SelectedItems.Clear();
+        try { FileListView.SelectedItems.Clear(); }
+        catch (System.Exception ex) { RomExtractor.Services.CrashLog.WriteException("MultiSelectClear", ex); }
         // 全选 / 反选只在多选下有意义
         SelectAllBtn.IsEnabled = multi;
         InvertBtn.IsEnabled = multi;
@@ -89,6 +92,25 @@ public sealed partial class FileManagerPage : Page
             ? "多选模式：点行首复选框可勾选多项"
             : "单选模式：一次只选中一项";
         try { AppSettings.Set(KeyMultiSelect, multi ? 1 : 0); } catch { }
+    }
+
+    /// <summary>多选勾选行的强调色底（默认选中态在深色卡片上看不清——实证）。随莫奈取色联动。</summary>
+    private static SolidColorBrush SelBgBrush()
+    {
+        var c = Application.Current.Resources["SystemAccentColor"] is Windows.UI.Color col
+            ? col : Microsoft.UI.Colors.SteelBlue;
+        return new SolidColorBrush(Windows.UI.Color.FromArgb(48, c.R, c.G, c.B));
+    }
+
+    /// <summary>勾选变化：新勾选的行刷强调色底，取消的行恢复透明。虚拟化下容器可能为 null，跳过即可。</summary>
+    private void OnFileSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        foreach (var item in e.AddedItems)
+            if (FileListView.ContainerFromItem(item) is Microsoft.UI.Xaml.Controls.ListViewItem c)
+                c.Background = SelBgBrush();
+        foreach (var item in e.RemovedItems)
+            if (FileListView.ContainerFromItem(item) is Microsoft.UI.Xaml.Controls.ListViewItem c)
+                c.Background = null;
     }
 
     private void OnGlobalSerialChanged(string? serial)
@@ -101,8 +123,9 @@ public sealed partial class FileManagerPage : Page
     {
         if (string.IsNullOrEmpty(_serial) || _adbPath is null) return "";
         var final = await BuildSuCommand(cmd);
-        var result = await RunAdbCommand($"shell {final}", echo);
-        try { EncryptedLogger.LogCommand($"shell {final}", result, 0, TimeSpan.Zero); } catch { }
+        // 整条单参数打包：adb shell 多参数是裸 join，命令内引号会被吃掉（路径带空格/stat 类命令必坏）
+        var result = await RunAdbCommand($"shell {AndroidTools.OneArg(final)}", echo);
+        try { EncryptedLogger.LogCommand($"shell {AndroidTools.OneArg(final)}", result, 0, TimeSpan.Zero); } catch { }
         return result;
     }
 
@@ -232,8 +255,9 @@ public sealed partial class FileManagerPage : Page
         };
         using var proc = Process.Start(psi);
         if (proc is null) return;
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(
-            inherit, new CancellationTokenSource(TimeSpan.FromMinutes(30)).Token);
+        // 超时源单独持有再链接：内联 new 的 CTS 没人 dispose，定时器要扎根到 30 分钟后才释放（批量传输 ×8 worker 成倍泄漏）
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(30));
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(inherit, timeoutCts.Token);
 
         // 逐帧读取（\r 或 \n 都算帧分隔），每帧解析「NN%」
         void FrameHandler(string frame)
@@ -311,7 +335,8 @@ public sealed partial class FileManagerPage : Page
     private async Task<long> RemoteFileSize(string path)
     {
         if (string.IsNullOrEmpty(_serial) || _adbPath is null) return 0;
-        var s = (await Shell($"stat -c %s \"{path}\" 2>/dev/null")).Trim();
+        // Sh() 单引号转义：双引号包路径会被设备端文件名里的 " / $() 破坏（shell 注入）
+        var s = (await Shell($"stat -c %s {Sh(path)} 2>/dev/null")).Trim();
         return long.TryParse(s, out var v) ? v : 0;
     }
 
@@ -334,8 +359,8 @@ public sealed partial class FileManagerPage : Page
     {
         var real = NormalizePath(path);
 
-        // 一条命令获取全部信息（使用 -b 转义非打印字符）
-        var output = await Shell($"ls -lab \"{real}\"");
+        // 一条命令获取全部信息（使用 -b 转义非打印字符）；Sh() 单引号转义防设备端文件名注入
+        var output = await Shell($"ls -lab {Sh(real)}");
         var items = new List<FileItem>();
 
         foreach (var line in output.Split('\n'))
@@ -386,6 +411,8 @@ public sealed partial class FileManagerPage : Page
 
     private async Task LoadDirectory(string path)
     {
+        // 防乱序：取递增序号，await 回来后序号变了说明已有更新的加载，本次结果作废
+        var seq = ++_loadSeq;
         path = NormalizePath(path);
         if (string.IsNullOrEmpty(_serial))
         {
@@ -398,6 +425,7 @@ public sealed partial class FileManagerPage : Page
         try
         {
             var items = await Ls(path);
+            if (seq != _loadSeq) return; // 已有更新的加载在跑，慢调用的旧结果不许覆盖新列表/路径框
             FileListView.ItemsSource = items;
             _currentPath = path;
             PathBox.Text = path;
@@ -406,7 +434,8 @@ public sealed partial class FileManagerPage : Page
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"加载失败: {ex.Message}";
+            if (seq != _loadSeq) return; // 过期调用的失败同样不许覆盖新结果
+            StatusText.Text = $"加载失败: {ErrorText.Describe(ex)}";
         }
     }
 
@@ -714,5 +743,167 @@ public sealed partial class FileManagerPage : Page
         if (err.Length > 0) { StatusText.Text = $"删除失败: {err}"; return; }
         StatusText.Text = $"已删除 {sel.Count} 项";
         await LoadDirectory(_currentPath);
+    }
+
+    // ==================== 权限设置（chmod） ====================
+
+    private async void OnChmod(object sender, RoutedEventArgs e)
+    {
+        if (!EnsureSelection(out var sel)) return;
+        var first = sel[0];
+
+        // 当前权限：优先 stat -c %a（数值），读不到退回列表里 ls 权限串的换算
+        var modeStr = (await Shell($"stat -c %a {Sh(first.FullPath)} 2>/dev/null")).Trim();
+        if (modeStr.Length == 0 || modeStr.Length > 4 || !modeStr.All(char.IsDigit))
+            modeStr = PermStringToOctal(first.Permissions) ?? "644";
+
+        // 三九格复选框 + 八进制输入框双向同步
+        var cbs = new CheckBox[3, 3];
+        var modeBox = new TextBox
+        {
+            Text = modeStr,
+            MaxLength = 4,
+            Width = 90,
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas")
+        };
+        bool syncing = false;
+
+        void SyncBoxesFromMode()
+        {
+            syncing = true;
+            var t = modeBox.Text.Trim();
+            var digits = t.Length >= 3 ? t[^3..] : t.PadLeft(3, '0');
+            for (var r = 0; r < 3; r++)
+                for (var c = 0; c < 3; c++)
+                {
+                    int bit = digits.Length == 3 ? (digits[r] - '0') >> (2 - c) & 1 : 0;
+                    cbs[r, c].IsChecked = bit == 1;
+                }
+            syncing = false;
+        }
+
+        void SyncModeFromBoxes()
+        {
+            var digits = "";
+            for (var r = 0; r < 3; r++)
+            {
+                var v = 0;
+                if (cbs[r, 0].IsChecked == true) v |= 4;
+                if (cbs[r, 1].IsChecked == true) v |= 2;
+                if (cbs[r, 2].IsChecked == true) v |= 1;
+                digits += v.ToString();
+            }
+            // 保留用户输入的特殊位（setuid/setgid/sticky 的第 4 位）
+            var t = modeBox.Text.Trim();
+            var head = t.Length == 4 ? t[..1] : "";
+            modeBox.Text = head + digits;
+        }
+
+        var grid = new Microsoft.UI.Xaml.Controls.Grid { ColumnSpacing = 14, RowSpacing = 10 };
+        grid.ColumnDefinitions.Add(new Microsoft.UI.Xaml.Controls.ColumnDefinition { Width = Microsoft.UI.Xaml.GridLength.Auto });
+        for (var i = 0; i < 3; i++)
+            grid.ColumnDefinitions.Add(new Microsoft.UI.Xaml.Controls.ColumnDefinition { Width = Microsoft.UI.Xaml.GridLength.Auto });
+
+        Microsoft.UI.Xaml.Controls.TextBlock Header(string t, int col) =>
+            new() { Text = t, FontSize = 12, VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center };
+        grid.Children.Add(Header("", 0));
+        grid.Children.Add(Header("读", 1)); grid.Children.Add(Header("写", 2)); grid.Children.Add(Header("执行", 3));
+        string[] rowNames = { "所有者", "属组", "其他" };
+        for (var r = 0; r < 3; r++)
+        {
+            grid.RowDefinitions.Add(new Microsoft.UI.Xaml.Controls.RowDefinition { Height = Microsoft.UI.Xaml.GridLength.Auto });
+            var rowHeader = Header(rowNames[r], 0);
+            Microsoft.UI.Xaml.Controls.Grid.SetRow(rowHeader, r + 1);
+            grid.Children.Add(rowHeader);
+            for (var c = 0; c < 3; c++)
+            {
+                var cb = new CheckBox { MinWidth = 0, MinHeight = 0, IsChecked = false };
+                cbs[r, c] = cb;
+                Microsoft.UI.Xaml.Controls.Grid.SetRow(cb, r + 1);
+                Microsoft.UI.Xaml.Controls.Grid.SetColumn(cb, c + 1);
+                grid.Children.Add(cb);
+                cb.Checked += (_, _) => { if (!syncing) SyncModeFromBoxes(); };
+                cb.Unchecked += (_, _) => { if (!syncing) SyncModeFromBoxes(); };
+            }
+        }
+
+        var modeRow = new Microsoft.UI.Xaml.Controls.Grid { ColumnSpacing = 8 };
+        modeRow.ColumnDefinitions.Add(new Microsoft.UI.Xaml.Controls.ColumnDefinition { Width = Microsoft.UI.Xaml.GridLength.Auto });
+        modeRow.ColumnDefinitions.Add(new Microsoft.UI.Xaml.Controls.ColumnDefinition { Width = Microsoft.UI.Xaml.GridLength.Auto });
+        modeRow.Children.Add(new Microsoft.UI.Xaml.Controls.TextBlock
+        { Text = "八进制", FontSize = 12, VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center });
+        Microsoft.UI.Xaml.Controls.Grid.SetColumn(modeBox, 1);
+        modeRow.Children.Add(modeBox);
+
+        var names = sel.Count == 1 ? first.Name : $"{first.Name} 等 {sel.Count} 项";
+        var targetText = new Microsoft.UI.Xaml.Controls.TextBlock
+        {
+            Text = names,
+            FontSize = 12,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap
+        };
+        var modeHint = new Microsoft.UI.Xaml.Controls.TextBlock
+        {
+            Text = _isRootMode
+                ? "当前 root 模式：可修改任意文件的权限。"
+                : "当前非 root 模式：仅能修改 shell 用户自己的文件，其它会失败。",
+            FontSize = 11,
+            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray),
+            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap
+        };
+
+        var panel = new Microsoft.UI.Xaml.Controls.StackPanel { Spacing = 10 };
+        panel.Children.Add(targetText);
+        panel.Children.Add(grid);
+        panel.Children.Add(modeRow);
+        panel.Children.Add(modeHint);
+
+        var dialog = new Microsoft.UI.Xaml.Controls.ContentDialog
+        {
+            Title = "权限设置",
+            Content = panel,
+            PrimaryButtonText = "应用",
+            CloseButtonText = "取消",
+            DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        SyncBoxesFromMode();
+        modeBox.TextChanged += (_, _) => { if (!syncing) SyncBoxesFromMode(); };
+        foreach (var cbRaw in cbs) { /* 事件已在生成时挂好 */ }
+
+        if (await dialog.ShowAsync() != Microsoft.UI.Xaml.Controls.ContentDialogResult.Primary)
+            return;
+        var finalMode = modeBox.Text.Trim();
+        if (finalMode.Length is < 3 or > 4 || !finalMode.All(char.IsDigit))
+        {
+            StatusText.Text = "权限格式无效（3-4 位八进制，如 755）";
+            return;
+        }
+
+        StatusText.Text = $"正在设置权限 {finalMode}（{sel.Count} 项）…";
+        var cmd = "chmod " + finalMode + " -- " + string.Join(" ", sel.Select(x => Sh(x.FullPath))) + " 2>&1";
+        var err = await RunShellLong(cmd);
+        if (err.Length > 0) { StatusText.Text = $"权限设置失败: {err}"; return; }
+        StatusText.Text = $"已设置权限 {finalMode}（{sel.Count} 项）";
+        await LoadDirectory(_currentPath);
+    }
+
+    /// <summary>ls 权限串（如 drwxr-xr-x）→ 三位八进制；s/t 记执行位。解析不了返回 null。</summary>
+    private static string? PermStringToOctal(string? perm)
+    {
+        if (string.IsNullOrWhiteSpace(perm) || perm.Length < 9) return null;
+        var tri = perm[^9..];
+        var digits = "";
+        for (var r = 0; r < 3; r++)
+        {
+            var v = 0;
+            if (tri[r * 3] != '-') v |= 4;
+            if (tri[r * 3 + 1] != '-') v |= 2;
+            if ("xst".Contains(char.ToLowerInvariant(tri[r * 3 + 2]))) v |= 1;
+            digits += v.ToString();
+        }
+        return digits;
     }
 }

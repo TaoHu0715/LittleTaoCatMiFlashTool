@@ -2,6 +2,7 @@ using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using RomExtractor.Pages;
@@ -26,6 +27,9 @@ public sealed partial class MainWindow : Window
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
+
     private const uint WM_SETICON = 0x0080;
     private const int ICON_SMALL = 0;
     private const int ICON_BIG = 1;
@@ -42,13 +46,13 @@ public sealed partial class MainWindow : Window
     {
         ["deviceinfo"] = typeof(DeviceInfoPage),
         ["scrcpy"] = typeof(ScrcpyPage),
+        ["logcat"] = typeof(LogcatPage),
         ["links"] = typeof(LinksPage),
         ["extract"] = typeof(ExtractPage),
         ["patch"] = typeof(PatchPage),
         ["downloads"] = typeof(DownloadPage),
         ["flash"] = typeof(FlashPage),
         ["edl"] = typeof(EdlPage),
-        ["fastboot_flash"] = typeof(FastbootFlashPage),
         ["fastboot_read"] = typeof(FastbootReadPage),
         ["apps"] = typeof(AppsPage),
         ["filemanager"] = typeof(FileManagerPage),
@@ -65,10 +69,14 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         GlobalLogs = GlobalLogBox;
         Title = "Little Tao Cat Mi Flash Tool";
-        SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
+        SystemBackdrop = _acrylicBackdrop; // 唯一材质：亚克力（原 Mica 初始背板已随材质选项移除）
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+
+        // 全局登录通道：任何页面登录/退出都广播到这里刷标题栏按钮（事件可能来自后台线程）
+        GitHubAuth.StateChanged += () => DispatcherQueue.TryEnqueue(RefreshGithubAuthUi);
+        RefreshGithubAuthUi();
 
         SetWindowIcon();
 
@@ -93,20 +101,33 @@ public sealed partial class MainWindow : Window
                 }
             }
             catch { }
+
+            // 兜底最小宽度：XAML 根 MinWidth 管常规拖拽；AppWindow/贴靠/SetWindowPos 走物理像素绕过 XAML 时在这里钳回。
+            // AppWindow.Size 是物理像素（本机 150% → 1 DIP = 1.5px），按当前窗口 DPI 实时换算。
+            var clampGuard = false;
+            appWindow.Changed += (s, e) =>
+            {
+                if (!e.DidSizeChange || clampGuard) return;
+                try
+                {
+                    var scale = GetDpiForWindow(hwnd) / 96.0;
+                    var minPx = (int)System.Math.Ceiling(720 * scale);
+                    var size = s.Size;
+                    if (size.Width > 0 && size.Width < minPx)
+                    {
+                        clampGuard = true;
+                        try { s.Resize(new Windows.Graphics.SizeInt32(minPx, size.Height)); }
+                        finally { clampGuard = false; }
+                    }
+                }
+                catch (System.Exception ex) { CrashLog.WriteException("WinMinClamp", ex); }
+            };
         }
 
         Nav.SelectionChanged += (_, e) =>
         {
             if (e.SelectedItem is not NavigationViewItem nvi) return;
-            var tag = nvi.Tag?.ToString();
-            try { EncryptedLogger.Log("INFO", "NavChanged", $"tag={tag}, item={nvi.Content}"); } catch { }
-            if (tag != null && Pages.TryGetValue(tag, out var page))
-            {
-                try { EncryptedLogger.Log("INFO", "Navigate", $"page={page.Name}"); } catch { }
-                ContentFrame.Navigate(page, null, new EntranceNavigationTransitionInfo());
-            }
-            // 设置页面隐藏日志框
-            GlobalLogBox.Visibility = tag == "settings" ? Visibility.Collapsed : Visibility.Visible;
+            NavigateToTag(nvi.Tag?.ToString(), nvi.Content?.ToString());
         };
         ContentFrame.NavigationFailed += (_, e) =>
         {
@@ -125,6 +146,19 @@ public sealed partial class MainWindow : Window
 
         LoadSavedTheme();
         StartSystemThemeListener();
+        ApplyAccent(AppSettings.GetString("AccentMode"));
+        // 强调色文本刷随主题重算（浅色压深/深色提亮）；底色 Border 也要重取（none 模式切主题换底色）。
+        // 必须切出主题变更的同步过程再执行——在 ActualThemeChanged 里同步换 SystemBackdrop 会
+        // 访问违例闪退、壁纸解码会卡死 UI（都实证过），全部排到 Dispatcher 下一轮
+        if (Content is FrameworkElement feAccent)
+        {
+            feAccent.ActualThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            {
+                // 各自兜底：任何一个抛异常都不能挡住另一个（实证：背板回调炸断后切换整体失灵）
+                try { ApplyAccent(AppSettings.GetString("AccentMode")); } catch { }
+                try { ApplyBackdrop(AppSettings.GetString("Backdrop")); } catch { }
+            });
+        }
 
         ContentFrame.Navigated += (_, _) =>
         {
@@ -145,7 +179,7 @@ public sealed partial class MainWindow : Window
                 }
         };
 
-        DeviceMonitor.StartAutoPolling();
+        DeviceMonitor.StartDeviceWatch();
         DeviceMonitor.DevicesChanged += () =>
         {
             try { DispatcherQueue.TryEnqueue(() => { RefreshGlobalDeviceBox(); UpdateSidebarFromMonitor(); }); } catch { }
@@ -180,23 +214,240 @@ public sealed partial class MainWindow : Window
         catch { }
     }
 
+    /// <summary>窗口底色刷注入主题字典（运行时注入；写在 App.xaml 的 ThemeDictionaries 会让
+    /// XamlCompiler 静默崩——实证）。浅 #F3F3F3 / 深 #202020，随元素主题自动解析。
+    /// 在 App.OnLaunched 创建窗口之前调用，保证 XAML 首次解析即命中。</summary>
+    internal static void EnsureWindowBaseBrush()
+    {
+        try
+        {
+            var dicts = Application.Current.Resources.ThemeDictionaries;
+            SetBaseBrush(dicts, "Light", 243, 243, 243);
+            SetBaseBrush(dicts, "Dark", 32, 32, 32);
+            SetBaseBrush(dicts, "HighContrast", 32, 32, 32);
+        }
+        catch { }
+
+        static void SetBaseBrush(System.Collections.Generic.IDictionary<object, object> dicts, string key, byte r, byte g, byte b)
+        {
+            if (!dicts.TryGetValue(key, out var v) || v is not Microsoft.UI.Xaml.ResourceDictionary d)
+            {
+                d = new Microsoft.UI.Xaml.ResourceDictionary();
+                dicts[key] = d;
+            }
+            if (!d.ContainsKey("AppWindowBaseBrush"))
+                d["AppWindowBaseBrush"] = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, r, g, b));
+        }
+    }
+
+    /// <summary>可调透明度的亚克力：系统默认 TintOpacity 0.5 偏闷，降到 0.35 让壁纸模糊透出更多，
+    /// 更接近"磨砂玻璃/液态玻璃"的通透感。主题（深/浅）监听根元素 ActualTheme 手动同步。</summary>
+    internal sealed class FrostedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdrop
+    {
+        private readonly Microsoft.UI.Composition.SystemBackdrops.SystemBackdropConfiguration _configuration = new();
+        private Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController? _controller;
+
+        protected override void OnTargetConnected(Microsoft.UI.Composition.ICompositionSupportsSystemBackdrop connectedTarget, Microsoft.UI.Xaml.XamlRoot xamlRoot)
+        {
+            base.OnTargetConnected(connectedTarget, xamlRoot);
+            _configuration.IsInputActive = true;
+            if (_controller is null)
+            {
+                _controller = new Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController();
+                if (xamlRoot.Content is Microsoft.UI.Xaml.FrameworkElement fe)
+                {
+                    SyncTheme(fe);
+                    fe.ActualThemeChanged += (_, _) => SyncTheme(fe);
+                }
+                else
+                {
+                    ApplyTint(dark: true);
+                }
+            }
+            _controller.AddSystemBackdropTarget(connectedTarget);
+            _controller.SetSystemBackdropConfiguration(_configuration);
+        }
+
+        private void SyncTheme(Microsoft.UI.Xaml.FrameworkElement fe)
+        {
+            // 必须设置 Theme 让系统知道当前主题，但要在 SetSystemBackdropConfiguration 之后
+            // 重新确认 tint，防止被系统默认值覆盖。
+            // 整体 try/catch：框架回调可能抛 E_INVALIDARG（crash.log 实证），绝不让异常逃进
+            // ActualThemeChanged 事件链——一旦炸断，MainWindow 的切换处理器就不执行，主题永远切不动
+            try
+            {
+                _configuration.Theme = fe.ActualTheme == ElementTheme.Dark
+                    ? Microsoft.UI.Composition.SystemBackdrops.SystemBackdropTheme.Dark
+                    : Microsoft.UI.Composition.SystemBackdrops.SystemBackdropTheme.Light;
+                ApplyTint(fe.ActualTheme == ElementTheme.Dark);
+            }
+            catch { }
+        }
+
+        /// <summary>框架在激活/主题状态变化时回调 base 实现去刷新配置，但对话框/焦点流转后
+        /// base 会抛 E_INVALIDARG("target")（crash.log 23:52:36 实证）并炸断 ActualThemeChanged
+        /// 事件链。本应用 IsInputActive 常驻 true、tint 全部自管，这里直接吞掉回调不调 base。</summary>
+        protected override void OnDefaultSystemBackdropConfigurationChanged(
+            Microsoft.UI.Composition.ICompositionSupportsSystemBackdrop target,
+            Microsoft.UI.Xaml.XamlRoot xamlRoot)
+        {
+            try { _configuration.IsInputActive = true; } catch { }
+        }
+
+        /// <summary>统一液态玻璃配方：两种主题都用深色材质（亮度层弱，壁纸真透——浅色 Base/Thin
+        /// 材质的白亮度层是"奶白"元凶，实证压不下去）。浅色主题的可读性由卡片加白承担（见
+        /// ApplyBackdrop 的 Liquid* 注入），文字仍是浅色主题的深字。</summary>
+        private void ApplyTint(bool dark)
+        {
+            if (_controller is null) return;
+            try
+            {
+                _controller.Kind = Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicKind.Base;
+                _controller.TintColor = Windows.UI.Color.FromArgb(255, 13, 16, 23);
+                _controller.TintOpacity = 0.08f;
+                _controller.FallbackColor = Windows.UI.Color.FromArgb(180, 13, 16, 23);
+            }
+            catch { }
+        }
+
+        /// <summary>主题切换时同步亚克力控制器着色（同实例复用不会重连，必须手动同步——实证：
+        /// 不同步的话深色配置会留在浅色应用上，整窗泛灰）。</summary>
+        public void ApplyTheme(bool dark)
+        {
+            ApplyTint(dark);
+        }
+
+        protected override void OnTargetDisconnected(Microsoft.UI.Composition.ICompositionSupportsSystemBackdrop disconnectedTarget)
+        {
+            base.OnTargetDisconnected(disconnectedTarget);
+            // 必须释放：ApplyBackdrop 每次切主题/材质都会替换 SystemBackdrop 实例，
+            // 旧控制器不 Dispose 就泄漏合成层——多层磨砂叠加 = 全窗泛灰的"纱"（实证）
+            if (_controller is not null)
+            {
+                _controller.RemoveAllSystemBackdropTargets();
+                _controller.Dispose();
+                _controller = null;
+            }
+        }
+    }
+
+    /// <summary>强调色来源：system=跟随系统 / monet=从桌面壁纸取色（莫奈）。设置页切换，主题变化时重算文本刷。
+    /// 壁纸解码放后台线程——同步解码在 UI 线程上会卡死主题切换（实证）。</summary>
+    public void ApplyAccent(string? mode)
+    {
+        var isDark = (Content as FrameworkElement)?.ActualTheme != ElementTheme.Light;
+        if (mode == "monet")
+        {
+            var themeDark = isDark;
+            Task.Run(() =>
+            {
+                var c = MonetAccent.ExtractFromWallpaper();
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (c is not null) MonetAccent.Apply(c.Value, themeDark);
+                    else { MonetAccent.LastStatus = MonetAccent.LastStatus is "" ? "取色失败，已用系统强调色" : MonetAccent.LastStatus; MonetAccent.Clear(); }
+                });
+            });
+            return;
+        }
+        MonetAccent.LastStatus = "使用系统强调色";
+        MonetAccent.Clear();
+    }
+
     private void LoadSavedTheme()
     {
         try
         {
             var theme = AppSettings.GetString("Theme");
-            if (theme is null) return;
             if (Content is FrameworkElement fe)
             {
+                // "跟随系统"立即落成明确的浅/深（模糊的 Default 态会让材质层/内容主题混搭成糊）
                 fe.RequestedTheme = theme switch
                 {
                     "light" => ElementTheme.Light,
                     "dark" => ElementTheme.Dark,
-                    _ => ElementTheme.Default
+                    _ => ResolveSystemTheme()
                 };
             }
         }
         catch { }
+        // 首次 ApplyBackdrop 不在这里：构造期窗口未 Activate，合成器背衬连接会静默失败
+        // （亚克力不画 → 裸黑全露出来）。挪到 App.OnLaunched 的 Activate 之后（实证）
+    }
+
+    /// <summary>
+    /// 窗口背景材质：none=不透明（默认，Windows 11 标准底色）/ mica=云母（采样桌面壁纸，最省 GPU）/
+    /// acrylic=亚克力磨砂（低着色不透明度，壁纸模糊透出更多）。随设置页切换并持久化。
+    /// 液态玻璃没有系统级等价物——亚克力 + 半透明卡片是最接近的观感。
+    /// </summary>
+    // 背景材质实例单例复用：每次 ApplyBackdrop 都 new 会泄漏旧的合成控制器
+    // （旧磨砂层叠在窗口上越切越灰——实证）；同实例重赋值不触发重连
+    private readonly FrostedAcrylicBackdrop _acrylicBackdrop = new();
+
+    public void ApplyBackdrop(string? mode)
+    {
+        try
+        {
+            mode = "acrylic"; // 材质只剩亚克力：旧配置里的 none/mica 一律归一，避免回退到不透明底色
+            EnsureWindowBaseBrush();
+            SystemBackdrop = _acrylicBackdrop;
+            try { EncryptedLogger.Log("INFO", "外观-背景材质", $"mode={mode}, rootTheme={(Content as FrameworkElement)?.ActualTheme}"); } catch { }
+            // 材质模式清掉底色 Border 透出合成器背景。
+            // 不能靠 XAML ThemeResource：启动时主题字典尚未注入（后来新增资源不触发重解析）——实证
+            if (WindowBaseBorder is { } border)
+            {
+                border.Background = null;
+            }
+
+            // 侧栏与内容区分色：统一深色材质配方后两种主题都全透明。深玻璃上浅色主题的可读性：
+            // 标题栏/窗格垫 55% 白霜（品牌字与侧栏深字可读），内容区垫 20% 薄洗（页标题等卡外文字可读），
+            // 卡片本身由 Liquid* 注入加白（下方）
+            var res = Application.Current.Resources;
+            var darkTheme = (Content as FrameworkElement)?.ActualTheme == ElementTheme.Dark;
+            Brush B(byte a, byte r, byte g, byte b) => new SolidColorBrush(Color.FromArgb(a, r, g, b));
+            if (AppTitleBar is { } titleBar)
+            {
+                titleBar.Background = darkTheme ? null : B(140, 243, 244, 248);
+            }
+            res["NavigationViewContentBackground"] = darkTheme ? B(0, 0, 0, 0) : B(50, 255, 255, 255);
+            res["NavigationViewExpandedPaneBackground"] = darkTheme ? B(108, 10, 12, 18) : B(140, 243, 244, 248);
+            // 液态玻璃卡片刷按主题注入：深玻璃上浅色主题需要 50%+ 白垫底，深字才可读。
+            // 页面里引用的是 ThemeResource，注入后切主题即重解析
+            res["LiquidCardBg"] = darkTheme ? B(0x0D, 255, 255, 255) : B(0x8C, 255, 255, 255);
+            res["LiquidItemBg"] = darkTheme ? B(0x0A, 255, 255, 255) : B(0x7A, 255, 255, 255);
+            res["LiquidSubBg"] = darkTheme ? B(0x12, 255, 255, 255) : B(0x85, 255, 255, 255);
+            res["LiquidToolBg"] = darkTheme ? B(0x12, 255, 255, 255) : B(0x85, 255, 255, 255);
+            res["LiquidButtonBg"] = darkTheme ? B(0x10, 255, 255, 255) : B(0x59, 255, 255, 255);
+            res["LiquidButtonBgHover"] = darkTheme ? B(0x1A, 255, 255, 255) : B(0x7A, 255, 255, 255);
+
+            // 应用级资源覆盖不会触发 NavigationView 已解析的模板刷重算——重设它的 RequestedTheme
+            // 强制重解析。注意必须镜像根的实际主题：切回 Default 会跟随系统主题，
+            // 系统深+应用浅 = 整棵导航子树解析成深色主题而表面是浅色刷——混搭成糊（实证）
+            if (Nav is { } nav && (Content as FrameworkElement) is { } feRoot)
+            {
+                nav.RequestedTheme = feRoot.ActualTheme;
+                _acrylicBackdrop.ApplyTheme(feRoot.ActualTheme == ElementTheme.Dark);
+            }
+        }
+        catch (Exception ex)
+        {
+            // 主题管线此前整段被 try/catch 吞掉（切深色无反应却查无此错）——必须留痕
+            try { EncryptedLogger.Log("ERROR", "外观-背景材质", $"ApplyBackdrop 异常: {ex}"); } catch { }
+        }
+    }
+
+    /// <summary>解析当前系统主题（跟随系统时立即落成明确的浅/深——模糊的 Default 态会让
+    /// 亚克力层/内容主题在切换瞬间混搭成"糊"）。</summary>
+    public static ElementTheme ResolveSystemTheme()
+    {
+        try
+        {
+            var bg = new Windows.UI.ViewManagement.UISettings()
+                .GetColorValue(Windows.UI.ViewManagement.UIColorType.Background);
+            var luma = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) / 255.0;
+            return luma > 0.5 ? ElementTheme.Light : ElementTheme.Dark;
+        }
+        catch { return ElementTheme.Dark; }
     }
 
     private void StartSystemThemeListener()
@@ -215,7 +466,10 @@ public sealed partial class MainWindow : Window
 
                         if (Content is FrameworkElement fe)
                         {
-                            fe.RequestedTheme = ElementTheme.Default;
+                            // 跟随系统也落成明确的浅/深（Default 模糊态会混搭材质层——实证）
+                            fe.RequestedTheme = ResolveSystemTheme();
+                            ApplyBackdrop(AppSettings.GetString("Backdrop"));
+                            ApplyAccent(AppSettings.GetString("AccentMode"));
                         }
                     }
                     catch { }
@@ -341,6 +595,16 @@ public sealed partial class MainWindow : Window
         SidebarCodename.Text = string.IsNullOrEmpty(codename) ? "-" : codename;
         SidebarBlStatus.Text = string.IsNullOrEmpty(blStatus) ? "-" : blStatus;
         SidebarAbSlot.Text = string.IsNullOrEmpty(abSlot) ? "-" : abSlot;
+        // 状态灯：灰=未连接，橙=Fastboot 模式，绿=ADB 已连接
+        if (DeviceStatusDot is { } dot)
+        {
+            var color = status is null || status.Contains("未连接")
+                ? Microsoft.UI.Colors.Gray
+                : status.Contains("Fastboot")
+                    ? Windows.UI.Color.FromArgb(255, 240, 150, 40)
+                    : Windows.UI.Color.FromArgb(255, 46, 204, 113);
+            dot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(color);
+        }
     }
 
     private string? _lastDeviceKey;
@@ -348,9 +612,16 @@ public sealed partial class MainWindow : Window
     private void RefreshGlobalDeviceBox()
     {
         var devices = DeviceMonitor.Devices;
-        var currentKey = string.Join(",", devices.Select(d => d.Serial));
+        var currentKey = string.Join(",", devices.Select(d => $"{d.Serial}:{d.Mode}"));
+        var displayedSerials = GlobalDeviceBox.Items
+            .OfType<ComboBoxItem>()
+            .Select(item => item.Tag as string)
+            .Where(serial => !string.IsNullOrEmpty(serial))
+            .ToHashSet();
+        var deviceSerials = devices.Select(d => d.Serial).ToHashSet();
 
-        if (currentKey == _lastDeviceKey) return;
+        // 设备快照未变化时仍校验 UI，避免条目被清空或绑定丢失后永远不再刷新。
+        if (currentKey == _lastDeviceKey && displayedSerials.SetEquals(deviceSerials)) return;
         _lastDeviceKey = currentKey;
         try { EncryptedLogger.Log("INFO", "设备列表更新", $"devices={devices.Count}, selected={SelectedSerial}"); } catch { }
 
@@ -374,7 +645,7 @@ public sealed partial class MainWindow : Window
             if (existingSerials.Contains(serial)) continue;
             var item = new ComboBoxItem
             {
-                Content = $"{DeviceMonitor.GetDisplayName(serial, mode)} · {mode}",
+                Content = DeviceMonitor.GetDisplayName(serial, mode),
                 Tag = serial,
                 FontSize = 12
             };
@@ -427,7 +698,7 @@ public sealed partial class MainWindow : Window
                 var devices = DeviceMonitor.Devices;
                 var dev = devices.FirstOrDefault(d => d.Serial == serial);
                 if (!string.IsNullOrEmpty(dev.Mode))
-                    item.Content = $"{DeviceMonitor.GetDisplayName(serial, dev.Mode)} · {dev.Mode}";
+                    item.Content = DeviceMonitor.GetDisplayName(serial, dev.Mode);
             }
         }
     }
@@ -450,6 +721,13 @@ public sealed partial class MainWindow : Window
             UpdateSidebarDevice(mode == "FastbootD" ? "FastbootD 已连接" : "Fastboot 已连接",
                 DeviceMonitor.Codename, DeviceMonitor.BlStatus, DeviceMonitor.AbSlot);
             RefreshGlobalDeviceBoxDisplay();
+        }
+        else if (mode is "9008" or "MTK")
+        {
+            // 串口设备（QDLoader/VCOM）：读不了品牌/代号，只显示连接状态与端口。
+            // serial 非 COM 开头 = 缺驱动（DetectUsbDevices 退化成实例 ID），提示装驱动
+            var hint = serial.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ? serial : "未装驱动";
+            UpdateSidebarDevice($"{mode} 已连接（{hint}）", "-", "-", "-");
         }
         else if (DeviceMonitor.Codename == "-")
         {
@@ -535,25 +813,39 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            string result;
             // 小米系：ro.boot.flash.locked 1=已锁 0=已解锁
             var locked = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.boot.flash.locked", ct, TimeSpan.FromSeconds(3)))
                 .FirstOrDefault(l => !IsAdbError(l))?.Trim();
             if (!string.IsNullOrEmpty(locked))
-                return locked == "1" ? "已上锁" : "已解锁";
+            {
+                result = locked == "1" ? "已上锁" : "已解锁";
+            }
+            else
+            {
+                // 通用：ro.boot.vbmeta.device_state
+                var state = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.boot.vbmeta.device_state", ct, TimeSpan.FromSeconds(3)))
+                    .FirstOrDefault(l => !IsAdbError(l))?.Trim();
+                if (!string.IsNullOrEmpty(state))
+                {
+                    result = state == "locked" ? "已上锁" : "已解锁";
+                }
+                else
+                {
+                    // 兜底：ro.boot.verifiedbootstate（green=锁定校验通过 / orange=解锁；原实现比对 "locked" 永假，已修正）
+                    var vbs = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.boot.verifiedbootstate", ct, TimeSpan.FromSeconds(3)))
+                        .FirstOrDefault(l => !IsAdbError(l))?.Trim();
+                    result = !string.IsNullOrEmpty(vbs)
+                        ? (vbs.Equals("green", StringComparison.OrdinalIgnoreCase) ? "已上锁" : "已解锁")
+                        : "-";
+                }
+            }
 
-            // 通用：ro.boot.vbmeta.device_state
-            var state = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.boot.vbmeta.device_state", ct, TimeSpan.FromSeconds(3)))
-                .FirstOrDefault(l => !IsAdbError(l))?.Trim();
-            if (!string.IsNullOrEmpty(state))
-                return state == "locked" ? "已上锁" : "已解锁";
-
-            // 兜底：ro.boot.verifiedbootstate
-            var vbs = (await AndroidTools.RunToolLines(adb, $"-s {serial} shell getprop ro.boot.verifiedbootstate", ct, TimeSpan.FromSeconds(3)))
-                .FirstOrDefault(l => !IsAdbError(l))?.Trim();
-            if (!string.IsNullOrEmpty(vbs))
-                return vbs == "locked" ? "已上锁" : "已解锁";
-
-            return "-";
+            // 侧栏只做属性级展示，不自动提权：这里曾经挂了 CrossCheckBlFromBootParamsAsync
+            // （su 读 /proc/cmdline 交叉复核），导致无论在哪个页面、一插设备就自动 su 读手机
+            // 文件、手机端反复弹 root 授权。防伪造的内核参数复核留给用户主动的检查点——
+            // 设备信息页「读信息」与 Root 修补前的校验（两处都是显式操作）。
+            return result;
         }
         catch { return "-"; }
     }
@@ -575,6 +867,197 @@ public sealed partial class MainWindow : Window
             return "-";
         }
         catch { return "-"; }
+    }
+
+    /// <summary>导航到 tag 对应页面（导航项点击与底部「设置」按钮共用）。</summary>
+    private void NavigateToTag(string? tag, string? label)
+    {
+        try { EncryptedLogger.Log("INFO", "NavChanged", $"tag={tag}, item={label}"); } catch { }
+        if (tag != null && Pages.TryGetValue(tag, out var page) && ContentFrame.CurrentSourcePageType != page)
+        {
+            try { EncryptedLogger.Log("INFO", "Navigate", $"page={page.Name}"); } catch { }
+            ContentFrame.Navigate(page, null, new EntranceNavigationTransitionInfo());
+        }
+        // 设置页面隐藏日志框
+        GlobalLogBox.Visibility = tag == "settings" ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnSidebarAdbCmd(object sender, RoutedEventArgs e) => OpenAdbCmd();
+
+    // ==================== 全局 GitHub 登录（标题栏入口） ====================
+
+    // 登录弹窗/按钮复用同一份状态；图标字形由 RefreshGithubAuthUi 按登录态切换
+    private bool _authBusy;
+
+    private void RefreshGithubAuthUi()
+    {
+        // 侧栏按钮只有图标：未登录访客头像（E77B）、已登录联系人（E779）；状态/用户名看点击后的弹层
+        GithubAuthIcon.Glyph = GitHubAuth.HasToken ? ((char)0xE779).ToString() : ((char)0xE77B).ToString();
+        ToolTipService.SetToolTip(GithubAuthBtn, GitHubAuth.HasToken
+            ? (GitHubAuth.LoginName is { } n ? $"已登录 GitHub：{n}" : "已登录 GitHub")
+            : "登录 GitHub（全局一份令牌）：组件更新查询 60 → 5000 次/小时、内核编译工作流");
+    }
+
+    /// <summary>
+    /// 侧栏登录按钮：未登录 → 弹模态对话框显示设备码（大号居中，状态实时刷新，成功自动关）；
+    /// 已登录 → 弹对话框显示用户名 + 退出按钮（用户名点击时才读，1 次 API，不烧启动配额）。
+    /// 弹窗期间 _authBusy 防重入；浏览器授权由用户在后台完成，关闭弹窗不打断轮询。
+    /// </summary>
+    private async void OnGithubAuthClick(object sender, RoutedEventArgs e)
+    {
+        if (_authBusy) return; // 已有一次登录/读取在跑：不叠加第二个模态框
+        _authBusy = true;
+        try
+        {
+            if (GitHubAuth.HasToken) await ShowAuthInfoDialogAsync();
+            else await RunDeviceLoginDialogAsync();
+        }
+        finally { _authBusy = false; }
+        RefreshGithubAuthUi();
+    }
+
+    /// <summary>已登录：显示用户名（懒加载）+ 退出按钮。</summary>
+    private async Task ShowAuthInfoDialogAsync()
+    {
+        var status = new TextBlock
+        {
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            Text = GitHubAuth.LoginName is { } n ? $"已登录：{n}" : "已登录 GitHub（读取用户名中…）",
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        var logoutBtn = new Button { Content = "退出登录", HorizontalAlignment = HorizontalAlignment.Left };
+        var panel = new StackPanel { Spacing = 6 };
+        panel.Children.Add(status);
+        panel.Children.Add(logoutBtn);
+
+        var dialog = new ContentDialog
+        {
+            Title = "GitHub 账号",
+            Content = panel,
+            CloseButtonText = "关闭",
+            XamlRoot = Content.XamlRoot
+        };
+        // 退出按钮点了先刷新文字再收起弹窗
+        logoutBtn.Click += (_, _) =>
+        {
+            GitHubAuth.Logout(); // 广播 → 各页面按钮同步
+            status.Text = "已退出登录（查询配额回到 60 次/小时）";
+            dialog.Hide();
+        };
+        _ = dialog.ShowAsync();
+
+        if (GitHubAuth.LoginName is null)
+        {
+            var name = await GitHubAuth.FetchLoginNameAsync(
+                msg => DispatcherQueue.TryEnqueue(() => status.Text = msg), CancellationToken.None);
+            if (name is not null)
+                DispatcherQueue.TryEnqueue(() => status.Text = $"已登录：{name}");
+        }
+    }
+
+    /// <summary>未登录：模态对话框跑完整个设备码流程，设备码大号显示、状态实时刷新、成功自动关。</summary>
+    private async Task RunDeviceLoginDialogAsync()
+    {
+        // 码用超大字号居中高亮，状态行放在下面实时更新——全程锁在这个模态框里，不会被任何东西覆盖
+        var codeText = new TextBlock
+        {
+            FontSize = 40,
+            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Text = "正在获取设备码…",
+            Margin = new Thickness(0, 4, 0, 4)
+        };
+        var statusText = new TextBlock
+        {
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Text = "正在连接 GitHub…",
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+        var stack = new StackPanel { Spacing = 4 };
+        stack.Children.Add(codeText);
+        stack.Children.Add(statusText);
+
+        var dialog = new ContentDialog
+        {
+            Title = "登录 GitHub",
+            Content = stack,
+            CloseButtonText = "关闭",
+            XamlRoot = Content.XamlRoot
+        };
+        _ = dialog.ShowAsync(); // 不 await：让登录流程在弹窗打开的同时推进
+
+        var cts = new CancellationTokenSource();
+        // 用户手动关掉弹窗 → 取消后台登录（否则轮询会一直挂着）
+        dialog.CloseButtonClick += (_, _) => cts.Cancel();
+
+        try
+        {
+            var ok = await GitHubAuth.LoginWithDeviceFlowAsync(msg =>
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    // 带「设备码 XXXX-XXXX」的行把码抽出来放大显示，其余作为状态小字
+                    var m = System.Text.RegularExpressions.Regex.Match(msg, "设备码\\s*([A-Za-z0-9\\-]+)");
+                    if (m.Success)
+                    {
+                        codeText.FontSize = 40;
+                        codeText.Text = m.Groups[1].Value.ToUpperInvariant();
+                        statusText.Text = msg.Replace(m.Value, "").Trim('：', ' ', '，', '。');
+                    }
+                    else
+                    {
+                        statusText.Text = msg;
+                    }
+                }), cts.Token);
+
+            if (ok)
+            {
+                // 成功即刻关窗：侧栏图标切到联系人、悬停显示用户名就是成功反馈。
+                // 不做「即将关闭」倒计时——延迟关窗一卡就像假的
+                DispatcherQueue.TryEnqueue(dialog.Hide);
+            }
+            // 失败/取消：弹窗保持打开，状态行已显示原因，用户可自行关闭
+        }
+        catch (OperationCanceledException)
+        {
+            DispatcherQueue.TryEnqueue(() => statusText.Text = "已取消登录");
+        }
+    }
+
+    private void OnSidebarSettings(object sender, RoutedEventArgs e)
+    {
+        // 按钮导航 NavigationView 不知情，先清掉选中，避免高亮错停在上一个页面
+        Nav.SelectedItem = null;
+        NavigateToTag("settings", "设置");
+    }
+
+    /// <summary>打开命令行窗口：cd 到内置 platform-tools，可直接敲 adb / fastboot。</summary>
+    private void OpenAdbCmd()
+    {
+        try
+        {
+            var adb = AndroidTools.ToolPath("adb.exe");
+            var dir = System.IO.Path.GetDirectoryName(adb ?? "");
+            if (string.IsNullOrEmpty(dir) || !System.IO.Directory.Exists(dir))
+            {
+                try { EncryptedLogger.Log("ERROR", "AdbCmd", "未找到内置 platform-tools"); } catch { }
+                return;
+            }
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/K cd /d \"{dir}\"",
+                WorkingDirectory = dir,
+                UseShellExecute = true,
+            };
+            System.Diagnostics.Process.Start(psi);
+            try { EncryptedLogger.Log("INFO", "AdbCmd", $"dir={dir}"); } catch { }
+        }
+        catch (System.Exception ex) { CrashLog.WriteException("AdbCmd", ex); }
     }
 
     private void OnGlobalDeviceChanged(object sender, SelectionChangedEventArgs e)
@@ -617,7 +1100,7 @@ public sealed partial class MainWindow : Window
         });
         stack.Children.Add(new TextBlock
         {
-            Text = $"版本 {System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0"} — {DateTime.Now.Year}",
+            Text = $"版本 {GetAppVersionText()} — {DateTime.Now.Year}",
             FontSize = 12,
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorTertiaryBrush"]
         });
@@ -647,12 +1130,13 @@ public sealed partial class MainWindow : Window
         {
             ("设备检测", "ADB 检测设备、设备信息、驱动安装等在线工具集成"),
             ("投屏控制", "scrcpy 投屏/录制投屏、支持按键映射"),
-            ("链接解析", "小米固件直链解析"),
-            ("取包工具", "云端获取分区工具 (boot/system 等)"),
+            ("ROM搜索", "小米固件 ROM 搜索 + 直链解析"),
+            ("分区提取", "payload/super 解析 · 免整包下载按需提取"),
             ("Root 专区", "boot/init_boot 修补注入 Magisk/KernelSU"),
             ("断点下载", "多线程断点续传 + 全速下载"),
             ("小米线刷", "fastboot 刷机 (镜像版/增量版 sideload)"),
-            ("Fastboot 分区读写", "自定义 fastboot 分区执行擦除/刷写/读取"),
+            ("9008 深度刷机", "Qualcomm EDL 救砖（fh_loader 串口直刷）"),
+            ("分区读取", "fastboot 分区回读 + root dd 读写"),
             ("应用管理", "APK 安装/卸载/提取/悬浮"),
             ("文件管理", "适配内上传/下载手机文件"),
             ("超级提取", "payload.bin / super.img 提取内核"),
@@ -707,6 +1191,7 @@ public sealed partial class MainWindow : Window
         AddText(stack, "其他项目：");
         AddCredit(stack, "AnyBase Kernel (GPL-3.0) — xingguangcuican6666", "https://github.com/xingguangcuican6666/ABK_repo");
         AddCredit(stack, "AnyKernel3 (GPL-2.0) — osm0sis", "https://github.com/osm0sis/AnyKernel3");
+        AddCredit(stack, "AB Download Manager (Apache-2.0) — amir1376", "https://github.com/amir1376/ab-download-manager");
         AddCredit(stack, "BoringSSL (ISC) — Google", "https://boringssl.googlesource.com/boringssl");
         AddCredit(stack, "Expat XML Parser (MIT)", "https://github.com/libexpat/libexpat");
         AddCredit(stack, "Brotli (MIT) — Brotli Authors", "https://github.com/google/brotli");
@@ -778,6 +1263,19 @@ public sealed partial class MainWindow : Window
             TextWrapping = TextWrapping.Wrap,
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         });
+    }
+
+    /// <summary>应用版本文本：优先 InformationalVersion（0.0.1Beta），AssemblyVersion 会丢 Beta 标。</summary>
+    private static string GetAppVersionText()
+    {
+        try
+        {
+            var path = System.Reflection.Assembly.GetEntryAssembly()?.Location;
+            var ver = !string.IsNullOrEmpty(path) ? System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductVersion : null;
+            if (!string.IsNullOrWhiteSpace(ver)) return ver;
+        }
+        catch { }
+        return System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0";
     }
 
     /// <summary>读取实际随程序部署的 Windows App SDK 运行时版本，避免关于页写死版本号说谎。</summary>

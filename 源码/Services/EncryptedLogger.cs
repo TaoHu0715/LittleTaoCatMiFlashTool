@@ -3,7 +3,7 @@ using System.Text;
 namespace RomExtractor.Services;
 
 /// <summary>
-/// 操作日志服务：每步操作记录到日志文件（明文）。
+/// 操作日志服务：每步操作记录到日志文件（明文，历史上曾加密，类名沿用旧称）。
 /// 日志目录：%APPDATA%\RomExtractor\logs\
 /// 文件名：session_YYYYMMDD_HHmmss.log
 /// </summary>
@@ -81,8 +81,9 @@ public static class EncryptedLogger
         var detail = $"cmd={command} | exit={status} | {elapsed.TotalMilliseconds:F0}ms";
         if (!string.IsNullOrEmpty(output))
         {
-            var truncated = output.Length > 500 ? output[..500] + "..." : output;
-            detail += $" | out={truncated}";
+            // 命令输出完整落日志，不做任何截断：getvar all 的分区表、刷写明细都是排查的生命线，
+            // 2000/20000 字符的上限都会把大分区表砍成半截——日志就该是完整的。
+            detail += $" | out={output}";
         }
         Log("CMD", "adb/fastboot", detail);
     }

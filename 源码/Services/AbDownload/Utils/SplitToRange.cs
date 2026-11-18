@@ -1,3 +1,10 @@
+// ------------------------------------------------------------------
+// Ported from AB Download Manager (https://github.com/amir1376/ab-download-manager)
+// Copyright (c) amir1376. Licensed under the Apache License, Version 2.0.
+// Modified: ported from Kotlin to C# and adapted for RomExtractor.
+// See THIRD-PARTY-NOTICES.md and Services/AbDownload/NOTICE.md.
+// ------------------------------------------------------------------
+
 namespace RomExtractor.AbDownload.Utils;
 
 /// <summary>
@@ -16,7 +23,10 @@ public static class SplitToRange
         if (minPartSize < 1) throw new ArgumentOutOfRangeException(nameof(minPartSize), $"minPartSize must be >= 1 passed: {minPartSize}");
         if (maxPartCount < 1) throw new ArgumentOutOfRangeException(nameof(maxPartCount), $"maxPartCount must be >= 1 passed: {maxPartCount}");
 
-        var minParts = (size + minPartSize - 1) / minPartSize; // 向上取整除法
+        // 向下取整：段数 = size/minPartSize 才能保证每段 >= minPartSize。
+        // 早先用向上取整（ceil），size 略超 minPartSize 倍数时会切出半个小段
+        //（如 131073 字节 + 128KB 最小段 → 2×64KB，违反 MinPartSize 设置）
+        var minParts = Math.Max(1, size / minPartSize);
         var actualPartCount = Math.Min(maxPartCount, minParts);
         var idealPartSize = size / actualPartCount;
         var ranges = new List<(long From, long To)>((int)actualPartCount);

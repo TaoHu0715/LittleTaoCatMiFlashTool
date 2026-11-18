@@ -18,7 +18,21 @@ public sealed partial class SettingsPage : Page
         RefreshLogStats();
         BuildAboutInfo();
         BuildLicenses();
+        // 自定义 su 路径：先填初值再挂事件，避免程序化赋值被当成用户改动
+        SuPathBox.Text = AppSettings.GetString("SuPath") ?? "";
+        SuPathBox.TextChanged += OnSuPathChanged;
     }
+
+    #region Root / su
+
+    private void OnSuPathChanged(object sender, TextChangedEventArgs e)
+    {
+        // 实时落盘 + 清 su 风格缓存（下次命令按新路径重新探测；清缓存无副作用）
+        AppSettings.Set("SuPath", SuPathBox.Text.Trim());
+        AndroidTools.ResetSuStyle();
+    }
+
+    #endregion
 
     private void OnPageLoaded(object sender, RoutedEventArgs e) { }
 
@@ -76,6 +90,7 @@ public sealed partial class SettingsPage : Page
     private async void OnCleanNow(object sender, RoutedEventArgs e)
     {
         var dir = EncryptedLogger.LogDir;
+        var currentFile = EncryptedLogger.CurrentFile;
         int deleted = 0;
         long freed = 0;
 
@@ -83,6 +98,10 @@ public sealed partial class SettingsPage : Page
         {
             foreach (var f in Directory.GetFiles(dir, "session_*.log"))
             {
+                // 当前会话正在写的日志不能删：删了本次日志断档，文件句柄占用还可能让删除失败
+                if (!string.IsNullOrEmpty(currentFile) &&
+                    string.Equals(f, currentFile, StringComparison.OrdinalIgnoreCase))
+                    continue;
                 var size = new FileInfo(f).Length;
                 File.Delete(f);
                 freed += size;
@@ -95,8 +114,10 @@ public sealed partial class SettingsPage : Page
 
         var dialog = new ContentDialog
         {
-            Title = "清理完成",
-            Content = $"已删除 {deleted} 个日志文件，释放 {(freed / 1024.0):F0} KB 空间",
+            Title = deleted > 0 ? "清理完成" : "没有可清理的日志",
+            Content = deleted > 0
+                ? $"已删除 {deleted} 个日志文件，释放 {(freed / 1024.0):F0} KB 空间（当前会话日志保留）"
+                : "没有可清理的历史日志（当前会话日志保留）",
             CloseButtonText = "确定",
             XamlRoot = XamlRoot
         };
@@ -125,6 +146,10 @@ public sealed partial class SettingsPage : Page
             ElementTheme.Dark => 2,
             _ => 0
         };
+        // 材质固定为亚克力（选择器已按需求移除，旧配置 none/mica 由 ApplyBackdrop 归一）
+        AccentBox.SelectedIndex = AppSettings.GetString("AccentMode") == "monet" ? 1 : 0;
+        ReextractAccentBtn.Visibility = AccentBox.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+        AccentStatusText.Text = Services.MonetAccent.LastStatus;
         _loading = false;
     }
 
@@ -134,11 +159,12 @@ public sealed partial class SettingsPage : Page
         var root = App.MainWindowInstance?.Content as FrameworkElement;
         if (root is null) return;
         var tag = (ThemeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        // "跟随系统"立即落成明确的浅/深（Default 模糊态会让材质层/内容主题混搭成糊——实证）
         root.RequestedTheme = tag switch
         {
             "light" => ElementTheme.Light,
             "dark" => ElementTheme.Dark,
-            _ => ElementTheme.Default
+            _ => MainWindow.ResolveSystemTheme()
         };
         try
         {
@@ -147,12 +173,40 @@ public sealed partial class SettingsPage : Page
         catch { }
     }
 
+    private void OnAccentChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        var tag = (AccentBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "system";
+        try
+        {
+            AppSettings.Set("AccentMode", tag);
+            (App.MainWindowInstance as MainWindow)?.ApplyAccent(tag);
+            ReextractAccentBtn.Visibility = tag == "monet" ? Visibility.Visible : Visibility.Collapsed;
+            AccentStatusText.Text = Services.MonetAccent.LastStatus;
+        }
+        catch { }
+    }
+
+    private void OnReextractAccent(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            (App.MainWindowInstance as MainWindow)?.ApplyAccent("monet");
+            AccentStatusText.Text = Services.MonetAccent.LastStatus;
+        }
+        catch { }
+    }
+
     private void BuildAboutInfo()
     {
         Brush sec = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
-        var ver = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0";
+        // 显示 InformationalVersion（如 0.0.1Beta）；AssemblyVersion 只有 0.0.1 会丢 Beta 标
+        var path = System.Reflection.Assembly.GetEntryAssembly()?.Location;
+        var ver = (!string.IsNullOrEmpty(path) ? System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductVersion : null)
+                  ?? System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0";
 
         AddInfoRow(AboutStack, "版本", ver);
+        AddInfoRow(AboutStack, "作者", "GENSHIN-HUTAO");
         AddInfoRow(AboutStack, "运行时", ".NET 8 / WinUI 3 (Windows App SDK)");
         AddInfoRow(AboutStack, "运行模式", DetectRunMode());
     }

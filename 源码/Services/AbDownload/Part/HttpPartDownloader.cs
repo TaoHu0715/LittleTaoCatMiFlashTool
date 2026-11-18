@@ -1,3 +1,10 @@
+// ------------------------------------------------------------------
+// Ported from AB Download Manager (https://github.com/amir1376/ab-download-manager)
+// Copyright (c) amir1376. Licensed under the Apache License, Version 2.0.
+// Modified: ported from Kotlin to C# and adapted for RomExtractor.
+// See THIRD-PARTY-NOTICES.md and Services/AbDownload/NOTICE.md.
+// ------------------------------------------------------------------
+
 using RomExtractor.AbDownload.Connection;
 using RomExtractor.AbDownload.Destination;
 using RomExtractor.AbDownload.DownloadItem.Http;
@@ -68,6 +75,7 @@ public sealed class HttpPartDownloader : PartDownloader<RangedPart>
 
         var writer = GetDestWriter();
         writer.Prepare();
+        MarkProgress(); // 连接建立也算流动：从这里开始计「无数据」时长
         try
         {
             var buffer = new byte[81920];
@@ -97,6 +105,7 @@ public sealed class HttpPartDownloader : PartDownloader<RangedPart>
 
                 writer.Write(buffer.AsSpan(0, n));
                 Part.Current += n;
+                MarkProgress();
 
                 if (firstLoop)
                 {

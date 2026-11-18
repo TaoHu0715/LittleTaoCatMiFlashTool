@@ -1,0 +1,1909 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>Little Tao Cat - 液态玻璃全面功能控制台</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    @keyframes floatLight {
+      0%, 100% { transform: translate(0, 0) scale(1); }
+      33% { transform: translate(45px, -35px) scale(1.15); }
+      66% { transform: translate(-35px, 45px) scale(0.95); }
+    }
+    @keyframes liquidFlow {
+      0% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+    @keyframes breatheSlow {
+      0%, 100% { opacity: 0.35; filter: blur(52px); }
+      50% { opacity: 0.75; filter: blur(64px); }
+    }
+    @keyframes shimmer {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(200%); }
+    }
+    @keyframes pageIn {
+      0% {
+        opacity: 0;
+        transform: translateY(12px) scale(0.99);
+        filter: blur(6px);
+      }
+      100% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        filter: blur(0px);
+      }
+    }
+
+    .page-enter-active {
+      animation: pageIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    /* ══════ 浅色 / 深色透明液态磨砂主题变量 ══════ */
+    body.theme-dark {
+      --window-tint: rgba(12, 15, 24, 0.52);
+      --window-text: #f8fafc;
+      --window-subtext: #94a3b8;
+      --card-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 40%, rgba(18, 24, 38, 0.25) 100%);
+      --glass-border: rgba(255, 255, 255, 0.5);
+      --glass-border-hover: rgba(255, 255, 255, 0.9);
+      --glass-lip: rgba(255, 255, 255, 0.85);
+      --card-shadow: rgba(0, 0, 0, 0.4);
+      --card-shadow-hover: rgba(0, 0, 0, 0.6);
+      --sidebar-bg: rgba(10, 12, 18, 0.42);
+      --console-bg: rgba(8, 11, 18, 0.82);
+      --badge-bg: rgba(16, 185, 129, 0.25);
+      --badge-fg: #6ee7b7;
+      --input-bg: rgba(0, 0, 0, 0.35);
+    }
+
+    body.theme-light {
+      --window-tint: rgba(255, 255, 255, 0.45);
+      --window-text: #0f172a;
+      --window-subtext: #334155;
+      --card-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0.35) 45%, rgba(240, 245, 255, 0.25) 100%);
+      --glass-border: rgba(255, 255, 255, 0.95);
+      --glass-border-hover: #ffffff;
+      --glass-lip: #ffffff;
+      --card-shadow: rgba(15, 23, 42, 0.12);
+      --card-shadow-hover: rgba(15, 23, 42, 0.2);
+      --sidebar-bg: rgba(255, 255, 255, 0.35);
+      --console-bg: rgba(255, 255, 255, 0.82);
+      --badge-bg: rgba(16, 185, 129, 0.2);
+      --badge-fg: #047857;
+      --input-bg: rgba(255, 255, 255, 0.4);
+    }
+
+    /* ═══ 双层透明磨砂体系 ═══ */
+    .window-acrylic-base {
+      background: var(--window-tint);
+      backdrop-filter: blur(48px) saturate(210%) brightness(100%);
+      -webkit-backdrop-filter: blur(48px) saturate(210%) brightness(100%);
+      border: 1.5px solid var(--glass-border);
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.2);
+      color: var(--window-text);
+      transition: background 0.4s ease, border-color 0.4s ease, color 0.3s ease;
+    }
+
+    /* ═══ 纯液态玻璃卡片体系 ═══ */
+    .liquid-glass-card {
+      position: relative;
+      background: var(--card-bg);
+      border: 1.5px solid var(--glass-border);
+      border-radius: 22px;
+      box-shadow: 
+        inset 0 1.5px 2px 0 var(--glass-lip),
+        inset 0 -1.5px 2px 0 rgba(0, 0, 0, 0.12),
+        inset 1.5px 0 2px 0 rgba(255, 255, 255, 0.4),
+        0 14px 36px -10px var(--card-shadow);
+      transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+      overflow: hidden;
+    }
+    /* 卡片顶部曲面镜面反光流光 */
+    .liquid-glass-card::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 48px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0) 100%);
+      pointer-events: none;
+      border-radius: 20px 20px 0 0;
+    }
+    .liquid-glass-card:hover {
+      border-color: var(--glass-border-hover);
+      box-shadow: 
+        inset 0 2.2px 3px 0 var(--glass-lip),
+        inset 0 -2px 2px 0 rgba(0, 0, 0, 0.18),
+        0 20px 48px -8px var(--card-shadow-hover);
+      transform: translateY(-2px);
+    }
+
+    .liquid-glass-sidebar {
+      background: var(--sidebar-bg);
+      backdrop-filter: blur(36px) saturate(200%);
+      -webkit-backdrop-filter: blur(36px) saturate(200%);
+      border-right: 1.5px solid var(--glass-border);
+      transition: all 0.4s ease;
+    }
+
+    /* ═══ 纯液态玻璃胶囊按键 ═══ */
+    .btn-pure-liquid-glass,
+    .btn-liquid-primary {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-radius: 9999px; /* 果冻水滴胶囊形 */
+      border: 1.5px solid rgba(255, 255, 255, 0.75);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.4) 0%, rgba(255, 255, 255, 0.15) 50%, rgba(244, 63, 94, 0.35) 100%);
+      box-shadow: 
+        inset 0 2px 2.5px 0 rgba(255, 255, 255, 0.95),
+        inset 0 -2px 2.5px 0 rgba(0, 0, 0, 0.22),
+        0 8px 24px -4px rgba(244, 63, 94, 0.5);
+      cursor: pointer;
+      font-weight: 600;
+      color: #ffffff !important;
+      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+      overflow: hidden;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    /* 顶弧曲面反光 */
+    .btn-pure-liquid-glass::before,
+    .btn-liquid-primary::before {
+      content: '';
+      position: absolute;
+      top: 1px;
+      left: 10%;
+      right: 10%;
+      height: 45%;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0) 100%);
+      border-radius: 9999px 9999px 50% 50%;
+      pointer-events: none;
+    }
+    .btn-pure-liquid-glass:hover,
+    .btn-liquid-primary:hover {
+      transform: translateY(-1.5px) scale(1.02);
+      border-color: #ffffff;
+      box-shadow: 
+        inset 0 2.8px 3.5px 0 #ffffff,
+        0 14px 34px rgba(244, 63, 94, 0.75);
+    }
+    .btn-pure-liquid-glass:active,
+    .btn-liquid-primary:active {
+      transform: translateY(1px) scale(0.98);
+    }
+
+    /* 次级透明纯液态玻璃按键 */
+    .btn-liquid-secondary {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.06) 100%);
+      border: 1.5px solid var(--glass-border);
+      border-radius: 9999px;
+      box-shadow: 
+        inset 0 1.5px 2px rgba(255, 255, 255, 0.8),
+        inset 0 -1.5px 1.5px rgba(0, 0, 0, 0.15),
+        0 4px 14px rgba(0, 0, 0, 0.15);
+      backdrop-filter: blur(8px);
+      color: var(--window-text);
+      transition: all 0.2s ease;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .btn-liquid-secondary:hover {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.35) 0%, rgba(255, 255, 255, 0.14) 100%);
+      border-color: var(--glass-border-hover);
+      box-shadow: inset 0 2px 2.5px rgba(255, 255, 255, 0.95), 0 6px 20px rgba(0, 0, 0, 0.22);
+      transform: translateY(-1px);
+    }
+
+    /* ═══ 3D 悬浮液态玻璃瓦片按键 (Scrcpy 遥控按键) ═══ */
+    .key-liquid-tile {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 10px;
+      border-radius: 18px;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.05) 100%);
+      border: 1.5px solid var(--glass-border);
+      box-shadow: 
+        inset 0 1.5px 2px rgba(255, 255, 255, 0.85),
+        inset 0 -1.5px 1.5px rgba(0, 0, 0, 0.2),
+        0 8px 20px rgba(0, 0, 0, 0.2);
+      backdrop-filter: blur(10px);
+      transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+      cursor: pointer;
+      overflow: hidden;
+    }
+    .key-liquid-tile::before {
+      content: '';
+      position: absolute;
+      top: 1px;
+      left: 15%;
+      right: 15%;
+      height: 38%;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.8) 0%, rgba(255, 255, 255, 0) 100%);
+      border-radius: 9999px 9999px 50% 50%;
+      pointer-events: none;
+    }
+    .key-liquid-tile:hover {
+      border-color: #ffffff;
+      box-shadow: 
+        inset 0 2px 3px #ffffff,
+        0 10px 24px rgba(244, 63, 94, 0.45);
+      transform: translateY(-2px);
+    }
+    .key-liquid-tile:active {
+      transform: translateY(1px);
+    }
+
+    /* 侧栏药丸胶囊精准吸附动画 */
+    #navIndicator {
+      transition: top 0.28s cubic-bezier(0.34, 1.25, 0.64, 1), height 0.2s ease, opacity 0.2s ease;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.25) 0%, rgba(255, 255, 255, 0.1) 100%);
+      border: 1.5px solid var(--glass-border);
+      box-shadow: inset 0 1.5px 2px rgba(255, 255, 255, 0.7);
+    }
+
+    .liquid-progress-bar {
+      background: linear-gradient(90deg, #ff4e50, #f9d423, #00c6ff, #0072ff);
+      background-size: 300% 100%;
+      animation: liquidFlow 4s ease infinite;
+    }
+
+    /* 桌面壁纸环境 */
+    .bg-wall-win11 {
+      background: radial-gradient(circle at 75% 20%, #204c8c 0%, #0d1b33 45%, #050a14 100%),
+                  radial-gradient(circle at 20% 80%, #76264d 0%, #1a0826 50%, #050a14 100%);
+    }
+    .bg-wall-hutao {
+      background: radial-gradient(circle at 30% 25%, #6e1c24 0%, #350b12 40%, #080305 100%),
+                  radial-gradient(circle at 80% 75%, #b55422 0%, #3d1706 45%, #080305 100%);
+    }
+    .bg-wall-cyber {
+      background: radial-gradient(circle at 15% 15%, #0f766e 0%, #042f2e 45%, #020617 100%),
+                  radial-gradient(circle at 85% 85%, #86198f 0%, #3b0764 45%, #020617 100%);
+    }
+    .bg-wall-desk {
+      background: linear-gradient(135deg, #1e293b 0%, #0f172a 50%, #020617 100%);
+    }
+
+    /* ═══ 全局液态玻璃抽屉式控制台 ═══ */
+    .liquid-glass-console {
+      background: var(--console-bg);
+      backdrop-filter: blur(36px) saturate(220%);
+      -webkit-backdrop-filter: blur(36px) saturate(220%);
+      border-top: 1.5px solid var(--glass-border);
+      box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.4), inset 0 1.5px 0 var(--glass-lip);
+      transition: height 0.32s cubic-bezier(0.16, 1, 0.3, 1), background 0.4s ease;
+    }
+    .console-scroll::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .console-scroll::-webkit-scrollbar-track {
+      background: rgba(0, 0, 0, 0.15);
+    }
+    .console-scroll::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.3);
+      border-radius: 4px;
+    }
+    .console-scroll::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.5);
+    }
+  </style>
+</head>
+<body id="desktopBackground" class="bg-wall-win11 text-gray-100 antialiased font-sans select-none min-h-screen p-4 md:p-6 flex flex-col justify-center items-center transition-all duration-700">
+
+  <!-- ═══ 顶部轻量浮动条：模拟桌面透光测试 ═══ -->
+  <header class="w-full max-w-7xl mb-2 flex items-center justify-between px-3 text-xs text-gray-300">
+    <div class="flex items-center gap-2">
+      <span class="inline-block w-2.5 h-2.5 rounded-full bg-rose-400"></span>
+      <span class="font-medium text-white">Little Tao Cat Mi Flash Tool · 全面功能液态控制台</span>
+    </div>
+
+    <div class="flex items-center gap-3">
+      <div class="flex items-center gap-1.5 bg-black/40 px-2.5 py-1 rounded-xl border border-white/15">
+        <span class="text-gray-400">模拟桌面:</span>
+        <button onclick="setWallpaper('win11')" class="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white">Win11花瓣</button>
+        <button onclick="setWallpaper('hutao')" class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/25 text-rose-300">胡桃赤蝶</button>
+        <button onclick="setWallpaper('cyber')" class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/25 text-cyan-300">赛博极光</button>
+        <button onclick="setWallpaper('desk')" class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/25 text-gray-300">深灰极客</button>
+      </div>
+
+      <div class="flex items-center gap-1.5 bg-black/40 px-2.5 py-1 rounded-xl border border-white/15">
+        <span class="text-gray-400">透光度:</span>
+        <input type="range" min="20" max="85" value="52" oninput="setTint(this.value)" class="w-20 accent-rose-500 cursor-pointer">
+        <span id="tintValueText" class="font-mono text-white text-[11px] w-7">52%</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ═══ 桌面应用窗口 ═══ -->
+  <div id="appWindow" class="window-acrylic-base w-full max-w-7xl h-[88vh] rounded-[26px] overflow-hidden flex flex-col relative transition-all duration-300">
+
+    <!-- ── 原生标题栏 ── -->
+    <div class="h-10 px-5 flex items-center justify-between border-b border-white/10 bg-white/[0.02]">
+      <div class="flex items-center gap-2.5">
+        <img src="icon.svg" class="w-5 h-5 rounded-md shadow-sm">
+        <span class="text-xs font-semibold text-white/95 tracking-wide">Little Tao Cat Mi Flash Tool</span>
+        <span class="text-[10px] text-white/40 font-mono px-1.5 py-0.5 rounded bg-white/5 border border-white/10">v1.3.0 · Full Feature Liquid Glass</span>
+      </div>
+      <div class="flex items-center gap-3">
+        <div class="flex items-center gap-1.5 text-[11px] text-gray-300 mr-2">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span>DWM Acrylic 硬件磨砂层在线</span>
+        </div>
+        <div class="flex gap-1.5 opacity-80 hover:opacity-100">
+          <span class="w-3 h-3 rounded-full bg-yellow-500/80 cursor-pointer inline-block"></span>
+          <span class="w-3 h-3 rounded-full bg-green-500/80 cursor-pointer inline-block"></span>
+          <span class="w-3 h-3 rounded-full bg-red-500/80 cursor-pointer inline-block"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── 窗口主体 ── -->
+    <div class="flex-1 flex overflow-hidden">
+
+      <!-- 侧边栏 -->
+      <aside class="liquid-glass-sidebar w-64 flex flex-col justify-between shrink-0 p-4">
+        <div>
+          <!-- 原版 Logo -->
+          <div class="flex items-center gap-3 px-2 py-2 mb-4 border-b border-white/10">
+            <div class="relative w-10 h-10 rounded-2xl overflow-hidden shadow-lg shadow-rose-500/30 border border-white/25">
+              <img src="icon.svg" alt="Logo" class="w-full h-full object-cover">
+              <span id="brandStatusDot" class="absolute bottom-0.5 right-0.5 w-2.5 h-2.5 bg-emerald-400 rounded-full border border-[#12141a]"></span>
+            </div>
+            <div>
+              <h1 class="font-bold text-sm tracking-wide text-white">Little Tao Cat</h1>
+              <p class="text-[10px] text-gray-300 font-mono tracking-tighter">Mi Flash Tool · Next</p>
+            </div>
+          </div>
+
+          <!-- 导航菜单项（使用 offsetTop 绝对物理吸附，杜绝偏移 bug） -->
+          <nav class="relative space-y-1 text-xs" id="navGroup">
+            <div id="navIndicator" class="absolute left-0 w-full rounded-xl bg-white/15 border border-white/25 shadow-sm pointer-events-none"></div>
+
+            <button id="navBtn-0" onclick="switchTab('flash', 0)" class="nav-btn w-full relative z-10 flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-white transition-colors duration-200">
+              <span class="text-base text-rose-400">⚡</span>
+              <span>小米刷机 (Flash)</span>
+            </button>
+            <button id="navBtn-1" onclick="switchTab('edl', 1)" class="nav-btn w-full relative z-10 flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-gray-400 hover:text-white transition-colors duration-200">
+              <span class="text-base text-amber-400">🛡️</span>
+              <span>9008 深度救砖 (EDL)</span>
+            </button>
+            <button id="navBtn-2" onclick="switchTab('patch', 2)" class="nav-btn w-full relative z-10 flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-gray-400 hover:text-white transition-colors duration-200">
+              <span class="text-base text-emerald-400">🌱</span>
+              <span>Root 专区 (Magisk/KSU)</span>
+            </button>
+            <button id="navBtn-3" onclick="switchTab('extract', 3)" class="nav-btn w-full relative z-10 flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-gray-400 hover:text-white transition-colors duration-200">
+              <span class="text-base text-cyan-400">📦</span>
+              <span>分区提取 (Payload/Super)</span>
+            </button>
+            <button id="navBtn-4" onclick="switchTab('downloads', 4)" class="nav-btn w-full relative z-10 flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-gray-400 hover:text-white transition-colors duration-200">
+              <span class="text-base text-blue-400">⬇️</span>
+              <span>多线程下载引擎</span>
+            </button>
+            <button id="navBtn-5" onclick="switchTab('scrcpy', 5)" class="nav-btn w-full relative z-10 flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-gray-400 hover:text-white transition-colors duration-200">
+              <span class="text-base text-purple-400">📺</span>
+              <span>Scrcpy 极速投屏</span>
+            </button>
+          </nav>
+        </div>
+
+        <!-- 侧栏底部设备小卡 -->
+        <div class="liquid-glass-card p-3.5 rounded-2xl border-white/15 space-y-2">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="text-gray-300">在线设备</span>
+            <span id="badgeMode" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/25 text-emerald-200 border border-emerald-500/40">ADB 在线</span>
+          </div>
+          <div class="font-medium text-xs text-white truncate">Xiaomi 14 Pro (shennong)</div>
+          <div class="grid grid-cols-2 gap-1 text-[10px] text-gray-300 pt-1.5 border-t border-white/10">
+            <div>BL状态: <span class="text-emerald-400 font-mono font-bold">已解锁</span></div>
+            <div>槽位: <span class="text-white font-mono">_a</span></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- ── 右侧工作区（内容区 + 全局抽屉式日志控制台） ── -->
+      <div class="flex-1 flex flex-col overflow-hidden relative">
+
+        <!-- 页面滚动内容区 -->
+        <main class="flex-1 overflow-y-auto p-6 space-y-5">
+
+        <header class="flex items-center justify-between">
+          <div>
+            <h2 id="pageMainTitle" class="text-2xl font-bold tracking-tight text-white drop-shadow-sm">Scrcpy 120Hz 极速投屏与电脑控制</h2>
+            <p id="pageSubTitle" class="text-xs text-gray-300/80 mt-0.5">超低延迟视频编码通道 · 息屏控制、虚拟屏多开、键盘鼠标精准映射</p>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <select id="stateSelect" onchange="changeDeviceState(this.value)" class="bg-black/50 border border-white/20 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none backdrop-blur-md">
+              <option value="adb">ADB 在线 (绿色光晕)</option>
+              <option value="fastboot">Fastboot 模式 (青蓝流光)</option>
+              <option value="edl">9008 救砖 (琥珀金色)</option>
+              <option value="error">断连异常 (警示绯红)</option>
+            </select>
+          </div>
+        </header>
+
+        <!-- 页面视图容器 -->
+        <div id="pageContainer" class="relative">
+
+          <!-- ══════ TAB 5: SCRCPY 完整投屏控制台 ══════ -->
+          <div id="view-scrcpy" class="page-view space-y-4">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+
+              <!-- 左侧 2 列：主控面板与画质设置 -->
+              <div class="lg:col-span-2 space-y-4">
+
+                <!-- 启动卡片 -->
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-4">
+                  <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2.5">
+                      <div class="w-8 h-8 rounded-xl bg-purple-500/20 text-purple-300 border border-purple-500/30 flex items-center justify-center text-sm">📺</div>
+                      <div>
+                        <h3 class="text-sm font-semibold text-white">启动投屏服务 (Scrcpy v2.7)</h3>
+                        <p class="text-[11px] text-gray-300">支持 120Hz 超高帧率，息屏控制免烧屏，剪贴板自动互通</p>
+                      </div>
+                    </div>
+                    <span class="text-[11px] font-mono text-emerald-300 bg-emerald-500/20 px-2.5 py-1 rounded-full border border-emerald-500/30">USB 高速握手</span>
+                  </div>
+
+                  <!-- 窗口标题与启动按钮 -->
+                  <div class="flex gap-2.5 items-center">
+                    <input type="text" id="scrcpyTitleInput" placeholder="窗口标题（留空显示手机型号：Xiaomi 14 Pro）" class="flex-1 bg-black/25 border border-white/15 rounded-2xl px-4 py-2.5 text-xs text-gray-100 focus:outline-none">
+                    <button onclick="startScrcpy()" class="btn-liquid-primary px-6 py-2.5 rounded-2xl text-xs font-semibold text-white shrink-0 flex items-center gap-2">
+                      <span>▶</span>
+                      <span>开始 120Hz 极速投屏</span>
+                    </button>
+                    <button onclick="stopScrcpy()" class="btn-liquid-secondary px-4 py-2.5 rounded-2xl text-xs font-medium text-gray-300 shrink-0">停止</button>
+                  </div>
+
+                  <!-- 常用选项开关阵列 -->
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer flex items-center justify-between hover:bg-white/10">
+                      <div>
+                        <span class="text-xs font-semibold text-white block">息屏控制</span>
+                        <span class="text-[10px] text-gray-400">电脑操作，手机黑屏</span>
+                      </div>
+                      <input type="checkbox" checked class="accent-rose-500 w-4 h-4 rounded">
+                    </label>
+
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer flex items-center justify-between hover:bg-white/10">
+                      <div>
+                        <span class="text-xs font-semibold text-white block">窗口置顶</span>
+                        <span class="text-[10px] text-gray-400">投屏始终在前排</span>
+                      </div>
+                      <input type="checkbox" class="accent-rose-500 w-4 h-4 rounded">
+                    </label>
+
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer flex items-center justify-between hover:bg-white/10">
+                      <div>
+                        <span class="text-xs font-semibold text-white block">保持常亮</span>
+                        <span class="text-[10px] text-gray-400">设备不自动锁屏</span>
+                      </div>
+                      <input type="checkbox" checked class="accent-rose-500 w-4 h-4 rounded">
+                    </label>
+
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer flex items-center justify-between hover:bg-white/10">
+                      <div>
+                        <span class="text-xs font-semibold text-white block">高清录屏</span>
+                        <span class="text-[10px] text-gray-400">保存为 MP4 文件</span>
+                      </div>
+                      <input type="checkbox" class="accent-rose-500 w-4 h-4 rounded">
+                    </label>
+                  </div>
+                </div>
+
+                <!-- 画质与性能调节卡片 -->
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-4">
+                  <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                    <span>🎛️</span>
+                    <span>画质与性能参数微调</span>
+                  </h3>
+
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                    <div>
+                      <label class="text-gray-400 block mb-1 text-[11px]">最大分辨率</label>
+                      <select class="w-full bg-black/30 border border-white/15 rounded-xl px-2.5 py-1.5 text-white">
+                        <option>原生分辨率 (最佳画质)</option>
+                        <option selected>2K (2560x1440)</option>
+                        <option>1080P (1920x1080)</option>
+                        <option>720P (1280x720)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label class="text-gray-400 block mb-1 text-[11px]">视频码率 (Bitrate)</label>
+                      <select class="w-full bg-black/30 border border-white/15 rounded-xl px-2.5 py-1.5 text-white">
+                        <option>64 Mbps (极致带宽)</option>
+                        <option selected>32 Mbps (推荐)</option>
+                        <option>16 Mbps (平衡)</option>
+                        <option>8 Mbps (低延迟优先)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label class="text-gray-400 block mb-1 text-[11px]">最大帧率限制</label>
+                      <select class="w-full bg-black/30 border border-white/15 rounded-xl px-2.5 py-1.5 text-white">
+                        <option selected>120 FPS (电竞级顺滑)</option>
+                        <option>90 FPS</option>
+                        <option>60 FPS (标准)</option>
+                        <option>30 FPS (极限省电)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label class="text-gray-400 block mb-1 text-[11px]">视频编码器</label>
+                      <select class="w-full bg-black/30 border border-white/15 rounded-xl px-2.5 py-1.5 text-white">
+                        <option selected>H.265 / HEVC (推荐)</option>
+                        <option>AV1 (最新高压缩)</option>
+                        <option>H.264 (最广兼容)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <!-- 虚拟屏多开功能 (Android 14+) -->
+                  <div class="pt-3 border-t border-white/10 flex items-center gap-3">
+                    <span class="text-xs text-gray-300 font-medium shrink-0">Android 14+ 虚拟屏幕多开:</span>
+                    <input type="text" placeholder="输入应用包名（如 com.tencent.tmgp.sgame, com.bilibili.app），一键各开虚拟独立窗口" class="flex-1 bg-black/25 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white">
+                    <button class="btn-liquid-secondary px-4 py-1.5 rounded-xl text-xs text-white shrink-0">创建多开</button>
+                  </div>
+                </div>
+
+              </div>
+
+              <!-- 右侧 1 列：物理按键面板与小猫絮语 -->
+              <div class="space-y-4">
+
+                <!-- 模拟硬件物理按键板 -->
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-3">
+                  <div class="flex items-center justify-between border-b border-white/10 pb-2">
+                    <span class="text-xs font-bold text-white flex items-center gap-2">
+                      <span>🕹️</span>
+                      <span>硬件按键远程触发</span>
+                    </span>
+                    <span class="text-[10px] text-gray-400">免按手机实体键</span>
+                  </div>
+
+                  <div class="grid grid-cols-4 gap-2 text-xs font-semibold">
+                    <button onclick="sendHardwareKey('POWER', 26)" class="btn-liquid-secondary p-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-rose-300 hover:text-white">
+                      <span>⚡</span>
+                      <span class="text-[10px]">电源</span>
+                    </button>
+                    <button onclick="sendHardwareKey('BACK', 4)" class="btn-liquid-secondary p-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-gray-200">
+                      <span>↩️</span>
+                      <span class="text-[10px]">返回</span>
+                    </button>
+                    <button onclick="sendHardwareKey('HOME', 3)" class="btn-liquid-secondary p-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-gray-200">
+                      <span>🏠</span>
+                      <span class="text-[10px]">桌面</span>
+                    </button>
+                    <button onclick="sendHardwareKey('APP_SWITCH', 187)" class="btn-liquid-secondary p-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-gray-200">
+                      <span>📑</span>
+                      <span class="text-[10px]">任务</span>
+                    </button>
+                    <button onclick="sendHardwareKey('VOLUME_UP', 24)" class="btn-liquid-secondary p-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-gray-200">
+                      <span>🔊</span>
+                      <span class="text-[10px]">音量+</span>
+                    </button>
+                    <button onclick="sendHardwareKey('VOLUME_DOWN', 25)" class="btn-liquid-secondary p-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-gray-200">
+                      <span>🔉</span>
+                      <span class="text-[10px]">音量-</span>
+                    </button>
+                    <button onclick="sendHardwareKey('MUTE', 164)" class="btn-liquid-secondary p-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-gray-200">
+                      <span>🔇</span>
+                      <span class="text-[10px]">静音</span>
+                    </button>
+                    <button onclick="sendHardwareKey('SCREENSHOT', 120)" class="btn-liquid-secondary p-2.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-amber-300 hover:text-white">
+                      <span>📸</span>
+                      <span class="text-[10px]">截屏</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 小猫絮语卡片 -->
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-3 bg-gradient-to-b from-rose-500/15 to-transparent">
+                  <div class="flex items-center gap-2.5">
+                    <img src="icon.svg" class="w-6 h-6 rounded-lg">
+                    <h4 class="text-sm font-semibold text-white">小猫的投屏提示</h4>
+                  </div>
+                  <p class="text-xs text-rose-100/90 leading-relaxed">
+                    “投屏时直接把电脑键盘的文字复制，到手机里一键粘贴！支持电脑滚轮和右键手势哦，玩游戏看剧爽歪歪~”
+                  </p>
+                  <div class="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-gray-300">
+                    <span>音频转发通道: <strong class="text-emerald-400">SNDCPY Active</strong></span>
+                    <span>延迟估算: <strong class="text-emerald-400">&lt; 18ms</strong></span>
+                  </div>
+                </div>
+
+              </div>
+
+            </div>
+          </div>
+
+          <!-- ══════ TAB 0: 小米刷机 ══════ -->
+          <div id="view-flash" class="page-view hidden space-y-4">
+            <section class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div class="lg:col-span-2 space-y-4">
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-4">
+                  <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2.5">
+                      <div class="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center text-sm shadow-inner">📦</div>
+                      <div>
+                        <h3 class="text-sm font-semibold text-white">线刷固件包 (Fastboot ROM)</h3>
+                        <p class="text-[11px] text-gray-300">自动解压并校验 flash_all.bat，底层透明磨砂实时透出桌面细节</p>
+                      </div>
+                    </div>
+                    <span class="text-[11px] font-mono text-emerald-300 bg-emerald-500/20 px-2.5 py-1 rounded-full border border-emerald-500/30">SHA256 通过</span>
+                  </div>
+
+                  <div class="flex gap-2">
+                    <input type="text" readonly value="D:\ROM\shennong_images_OS2.0.1.0.UNBCNXM_14.0.tgz" class="flex-1 bg-black/25 border border-white/15 rounded-2xl px-4 py-2.5 text-xs font-mono text-gray-100 focus:outline-none">
+                    <button class="btn-liquid-secondary px-4 py-2.5 rounded-2xl text-xs font-medium text-white shrink-0">选择文件</button>
+                  </div>
+
+                  <div class="grid grid-cols-3 gap-2.5 pt-1">
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer flex flex-col justify-between hover:bg-white/10 transition-all border-rose-500/50 bg-rose-500/15">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-white">flash_all.bat</span>
+                        <input type="radio" name="flashMode" checked class="accent-rose-500">
+                      </div>
+                      <p class="text-[10px] text-gray-200 mt-2">清除全部数据 (全新刷入)</p>
+                    </label>
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer flex flex-col justify-between hover:bg-white/10 transition-all">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-white">except_storage</span>
+                        <input type="radio" name="flashMode" class="accent-rose-500">
+                      </div>
+                      <p class="text-[10px] text-gray-300 mt-2">保留内部存储照片数据</p>
+                    </label>
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer flex flex-col justify-between hover:bg-white/10 transition-all">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-white">flash_all_lock</span>
+                        <input type="radio" name="flashMode" class="accent-rose-500">
+                      </div>
+                      <p class="text-[10px] text-gray-300 mt-2">清除数据并【重新回锁】</p>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-4">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                        <span>实时烧录数据管道</span>
+                        <span id="flashingTag" class="hidden text-[10px] bg-rose-500/30 text-rose-200 px-2 py-0.5 rounded-full border border-rose-500/40 animate-pulse">写入中</span>
+                      </h3>
+                      <p id="progressDetail" class="text-xs text-gray-300 mt-1">等待烧录指令... 握手已完成</p>
+                    </div>
+                    <div class="text-right">
+                      <span id="progressPercent" class="text-2xl font-bold font-mono text-white tracking-tight">0%</span>
+                      <span class="text-[10px] block text-gray-300 font-mono" id="timeRemaining">预计耗时: 02:40</span>
+                    </div>
+                  </div>
+
+                  <div class="relative w-full h-3.5 bg-black/40 rounded-full overflow-hidden p-0.5 border border-white/15">
+                    <div id="progressBar" class="h-full rounded-full liquid-progress-bar transition-all duration-300 relative" style="width: 0%;">
+                      <div class="absolute inset-0 bg-white/25 transform -skew-x-12 animate-[shimmer_2s_infinite]"></div>
+                    </div>
+                  </div>
+
+                  <div class="flex items-center justify-between pt-2">
+                    <div class="flex items-center gap-2 text-xs text-gray-300">
+                      <span class="inline-block w-2 h-2 rounded-full bg-emerald-400"></span>
+                      <span>USB 3.2 Gen2 高速通信 (480MB/s)</span>
+                    </div>
+                    <div class="flex gap-2.5">
+                      <button onclick="resetFlash()" class="btn-liquid-secondary px-4 py-2 rounded-xl text-xs font-medium text-gray-200">重置</button>
+                      <button id="startFlashBtn" onclick="simulateFlash()" class="btn-liquid-primary px-6 py-2 rounded-xl text-xs font-semibold text-white flex items-center gap-2">
+                        <span>🚀</span>
+                        <span>开始安全刷写</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 刷机右侧日志 -->
+              <div class="space-y-4">
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-3 bg-gradient-to-b from-rose-500/15 to-transparent">
+                  <div class="flex items-center gap-2.5">
+                    <img src="icon.svg" class="w-6 h-6 rounded-lg">
+                    <h4 class="text-sm font-semibold text-white">小猫的刷机絮语</h4>
+                  </div>
+                  <p id="zenTip" class="text-xs text-rose-100/90 leading-relaxed">
+                    “固件包和分区表都已经帮你核验过啦，保持数据线插紧，泡杯红茶慢慢看就好，交给本堂主~”
+                  </p>
+                  <div class="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-gray-300">
+                    <span>守护线程: <strong class="text-emerald-400">独立物理隔离</strong></span>
+                    <span>变砖防护: <strong class="text-emerald-400">Active</strong></span>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-4 space-y-2.5 flex flex-col h-[280px]">
+                  <div class="flex items-center justify-between text-xs pb-1 border-b border-white/10">
+                    <span class="text-gray-200 font-medium">Fastboot 底层日志</span>
+                    <span class="text-[10px] text-gray-400 font-mono">虚拟流缓冲</span>
+                  </div>
+                  <div id="logTerminal" class="flex-1 overflow-y-auto space-y-1 font-mono text-[11px] text-gray-200 leading-relaxed pr-1 select-text">
+                    <div class="text-gray-400">[23:38:00] [DWM] Acrylic blur behind frame active.</div>
+                    <div class="text-emerald-400">[23:38:01] [USB] Device connected: 8a7d90f2 (shennong)</div>
+                    <div class="text-gray-300">[23:38:02] [CORE] Fastboot binary 35.0.1 ready.</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- ══════ TAB 1: 9008 深度救砖 ══════ -->
+          <div id="view-edl" class="page-view hidden space-y-4">
+            <section class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div class="lg:col-span-2 space-y-4">
+                <div class="liquid-glass-card rounded-3xl p-6 space-y-5">
+                  <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-2xl bg-amber-500/25 border border-amber-500/40 flex items-center justify-center text-xl">🛡️</div>
+                    <div>
+                      <h3 class="text-lg font-bold text-white">高通骁龙 Qualcomm Snapdragon 9008 (EDL) 深度救砖通道</h3>
+                      <p class="text-xs text-amber-100/80">无论黑屏、定屏还是字库分区表损坏，只要能进 9008 端口，100% 能够救回</p>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+                    <div class="liquid-glass-card p-4 rounded-2xl space-y-2">
+                      <span class="text-xs text-gray-300">1. Sahara 握手协议</span>
+                      <div class="font-mono text-sm font-semibold text-emerald-400">已自动握手 · COM3</div>
+                      <p class="text-[11px] text-gray-400">已内置骁龙 8Gen2/8Gen3 原厂引导 Programmer</p>
+                    </div>
+                    <div class="liquid-glass-card p-4 rounded-2xl space-y-2">
+                      <span class="text-xs text-gray-300">2. Firehose 存储映射</span>
+                      <div class="font-mono text-sm font-semibold text-white">rawprogram0.xml</div>
+                      <p class="text-[11px] text-gray-400">多 LUN UFS4.0 闪存自动对齐</p>
+                    </div>
+                    <div class="liquid-glass-card p-4 rounded-2xl space-y-2">
+                      <span class="text-xs text-gray-300">3. 签名鉴权</span>
+                      <div class="font-mono text-sm font-semibold text-amber-400">免拆机认证通道</div>
+                      <p class="text-[11px] text-gray-400">无需付费账号，自动注入修补</p>
+                    </div>
+                  </div>
+                  <div class="flex justify-end gap-3 pt-4 border-t border-white/10">
+                    <button onclick="detectEdlPort()" class="btn-liquid-secondary px-5 py-2.5 rounded-2xl text-xs text-gray-100">端口检测</button>
+                    <button id="edlStartBtn" onclick="startEdl()" class="btn-liquid-primary px-7 py-2.5 rounded-2xl text-xs font-semibold text-white">开始 9008 深度救砖</button>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-4">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                        <span>急救进度管道</span>
+                        <span id="edlTag" class="hidden text-[10px] bg-amber-500/30 text-amber-200 px-2 py-0.5 rounded-full border border-amber-500/40 animate-pulse">救援中</span>
+                      </h3>
+                      <p id="edlStage" class="text-xs text-gray-300 mt-1">等待救援指令... Sahara 通道已就绪</p>
+                    </div>
+                    <div class="text-right">
+                      <span id="edlPercent" class="text-2xl font-bold font-mono text-white tracking-tight">0%</span>
+                      <span class="text-[10px] block text-gray-300 font-mono">Qualcomm EDL 通道</span>
+                    </div>
+                  </div>
+                  <div class="relative w-full h-3.5 bg-black/40 rounded-full overflow-hidden p-0.5 border border-white/15">
+                    <div id="edlProgressBar" class="h-full rounded-full liquid-progress-bar transition-all duration-300 relative" style="width: 0%;">
+                      <div class="absolute inset-0 bg-white/25 transform -skew-x-12 animate-[shimmer_2s_infinite]"></div>
+                    </div>
+                  </div>
+                  <div class="flex items-center justify-between pt-2">
+                    <div class="flex items-center gap-2 text-xs text-gray-300">
+                      <span class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
+                      <span>Qualcomm HS-USB QDLoader 9008 · COM3</span>
+                    </div>
+                    <button onclick="resetEdl()" class="btn-liquid-secondary px-4 py-2 rounded-xl text-xs font-medium text-gray-200">重置</button>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-3">
+                  <div class="flex items-center justify-between text-xs pb-1 border-b border-white/10">
+                    <span class="text-gray-200 font-medium">分区表速览（Sahara 通道实时读取）</span>
+                    <span class="text-[10px] text-gray-400 font-mono">UFS 4.0 · LUN0</span>
+                  </div>
+                  <div class="space-y-1.5 font-mono text-[11px]">
+                    <div class="flex items-center justify-between bg-black/20 rounded-xl px-3 py-2 border border-white/10"><span class="text-gray-200">0. boot_a</span><span class="text-gray-400">0x00080000 · 512 KB</span></div>
+                    <div class="flex items-center justify-between bg-black/20 rounded-xl px-3 py-2 border border-white/10"><span class="text-gray-200">1. super_a</span><span class="text-gray-400">0x2AC00000 · 10.7 GB</span></div>
+                    <div class="flex items-center justify-between bg-black/20 rounded-xl px-3 py-2 border border-white/10"><span class="text-gray-200">2. modem_a</span><span class="text-gray-400">0x0C800000 · 200 MB</span></div>
+                    <div class="flex items-center justify-between bg-black/20 rounded-xl px-3 py-2 border border-white/10"><span class="text-gray-200">3. userdata</span><span class="text-gray-400">0x6D4000000 · 剩余全部</span></div>
+                    <div class="flex items-center justify-between bg-black/20 rounded-xl px-3 py-2 border border-white/10"><span class="text-gray-200">4. persist</span><span class="text-gray-400">0x00200000 · 2 MB</span></div>
+                    <div class="flex items-center justify-between bg-black/20 rounded-xl px-3 py-2 border border-white/10"><span class="text-amber-300">5. fsc / misc / oops 备份簇</span><span class="text-gray-400">小分区簇 · 已跳过</span></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-4">
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-3 bg-gradient-to-b from-amber-500/15 to-transparent">
+                  <div class="flex items-center gap-2.5">
+                    <img src="icon.svg" class="w-6 h-6 rounded-lg">
+                    <h4 class="text-sm font-semibold text-white">小猫的救砖絮语</h4>
+                  </div>
+                  <p class="text-xs text-amber-100/90 leading-relaxed">
+                    “别慌，9008 是骁龙最后的底牌~ 只要端口能枚举出来，本堂主就能把砖头炖回小米粥。别拔线哦！”
+                  </p>
+                  <div class="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-gray-300">
+                    <span>通道: <strong class="text-emerald-400">QDLoader 9008</strong></span>
+                    <span>鉴权: <strong class="text-emerald-400">Free Pass</strong></span>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-4 space-y-2.5 flex flex-col h-[300px]">
+                  <div class="flex items-center justify-between text-xs pb-1 border-b border-white/10">
+                    <span class="text-gray-200 font-medium">EDL 底层日志</span>
+                    <span class="text-[10px] text-gray-400 font-mono">Sahara / Firehose</span>
+                  </div>
+                  <div id="edlTerminal" class="flex-1 overflow-y-auto space-y-1 font-mono text-[11px] text-gray-200 leading-relaxed pr-1 select-text">
+                    <div class="text-gray-400">[00:00:00] [QDL] Qualcomm HS-USB QDLoader 9008 (COM3) 枚举成功。</div>
+                    <div class="text-emerald-400">[00:00:01] [SAHARA] 握手完成，Programming Copcode 已就绪。</div>
+                    <div class="text-gray-300">[00:00:02] [FIREHOSE] rawprogram0.xml · 4 LUN 映射对齐完毕。</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- ══════ TAB 2: Root 专区 ══════ -->
+          <div id="view-patch" class="page-view hidden space-y-4">
+            <section class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div class="lg:col-span-2 space-y-4">
+                <div class="liquid-glass-card rounded-3xl p-6 space-y-5">
+                  <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-3">
+                      <div class="w-10 h-10 rounded-2xl bg-emerald-500/25 border border-emerald-500/40 flex items-center justify-center text-xl">🌱</div>
+                      <div>
+                        <h3 class="text-lg font-bold text-white">一键 Boot / Init_Boot 修补与 Root 注入</h3>
+                        <p class="text-xs text-gray-300">免整包提取，直接读取当前机型 boot 镜像注入 Magisk / KSU</p>
+                      </div>
+                    </div>
+                    <span class="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 font-mono">KernelSU v0.9.5 Ready</span>
+                  </div>
+                  <div class="grid grid-cols-3 gap-4">
+                    <div class="liquid-glass-card p-4 rounded-2xl border-rose-500/40 bg-rose-500/15 cursor-pointer">
+                      <div class="text-sm font-bold text-white mb-1">Magisk 官方 / Alpha</div>
+                      <p class="text-[11px] text-gray-300 leading-relaxed">经典修补方案，支持模块扩展与 Zygisk</p>
+                    </div>
+                    <div class="liquid-glass-card p-4 rounded-2xl hover:border-emerald-500/40 cursor-pointer">
+                      <div class="text-sm font-bold text-white mb-1">KernelSU (内核级)</div>
+                      <p class="text-[11px] text-gray-300 leading-relaxed">GKI 内核驱动直接注入，天然防银行 App 侦测</p>
+                    </div>
+                    <div class="liquid-glass-card p-4 rounded-2xl hover:border-purple-500/40 cursor-pointer">
+                      <div class="text-sm font-bold text-white mb-1">APatch (KP 方案)</div>
+                      <p class="text-[11px] text-gray-300 leading-relaxed">KernelPatch 修补，仅改动 boot 分区</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-4">
+                  <h3 class="text-sm font-semibold text-white">Boot 镜像来源</h3>
+                  <div class="flex gap-2">
+                    <input type="text" readonly value="在线提取: shennong · OS2.0.1.0 · boot.img (67 MB) 已就绪" class="flex-1 bg-black/25 border border-white/15 rounded-2xl px-4 py-2.5 text-xs font-mono text-gray-100 focus:outline-none">
+                    <button onclick="fetchBoot()" class="btn-liquid-secondary px-4 py-2.5 rounded-2xl text-xs font-medium text-white shrink-0">免整包提取</button>
+                  </div>
+                  <div class="grid grid-cols-3 gap-2.5 pt-1">
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer hover:bg-white/10 transition-all">
+                      <div class="flex items-center justify-between"><span class="text-xs font-bold text-white">Magisk Stable</span><input type="radio" name="patchFlavor" checked class="accent-emerald-500"></div>
+                      <p class="text-[10px] text-gray-300 mt-2">v27.x · 稳定通道</p>
+                    </label>
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer hover:bg-white/10 transition-all">
+                      <div class="flex items-center justify-between"><span class="text-xs font-bold text-white">Magisk Alpha</span><input type="radio" name="patchFlavor" class="accent-emerald-500"></div>
+                      <p class="text-[10px] text-gray-300 mt-2">每周构建 · 新特性先行</p>
+                    </label>
+                    <label class="liquid-glass-card p-3 rounded-2xl cursor-pointer hover:bg-white/10 transition-all">
+                      <div class="flex items-center justify-between"><span class="text-xs font-bold text-white">KernelSU Next</span><input type="radio" name="patchFlavor" class="accent-emerald-500"></div>
+                      <p class="text-[10px] text-gray-300 mt-2">GKI 内核 · 隐藏更强</p>
+                    </label>
+                  </div>
+                  <div class="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs text-gray-300">
+                    <label class="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked class="accent-emerald-500 w-3.5 h-3.5"> 注入 Zygisk 模块加载器</label>
+                    <label class="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked class="accent-emerald-500 w-3.5 h-3.5"> 保留 AVB 元数据</label>
+                    <label class="flex items-center gap-2 cursor-pointer"><input type="checkbox" class="accent-emerald-500 w-3.5 h-3.5"> 预置初始化 zip</label>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-4">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                        <span>修补进度管道</span>
+                        <span id="patchTag" class="hidden text-[10px] bg-emerald-500/30 text-emerald-200 px-2 py-0.5 rounded-full border border-emerald-500/40 animate-pulse">修补中</span>
+                      </h3>
+                      <p id="patchStage" class="text-xs text-gray-300 mt-1">等待修补指令... boot 镜像已就绪</p>
+                    </div>
+                    <div class="text-right">
+                      <span id="patchPercent" class="text-2xl font-bold font-mono text-white tracking-tight">0%</span>
+                    </div>
+                  </div>
+                  <div class="relative w-full h-3.5 bg-black/40 rounded-full overflow-hidden p-0.5 border border-white/15">
+                    <div id="patchProgressBar" class="h-full rounded-full liquid-progress-bar transition-all duration-300 relative" style="width: 0%;">
+                      <div class="absolute inset-0 bg-white/25 transform -skew-x-12 animate-[shimmer_2s_infinite]"></div>
+                    </div>
+                  </div>
+                  <div class="flex items-center justify-between pt-2">
+                    <div class="flex items-center gap-2 text-xs text-gray-300">
+                      <span class="inline-block w-2 h-2 rounded-full bg-emerald-400"></span>
+                      <span>输出: magisk_patched-27100_8a7d90f2.img · SHA256 校验通过</span>
+                    </div>
+                    <button id="patchStartBtn" onclick="startPatch()" class="btn-liquid-primary px-7 py-2 rounded-xl text-xs font-semibold text-white">开始一键修补并刷入</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-4">
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-3 bg-gradient-to-b from-emerald-500/15 to-transparent">
+                  <div class="flex items-center gap-2.5">
+                    <img src="icon.svg" class="w-6 h-6 rounded-lg">
+                    <h4 class="text-sm font-semibold text-white">小猫的 Root 絮语</h4>
+                  </div>
+                  <p class="text-xs text-emerald-100/90 leading-relaxed">
+                    “修补前本堂主会先校验 boot 镜像哈希~ Zygisk 开着的话银行 App 请自觉隐身，别怪猫爪不留情。”
+                  </p>
+                  <div class="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-gray-300">
+                    <span>Boot 哈希: <strong class="text-emerald-400">校验通过</strong></span>
+                    <span>回滚防护: <strong class="text-emerald-400">Active</strong></span>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-4 space-y-2.5 flex flex-col h-[300px]">
+                  <div class="flex items-center justify-between text-xs pb-1 border-b border-white/10">
+                    <span class="text-gray-200 font-medium">Patch 底层日志</span>
+                    <span class="text-[10px] text-gray-400 font-mono">magiskboot / kpatch</span>
+                  </div>
+                  <div id="patchTerminal" class="flex-1 overflow-y-auto space-y-1 font-mono text-[11px] text-gray-200 leading-relaxed pr-1 select-text">
+                    <div class="text-gray-400">[00:00:00] [CORE] magiskboot binary v27.4 ready.</div>
+                    <div class="text-emerald-400">[00:00:01] [BOOT] boot.img 已从当前机型在线提取 (67 MB)。</div>
+                    <div class="text-gray-300">[00:00:02] [CORE] KernelSU v0.9.5 内核组件注入器就绪。</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- ══════ TAB 3: 分区提取 ══════ -->
+          <div id="view-extract" class="page-view hidden space-y-4">
+            <section class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <div class="lg:col-span-2 space-y-4">
+                <div class="liquid-glass-card rounded-3xl p-6 space-y-4">
+                  <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                    <span>📦</span>
+                    <span>Payload.bin & Super.img 闪电解包</span>
+                  </h3>
+                  <p class="text-xs text-gray-300">支持 HTTP Range 远程只下所需单个分区（省 5~8 GB 整包流量），或本地 payload-dumper-go 多核提取</p>
+                  <div class="grid grid-cols-2 gap-4 pt-2">
+                    <div class="liquid-glass-card p-4 rounded-2xl space-y-2">
+                      <h4 class="text-xs font-bold text-white">ROM 链接在线秒提</h4>
+                      <input type="text" placeholder="粘贴官方刷机包直链..." class="w-full bg-black/25 border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                      <button onclick="listPayloadPartitions()" class="btn-liquid-secondary w-full py-2 rounded-xl text-xs text-white font-medium">快速列出包含分区</button>
+                    </div>
+                    <div class="liquid-glass-card p-4 rounded-2xl space-y-2">
+                      <h4 class="text-xs font-bold text-white">本地文件快速解析</h4>
+                      <input type="text" placeholder="选择 payload.bin 或 super.img" class="w-full bg-black/25 border border-white/15 rounded-xl px-3 py-2 text-xs text-white">
+                      <button onclick="startExtract()" class="btn-liquid-primary w-full py-2 rounded-xl text-xs text-white font-semibold">解包到输出目录</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-3">
+                  <div class="flex items-center justify-between text-xs pb-1 border-b border-white/10">
+                    <span class="text-gray-200 font-medium">分区清单（勾选要提取的分区）</span>
+                    <div class="flex gap-2">
+                      <button onclick="selectAllPartitions(true)" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-gray-200">全选</button>
+                      <button onclick="selectAllPartitions(false)" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-gray-200">清空</button>
+                    </div>
+                  </div>
+                  <div id="partitionList" class="grid grid-cols-2 gap-2 max-h-[220px] overflow-y-auto pr-1"></div>
+                  <div class="flex items-center justify-between pt-1 text-[11px] text-gray-300 border-t border-white/10">
+                    <span>已选 <strong id="selCount" class="text-white">0</strong> / 10 个分区</span>
+                    <span class="font-mono">预计流量: <strong id="selTraffic" class="text-cyan-300">0 GB</strong></span>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-4">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                        <span>提取进度管道</span>
+                        <span id="extractTag" class="hidden text-[10px] bg-cyan-500/30 text-cyan-200 px-2 py-0.5 rounded-full border border-cyan-500/40 animate-pulse">提取中</span>
+                      </h3>
+                      <p id="extractStage" class="text-xs text-gray-300 mt-1">等待提取指令... payload.bin 已解析 (10 分区)</p>
+                    </div>
+                    <div class="text-right">
+                      <span id="extractPercent" class="text-2xl font-bold font-mono text-white tracking-tight">0%</span>
+                      <span class="text-[10px] block text-gray-300 font-mono" id="extractSpeed">128 MB/s · 4 线程</span>
+                    </div>
+                  </div>
+                  <div class="relative w-full h-3.5 bg-black/40 rounded-full overflow-hidden p-0.5 border border-white/15">
+                    <div id="extractProgressBar" class="h-full rounded-full liquid-progress-bar transition-all duration-300 relative" style="width: 0%;">
+                      <div class="absolute inset-0 bg-white/25 transform -skew-x-12 animate-[shimmer_2s_infinite]"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-4">
+                <div class="liquid-glass-card rounded-3xl p-5 space-y-3 bg-gradient-to-b from-cyan-500/15 to-transparent">
+                  <div class="flex items-center gap-2.5">
+                    <img src="icon.svg" class="w-6 h-6 rounded-lg">
+                    <h4 class="text-sm font-semibold text-white">小猫的提取絮语</h4>
+                  </div>
+                  <p class="text-xs text-cyan-100/90 leading-relaxed">
+                    “HTTP Range 只拉你要的分区，省下的流量够本堂主炫十罐小鱼干~ 勾选完喊一声就行。”
+                  </p>
+                  <div class="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-gray-300">
+                    <span>引擎: <strong class="text-emerald-400">payload-dumper-go</strong></span>
+                    <span>校验: <strong class="text-emerald-400">SHA256</strong></span>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card rounded-3xl p-4 space-y-2.5 flex flex-col h-[300px]">
+                  <div class="flex items-center justify-between text-xs pb-1 border-b border-white/10">
+                    <span class="text-gray-200 font-medium">Extract 底层日志</span>
+                    <span class="text-[10px] text-gray-400 font-mono">Range / Local</span>
+                  </div>
+                  <div id="extractTerminal" class="flex-1 overflow-y-auto space-y-1 font-mono text-[11px] text-gray-200 leading-relaxed pr-1 select-text">
+                    <div class="text-gray-400">[00:00:00] [CORE] payload-dumper-go v1.1.0 多核引擎就绪。</div>
+                    <div class="text-emerald-400">[00:00:01] [RANGE] payload.bin 元数据解析完成 (10 分区 · 3.9 GB)。</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- ══════ TAB 4: 下载管理 ══════ -->
+          <div id="view-downloads" class="page-view hidden space-y-4">
+            <div class="liquid-glass-card rounded-3xl p-6 space-y-4">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                    <span>⬇️</span>
+                    <span>128 线程断点续传下载引擎 (AbDownload 原生移植)</span>
+                  </h3>
+                  <p class="text-xs text-gray-300">多路 TCP 吞吐，压榨满千兆宽带</p>
+                </div>
+                <span class="text-xs font-mono text-cyan-400 bg-cyan-500/10 px-3 py-1 rounded-full border border-cyan-500/20">实时带宽: 98.4 MB/s</span>
+              </div>
+
+              <div class="flex gap-2 pt-1">
+                <input type="text" id="newTaskInput" placeholder="粘贴 ROM / Magisk / 模块下载直链..." class="flex-1 bg-black/25 border border-white/15 rounded-2xl px-4 py-2.5 text-xs font-mono text-gray-100 focus:outline-none">
+                <button onclick="addDownloadTask()" class="btn-liquid-primary px-6 py-2.5 rounded-2xl text-xs font-semibold text-white shrink-0">添加任务</button>
+              </div>
+
+              <div class="space-y-2.5 pt-2" id="taskList">
+                <div class="liquid-glass-card p-4 rounded-2xl border-white/10 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <div class="text-xs font-bold text-white">hyperos_images_OS2.0.1.0_shennong.zip</div>
+                      <div class="text-[10px] text-gray-400 font-mono mt-1">6.8 GB / 7.2 GB · 64 线程加速中</div>
+                    </div>
+                    <div class="flex items-center gap-3">
+                      <div class="text-right">
+                        <div class="text-sm font-bold font-mono text-cyan-300">94.4%</div>
+                        <div class="text-[10px] text-gray-400 font-mono">剩余 4 秒</div>
+                      </div>
+                      <button onclick="toastTask('任务已暂停（断点已保存）')" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] text-gray-200">暂停</button>
+                    </div>
+                  </div>
+                  <div class="relative w-full h-2 bg-black/40 rounded-full overflow-hidden p-0.5 border border-white/10">
+                    <div id="downloadProgressBar" class="h-full rounded-full liquid-progress-bar transition-all duration-300" style="width: 94.4%;"></div>
+                  </div>
+                </div>
+
+                <div class="liquid-glass-card p-4 rounded-2xl border-emerald-500/30 bg-emerald-500/10 flex items-center justify-between">
+                  <div>
+                    <div class="text-xs font-bold text-white">Magisk-Delta-v27.4.zip</div>
+                    <div class="text-[10px] text-gray-400 font-mono mt-1">14.2 MB · 已完成 · SHA256 校验通过</div>
+                  </div>
+                  <span class="text-[11px] font-mono text-emerald-300 bg-emerald-500/20 px-2.5 py-1 rounded-full border border-emerald-500/30">已完成</span>
+                </div>
+
+                <div class="liquid-glass-card p-4 rounded-2xl border-white/10 flex items-center justify-between">
+                  <div>
+                    <div class="text-xs font-bold text-white">KernelSU-Next-v1.0.2.apk</div>
+                    <div class="text-[10px] text-gray-400 font-mono mt-1">排队中 · 等待带宽分配</div>
+                  </div>
+                  <span class="text-[11px] font-mono text-gray-400 bg-white/10 px-2.5 py-1 rounded-full border border-white/15">排队中</span>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-3 gap-3 pt-2 border-t border-white/10">
+                <div class="liquid-glass-card p-3 rounded-2xl text-center">
+                  <div class="text-[10px] text-gray-400">今日完成</div>
+                  <div class="text-sm font-bold font-mono text-white mt-1">3 个任务 · 9.4 GB</div>
+                </div>
+                <div class="liquid-glass-card p-3 rounded-2xl text-center">
+                  <div class="text-[10px] text-gray-400">队列等待</div>
+                  <div class="text-sm font-bold font-mono text-white mt-1">1 个任务 · 42 MB</div>
+                </div>
+                <div class="liquid-glass-card p-3 rounded-2xl text-center">
+                  <div class="text-[10px] text-gray-400">平均线程效率</div>
+                  <div class="text-sm font-bold font-mono text-white mt-1">98.2% · 128 线程</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+      </main>
+
+        <!-- ── 全局液态玻璃抽屉式日志控制台 ── -->
+        <div id="globalConsoleTray" class="liquid-glass-console w-full flex flex-col transition-all duration-300 z-30 shrink-0" style="height: 38px;">
+          <!-- ── 控制台顶部栏 (折叠时为精简状态栏，展开时为主控制栏) ── -->
+          <div class="h-[38px] px-4 flex items-center justify-between cursor-pointer border-b border-white/5 select-none hover:bg-white/[0.03] transition-colors" onclick="handleConsoleBarClick(event)">
+            
+            <!-- 左侧：图标 + 标题 + 运行状态 + 折叠时的实时跑马灯 -->
+            <div class="flex items-center gap-3 min-w-0 flex-1">
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" id="consolePulseDot"></span>
+                <span class="text-xs font-semibold text-white tracking-wide flex items-center gap-1.5">
+                  <span class="font-mono text-rose-400">&gt;_</span>
+                  <span>控制台</span>
+                </span>
+                <span id="consoleBadge" class="text-[10px] px-2 py-0.5 rounded-full font-mono bg-white/10 text-gray-300 border border-white/10">READY</span>
+              </div>
+
+              <!-- 折叠状态下的单行跑马灯 Ticker (展开时隐藏) -->
+              <div id="consoleTickerWrap" class="flex items-center gap-2 overflow-hidden text-xs text-gray-400 font-mono flex-1 pl-2 border-l border-white/10">
+                <span class="text-gray-500 text-[10px]" id="tickerTime">[00:30:12]</span>
+                <span class="truncate text-gray-300" id="tickerText">Xiaomi 14 Pro 已连入 · Fastboot/ADB 双通道守护已就绪</span>
+              </div>
+
+              <!-- 展开状态下的分类过滤器 (展开时显示，折叠时隐藏) -->
+              <div id="consoleFilterTabs" class="hidden items-center gap-1.5 pl-3 border-l border-white/10 text-[11px]" onclick="event.stopPropagation()">
+                <button onclick="filterLogs('all')" class="console-tab-btn active px-2.5 py-0.5 rounded-lg bg-white/20 text-white font-medium border border-white/20 transition-all">全部 (<span id="count-all">0</span>)</button>
+                <button onclick="filterLogs('fastboot')" class="console-tab-btn px-2.5 py-0.5 rounded-lg bg-white/5 text-gray-400 hover:text-white border border-transparent transition-all">Fastboot (<span id="count-fastboot">0</span>)</button>
+                <button onclick="filterLogs('adb')" class="console-tab-btn px-2.5 py-0.5 rounded-lg bg-white/5 text-gray-400 hover:text-white border border-transparent transition-all">ADB (<span id="count-adb">0</span>)</button>
+                <button onclick="filterLogs('edl')" class="console-tab-btn px-2.5 py-0.5 rounded-lg bg-white/5 text-gray-400 hover:text-white border border-transparent transition-all">9008 EDL (<span id="count-edl">0</span>)</button>
+                <button onclick="filterLogs('scrcpy')" class="console-tab-btn px-2.5 py-0.5 rounded-lg bg-white/5 text-gray-400 hover:text-white border border-transparent transition-all">Scrcpy (<span id="count-scrcpy">0</span>)</button>
+                <button onclick="filterLogs('sys')" class="console-tab-btn px-2.5 py-0.5 rounded-lg bg-white/5 text-gray-400 hover:text-white border border-transparent transition-all">系统 (<span id="count-sys">0</span>)</button>
+              </div>
+            </div>
+
+            <!-- 右侧：计数统计 + 工具操作按钮 + 展开/折叠箭头 -->
+            <div class="flex items-center gap-2.5 shrink-0" onclick="event.stopPropagation()">
+              <div class="hidden sm:flex items-center gap-2 text-[11px] font-mono mr-1">
+                <span class="text-emerald-400 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span><span id="statSuccess">0</span> 成功</span>
+                <span class="text-amber-300 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span><span id="statWarn">0</span> 警告</span>
+                <span class="text-rose-400 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span><span id="statError">0</span> 错误</span>
+              </div>
+
+              <!-- 展开状态时才显示的工具按钮 -->
+              <div id="consoleTools" class="hidden items-center gap-1.5">
+                <label class="flex items-center gap-1 text-[11px] text-gray-400 cursor-pointer hover:text-white px-2 py-0.5 rounded bg-white/5 border border-white/10">
+                  <input type="checkbox" id="autoScrollCheck" checked class="accent-rose-500 w-3 h-3">
+                  <span>自动滚屏</span>
+                </label>
+                <button onclick="copyConsoleLogs()" class="px-2.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white border border-white/10 text-[11px] flex items-center gap-1">
+                  <span>📋</span> 复制
+                </button>
+                <button onclick="clearConsoleLogs()" class="px-2.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white border border-white/10 text-[11px] flex items-center gap-1">
+                  <span>🗑️</span> 清空
+                </button>
+                <button onclick="toggleConsoleMaximize()" id="maximizeBtn" title="放大/还原终端" class="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white border border-white/10 text-[11px]">
+                  ⤢
+                </button>
+              </div>
+
+              <!-- 展开 / 折叠主切换按钮 -->
+              <button onclick="toggleConsole()" id="consoleToggleBtn" class="px-3 py-1 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-medium text-white flex items-center gap-1.5 transition-all shadow-sm">
+                <span id="consoleToggleIcon">▲</span>
+                <span id="consoleToggleLabel">展开日志</span>
+              </button>
+            </div>
+
+          </div>
+
+          <!-- ── 控制台日志流内容区 ── -->
+          <div id="consoleBody" class="flex-1 overflow-y-auto console-scroll p-3 font-mono text-[11px] leading-relaxed select-text space-y-1 bg-black/40">
+            <!-- 动态生成的日志行 -->
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- 轻量悬浮 Toast -->
+  <div id="toast" class="fixed top-8 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl bg-black/85 text-white border border-white/20 backdrop-blur-xl text-xs shadow-2xl opacity-0 pointer-events-none transition-all duration-300 transform -translate-y-2">
+    已复制到剪贴板
+  </div>
+
+  <script>
+    let flashInterval = null;
+
+    function setWallpaper(type) {
+      const b = document.getElementById('desktopBackground');
+      b.className = `bg-wall-${type} text-gray-100 antialiased font-sans select-none min-h-screen p-4 md:p-6 flex flex-col justify-center items-center transition-all duration-700`;
+    }
+
+    function setTint(val) {
+      document.getElementById('tintValueText').innerText = val + "%";
+      const opacity = val / 100;
+      document.documentElement.style.setProperty('--window-tint', `rgba(13, 16, 23, ${opacity})`);
+    }
+
+    const tabs = [
+      { id: 'flash', title: '小米线刷 & 救砖控制台', sub: '原厂 Fastboot 烧录管道 · 独立守护线程，界面变动不影响后台烧录' },
+      { id: 'edl', title: '9008 深度救砖 (Qualcomm EDL)', sub: 'Snapdragon 紧急下载协议 · 砖死黑屏拯救之神' },
+      { id: 'patch', title: 'Root 专区 (Magisk / KernelSU / APatch)', sub: 'Boot & Init_Boot 免整包修补 · 一键注入' },
+      { id: 'extract', title: '分区提取 (Payload & Super)', sub: '在线 Range 免全包提取 · super.img 稀疏镜像解包' },
+      { id: 'downloads', title: '多线程加速下载引擎', sub: 'AbDownload 128 线程移植引擎 · 跑满千兆带宽' },
+      { id: 'scrcpy', title: 'Scrcpy 120Hz 极速投屏与电脑控制', sub: '超低延迟视频编码通道 · 息屏控制、虚拟屏多开、键盘鼠标精准映射' }
+    ];
+
+    function switchTab(tabId, index) {
+      const activeBtn = document.getElementById(`navBtn-${index}`);
+      const indicator = document.getElementById('navIndicator');
+
+      // 关键修复：使用 offsetTop 与 offsetHeight 绝对精准对齐，绝不漂移
+      if (activeBtn && indicator) {
+        indicator.style.top = `${activeBtn.offsetTop}px`;
+        indicator.style.height = `${activeBtn.offsetHeight}px`;
+        indicator.style.opacity = "1";
+      }
+
+      const buttons = document.querySelectorAll('.nav-btn');
+      buttons.forEach((btn, idx) => {
+        if (idx === index) {
+          btn.classList.add('text-white');
+          btn.classList.remove('text-gray-400');
+        } else {
+          btn.classList.remove('text-white');
+          btn.classList.add('text-gray-400');
+        }
+      });
+
+      tabs.forEach(t => {
+        const view = document.getElementById(`view-${t.id}`);
+        if (t.id === tabId) {
+          view.classList.remove('hidden');
+          view.classList.remove('page-enter-active');
+          void view.offsetWidth;
+          view.classList.add('page-enter-active');
+
+          document.getElementById('pageMainTitle').innerText = t.title;
+          document.getElementById('pageSubTitle').innerText = t.sub;
+        } else {
+          view.classList.add('hidden');
+        }
+      });
+    }
+
+    // 初始化对齐胶囊
+    window.addEventListener('DOMContentLoaded', () => {
+      // 默认选中 Scrcpy（索引 5）方便立刻查看修复效果
+      switchTab('scrcpy', 5);
+    });
+
+    function changeDeviceState(state) {
+      const dot = document.getElementById('brandStatusDot');
+      const badge = document.getElementById('badgeMode');
+      const tip = document.getElementById('zenTip');
+
+      if (state === 'adb') {
+        dot.className = "absolute bottom-0.5 right-0.5 w-2.5 h-2.5 bg-emerald-400 rounded-full border border-[#12141a]";
+        badge.innerText = "ADB 在线";
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30";
+        if (tip) tip.innerText = "“设备已连上，ADB 通道顺畅，想备份应用还是提取 Boot 镜像随时都可以点哦~”";
+        appendLog('adb', 'success', 'ADB daemon: Device 8a7d90f2 online (state: device, ro.build.version.release=14)');
+      } else if (state === 'fastboot') {
+        dot.className = "absolute bottom-0.5 right-0.5 w-2.5 h-2.5 bg-cyan-400 rounded-full border border-[#12141a]";
+        badge.innerText = "Fastboot 模式";
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30";
+        if (tip) tip.innerText = "“Fastboot 握手成功，手机米兔已经立正站好，直接点【开始安全刷写】即可！”";
+        appendLog('fastboot', 'info', 'Fastboot USB link active. Protocol version: 0.4. Ready to receive commands.');
+      } else if (state === 'edl') {
+        dot.className = "absolute bottom-0.5 right-0.5 w-2.5 h-2.5 bg-amber-400 rounded-full border border-[#12141a]";
+        badge.innerText = "9008 深度救砖 (COM3)";
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30";
+        if (tip) tip.innerText = "“检测到高通 9008 紧急下载口！深呼吸，放轻松，Firehose 握手协议自动下发，神仙难救我也能救~”";
+        appendLog('edl', 'warn', 'Qualcomm HS-USB QDLoader 9008 detected on port COM3. Sahara hello packet ACK.');
+      } else if (state === 'error') {
+        dot.className = "absolute bottom-0.5 right-0.5 w-2.5 h-2.5 bg-rose-500 rounded-full border border-[#12141a]";
+        badge.innerText = "设备已断开";
+        badge.className = "px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30";
+        if (tip) tip.innerText = "“哎呀，数据线是不是松动啦？检查一下接口，重新插拔一下，不要慌~”";
+        appendLog('sys', 'error', 'Hardware interrupt: USB device disconnected unexpectedly!');
+      }
+    }
+
+    // ══════════════ 全局控制台驱动引擎 ══════════════
+    let consoleExpanded = false;
+    let consoleMaximized = false;
+    let currentFilter = 'all';
+    const logHistory = [];
+    const logCounts = { all: 0, fastboot: 0, adb: 0, edl: 0, scrcpy: 0, sys: 0 };
+    let statCounts = { success: 0, warn: 0, error: 0 };
+
+    function handleConsoleBarClick(e) {
+      toggleConsole();
+    }
+
+    function toggleConsole() {
+      const tray = document.getElementById('globalConsoleTray');
+      const tickerWrap = document.getElementById('consoleTickerWrap');
+      const filterTabs = document.getElementById('consoleFilterTabs');
+      const tools = document.getElementById('consoleTools');
+      const toggleIcon = document.getElementById('consoleToggleIcon');
+      const toggleLabel = document.getElementById('consoleToggleLabel');
+
+      if (!consoleExpanded) {
+        consoleExpanded = true;
+        tray.style.height = '240px';
+        tickerWrap.classList.add('hidden');
+        filterTabs.classList.remove('hidden');
+        filterTabs.classList.add('flex');
+        tools.classList.remove('hidden');
+        tools.classList.add('flex');
+        toggleIcon.innerText = '▼';
+        toggleLabel.innerText = '收起日志';
+        scrollConsoleToBottom();
+      } else {
+        consoleExpanded = false;
+        consoleMaximized = false;
+        tray.style.height = '38px';
+        tickerWrap.classList.remove('hidden');
+        filterTabs.classList.add('hidden');
+        filterTabs.classList.remove('flex');
+        tools.classList.add('hidden');
+        tools.classList.remove('flex');
+        toggleIcon.innerText = '▲';
+        toggleLabel.innerText = '展开日志';
+        const maxBtn = document.getElementById('maximizeBtn');
+        if (maxBtn) maxBtn.innerText = '⤢';
+      }
+    }
+
+    function expandConsole(targetHeight = '240px') {
+      if (!consoleExpanded) {
+        toggleConsole();
+      }
+      if (targetHeight !== '240px') {
+        document.getElementById('globalConsoleTray').style.height = targetHeight;
+      }
+    }
+
+    function toggleConsoleMaximize() {
+      const tray = document.getElementById('globalConsoleTray');
+      const maxBtn = document.getElementById('maximizeBtn');
+      if (!consoleMaximized) {
+        consoleMaximized = true;
+        consoleExpanded = true;
+        tray.style.height = '480px';
+        maxBtn.innerText = '⤡';
+      } else {
+        consoleMaximized = false;
+        tray.style.height = '240px';
+        maxBtn.innerText = '⤢';
+      }
+      scrollConsoleToBottom();
+    }
+
+    function appendLog(category, level, message) {
+      // category: 'fastboot' | 'adb' | 'edl' | 'scrcpy' | 'sys'
+      // level: 'info' | 'success' | 'warn' | 'error' | 'cmd'
+      const now = new Date();
+      const timeStr = now.toTimeString().split(' ')[0] + '.' + String(now.getMilliseconds()).padStart(3, '0');
+      
+      const item = { time: timeStr, category, level, message };
+      logHistory.push(item);
+
+      // 更新计数
+      logCounts.all++;
+      if (logCounts[category] !== undefined) logCounts[category]++;
+      if (level === 'success') statCounts.success++;
+      else if (level === 'warn') statCounts.warn++;
+      else if (level === 'error') statCounts.error++;
+
+      updateLogCountsUI();
+
+      // 更新折叠单行 Ticker
+      const tickerTime = document.getElementById('tickerTime');
+      const tickerText = document.getElementById('tickerText');
+      if (tickerTime && tickerText) {
+        tickerTime.innerText = `[${timeStr.split('.')[0]}]`;
+        let cleanText = message.replace(/<[^>]+>/g, '');
+        tickerText.innerText = `[${category.toUpperCase()}] ${cleanText}`;
+      }
+
+      // 如果属于当前过滤条件，渲染到 DOM
+      if (currentFilter === 'all' || currentFilter === category) {
+        renderLogLine(item);
+      }
+
+      const autoScroll = document.getElementById('autoScrollCheck');
+      if (autoScroll && autoScroll.checked) {
+        scrollConsoleToBottom();
+      }
+    }
+
+    function renderLogLine(item) {
+      const body = document.getElementById('consoleBody');
+      if (!body) return;
+      const line = document.createElement('div');
+      line.className = 'console-line flex items-start gap-2 hover:bg-white/[0.04] px-2 py-0.5 rounded transition-colors';
+      line.dataset.cat = item.category;
+
+      let catBg = 'bg-gray-500/20 text-gray-300 border-gray-500/30';
+      if (item.category === 'fastboot') catBg = 'bg-rose-500/25 text-rose-300 border-rose-500/40';
+      else if (item.category === 'adb') catBg = 'bg-cyan-500/25 text-cyan-300 border-cyan-500/40';
+      else if (item.category === 'edl') catBg = 'bg-amber-500/25 text-amber-300 border-amber-500/40';
+      else if (item.category === 'scrcpy') catBg = 'bg-purple-500/25 text-purple-300 border-purple-500/40';
+      else if (item.category === 'sys') catBg = 'bg-blue-500/25 text-blue-300 border-blue-500/40';
+
+      let lvlColor = 'text-gray-300';
+      if (item.level === 'success') lvlColor = 'text-emerald-400 font-semibold';
+      else if (item.level === 'warn') lvlColor = 'text-amber-300 font-semibold';
+      else if (item.level === 'error') lvlColor = 'text-rose-400 font-bold';
+      else if (item.level === 'cmd') lvlColor = 'text-cyan-200 font-mono';
+
+      line.innerHTML = `
+        <span class="text-gray-500 select-none shrink-0 text-[10px]">[${item.time}]</span>
+        <span class="px-1.5 py-0.2 rounded text-[10px] font-bold border uppercase shrink-0 ${catBg}">[${item.category}]</span>
+        <span class="shrink-0 text-[10px] font-mono uppercase opacity-75 ${lvlColor}">&lt;${item.level}&gt;</span>
+        <span class="flex-1 ${lvlColor} break-all font-mono">${item.message}</span>
+      `;
+      body.appendChild(line);
+    }
+
+    function filterLogs(category) {
+      currentFilter = category;
+      const buttons = document.querySelectorAll('.console-tab-btn');
+      buttons.forEach(btn => {
+        const text = btn.innerText.toLowerCase();
+        const match = category === 'all' ? text.includes('全部') : text.includes(category);
+        if (match) {
+          btn.className = 'console-tab-btn active px-2.5 py-0.5 rounded-lg bg-white/20 text-white font-medium border border-white/20 transition-all';
+        } else {
+          btn.className = 'console-tab-btn px-2.5 py-0.5 rounded-lg bg-white/5 text-gray-400 hover:text-white border border-transparent transition-all';
+        }
+      });
+
+      const body = document.getElementById('consoleBody');
+      body.innerHTML = '';
+      logHistory.forEach(item => {
+        if (currentFilter === 'all' || item.category === currentFilter) {
+          renderLogLine(item);
+        }
+      });
+      scrollConsoleToBottom();
+    }
+
+    function updateLogCountsUI() {
+      for (const k in logCounts) {
+        const el = document.getElementById(`count-${k}`);
+        if (el) el.innerText = logCounts[k];
+      }
+      const s = document.getElementById('statSuccess');
+      const w = document.getElementById('statWarn');
+      const e = document.getElementById('statError');
+      if (s) s.innerText = statCounts.success;
+      if (w) w.innerText = statCounts.warn;
+      if (e) e.innerText = statCounts.error;
+    }
+
+    function scrollConsoleToBottom() {
+      const body = document.getElementById('consoleBody');
+      if (body) {
+        body.scrollTop = body.scrollHeight;
+      }
+    }
+
+    function clearConsoleLogs() {
+      logHistory.length = 0;
+      for (const k in logCounts) logCounts[k] = 0;
+      statCounts = { success: 0, warn: 0, error: 0 };
+      updateLogCountsUI();
+      document.getElementById('consoleBody').innerHTML = '';
+      document.getElementById('tickerText').innerText = '日志已清空';
+      showToast('控制台日志已清空');
+    }
+
+    function copyConsoleLogs() {
+      const text = logHistory
+        .filter(item => currentFilter === 'all' || item.category === currentFilter)
+        .map(i => `[${i.time}] [${i.category.toUpperCase()}] <${i.level.toUpperCase()}> ${i.message.replace(/<[^>]+>/g, '')}`)
+        .join('\n');
+      
+      navigator.clipboard.writeText(text).then(() => {
+        showToast('已复制 ' + logHistory.length + ' 条日志到剪贴板');
+      });
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      if (!t) return;
+      t.innerText = msg;
+      t.classList.remove('opacity-0', '-translate-y-2', 'pointer-events-none');
+      t.classList.add('opacity-100', 'translate-y-0');
+      setTimeout(() => {
+        t.classList.add('opacity-0', '-translate-y-2', 'pointer-events-none');
+        t.classList.remove('opacity-100', 'translate-y-0');
+      }, 1800);
+    }
+
+    // ══════════════ Scrcpy 交互驱动 ══════════════
+    let scrcpyRunning = false;
+    function startScrcpy() {
+      const title = document.getElementById('scrcpyTitleInput').value.trim() || 'Xiaomi 14 Pro';
+      appendLog('scrcpy', 'cmd', `scrcpy --window-title "${title}" --max-fps 120 --video-bit-rate 32M --video-codec h265 --stay-awake --turn-screen-off`);
+      appendLog('scrcpy', 'info', `Connecting to device via ADB tunnel (port 5555/USB 3.2)...`);
+      setTimeout(() => {
+        appendLog('scrcpy', 'success', `[server] Video stream established: 2560x1440 @ 120 FPS (HEVC hardware acceleration active).`);
+        appendLog('scrcpy', 'info', `[server] Audio forwarding enabled via SNDCPY low-latency channel (&lt;18ms).`);
+        showToast('Scrcpy 120Hz 极速投屏已启动');
+      }, 250);
+      scrcpyRunning = true;
+    }
+
+    function stopScrcpy() {
+      if (!scrcpyRunning) {
+        showToast('投屏尚未启动');
+        return;
+      }
+      appendLog('scrcpy', 'cmd', `killall scrcpy-server`);
+      appendLog('scrcpy', 'warn', `[server] Video capture session terminated gracefully.`);
+      showToast('Scrcpy 投屏已停止');
+      scrcpyRunning = false;
+    }
+
+    function sendHardwareKey(name, code) {
+      appendLog('adb', 'cmd', `adb shell input keyevent ${code} (${name})`);
+      appendLog('adb', 'info', `Dispatched keyevent ${name} [KeyCode=${code}] to foreground window.`);
+      showToast(`已触发硬件按键: ${name}`);
+    }
+
+    function simulateFlash() {
+      const btn = document.getElementById('startFlashBtn');
+      const tag = document.getElementById('flashingTag');
+      const bar = document.getElementById('progressBar');
+      const pct = document.getElementById('progressPercent');
+      const detail = document.getElementById('progressDetail');
+      const term = document.getElementById('logTerminal');
+
+      btn.disabled = true;
+      btn.classList.add('opacity-50', 'cursor-not-allowed');
+      tag.classList.remove('hidden');
+
+      // 自动滑出控制台，让用户实时看到底层 fastboot 流！
+      expandConsole();
+
+      appendLog('fastboot', 'cmd', 'fastboot getvar product');
+      appendLog('fastboot', 'info', 'product: shennong (Xiaomi 14 Pro)');
+      appendLog('fastboot', 'cmd', 'fastboot getvar unlocked');
+      appendLog('fastboot', 'success', 'unlocked: yes (Bootloader check passed)');
+      appendLog('fastboot', 'cmd', 'flash_all.bat --target shennong_images_OS2.0.1.0.UNBCNXM');
+
+      let current = 0;
+      const partitions = [
+        "boot.img", "init_boot.img", "dtbo.img", "vendor_boot.img",
+        "super.img (稀疏切片 1/4)", "super.img (稀疏切片 2/4)",
+        "super.img (稀疏切片 3/4)", "super.img (稀疏切片 4/4)",
+        "userdata.img", "modem.img"
+      ];
+
+      function logLocal(msg) {
+        if (!term) return;
+        const d = new Date().toTimeString().split(' ')[0];
+        const line = document.createElement('div');
+        line.innerHTML = `<span class="text-gray-500">[${d}]</span> ${msg}`;
+        term.appendChild(line);
+        term.scrollTop = term.scrollHeight;
+      }
+
+      logLocal("<span class='text-rose-400'>[*] 开始执行 flash_all.bat 管道流程...</span>");
+
+      flashInterval = setInterval(() => {
+        current += 2;
+        if (current > 100) current = 100;
+        bar.style.width = current + "%";
+        pct.innerText = current + "%";
+
+        const pIndex = Math.min(Math.floor((current / 100) * partitions.length), partitions.length - 1);
+        detail.innerText = `正在写入: ${partitions[pIndex]} · 数据流校验通过`;
+
+        if (current % 10 === 0) {
+          logLocal(`fastboot flash ${partitions[pIndex]} ... <span class='text-emerald-400'>OKAY [0.42s]</span>`);
+          appendLog('fastboot', 'cmd', `fastboot flash ${partitions[pIndex].split(' ')[0]}`);
+          appendLog('fastboot', 'success', `Sending '${partitions[pIndex]}' ... OKAY [0.38s]`);
+        }
+
+        if (current >= 100) {
+          clearInterval(flashInterval);
+          tag.classList.add('hidden');
+          detail.innerText = "🎉 刷机全部完成！正在自动重启手机进系统...";
+          logLocal("<span class='text-emerald-300 font-bold'>[+] 恭喜！全部 10 个分区刷入成功，手机正在开机！</span>");
+          appendLog('fastboot', 'cmd', 'fastboot reboot');
+          appendLog('sys', 'success', '🎉 刷机全部完成！正在重启进入 Xiaomi HyperOS 系统...');
+          showToast('🎉 刷机成功完成！手机正在重启');
+          btn.disabled = false;
+          btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+      }, 70);
+    }
+
+    function resetFlash() {
+      if (flashInterval) clearInterval(flashInterval);
+      document.getElementById('progressBar').style.width = "0%";
+      document.getElementById('progressPercent').innerText = "0%";
+      document.getElementById('progressDetail').innerText = "等待操作指令... 预检已就绪";
+      document.getElementById('flashingTag').classList.add('hidden');
+      const btn = document.getElementById('startFlashBtn');
+      btn.disabled = false;
+      btn.classList.remove('opacity-50', 'cursor-not-allowed');
+      appendLog('sys', 'info', 'Fastboot 刷机状态已重置就绪');
+    }
+
+
+    // ══════════════ EDL / Patch / Extract / Downloads 交互驱动 ══════════════
+
+    function logLocalTo(id, msg) {
+      const term = document.getElementById(id);
+      if (!term) return;
+      const d = new Date().toTimeString().split(' ')[0];
+      const line = document.createElement('div');
+      line.innerHTML = '<span class="text-gray-500">[' + d + ']</span> ' + msg;
+      term.appendChild(line);
+      term.scrollTop = term.scrollHeight;
+    }
+
+    // ── 9008 EDL：Sahara → 认证 → Programmer → 分区表 → 读写就绪 ──
+    let edlInterval = null;
+    function startEdl() {
+      if (edlInterval) return;
+      const btn = document.getElementById('edlStartBtn');
+      const tag = document.getElementById('edlTag');
+      const bar = document.getElementById('edlProgressBar');
+      const pct = document.getElementById('edlPercent');
+      const stage = document.getElementById('edlStage');
+      btn.disabled = true;
+      btn.classList.add('opacity-50', 'cursor-not-allowed');
+      tag.classList.remove('hidden');
+      expandConsole();
+
+      const stages = [
+        'Sahara 握手 · 签名 Firehose 注入中...',
+        'Firehose 存储映射 · 多 LUN UFS 对齐中...',
+        'rawprogram0.xml 校验 · 分区表回读中...',
+        'GPT 主备分区表核对完成 · 字库簇健康',
+        '🎉 救援管道全部就绪！分区读/写/擦除已解锁'
+      ];
+      const phases = [
+        ['edl', 'cmd', 'fh_loader.exe --programmer=provision_v3.xml --port=\\\\.\\COM3'],
+        ['edl', 'info', '[SAHARA] HELLO/PKT 协议握手完成，进入 FIREHOSE 模式'],
+        ['edl', 'success', '[FIREHOSE] rawprogram0.xml 校验通过，4 LUN 映射对齐'],
+        ['edl', 'cmd', 'fh_loader.exe --read-gpt --port=\\\\.\\COM3'],
+        ['edl', 'success', '[GPT] 主备分区表一致，47 分区 · 字库簇健康']
+      ];
+      let cur = 0;
+      appendLog('edl', 'cmd', 'edl-cli rescue --device=COM3 --programmer=auto');
+      expandConsole();
+
+      edlInterval = setInterval(() => {
+        cur += 2;
+        if (cur > 100) cur = 100;
+        bar.style.width = cur + '%';
+        pct.innerText = cur + '%';
+        const si = Math.min(Math.floor((cur / 100) * stages.length), stages.length - 1);
+        stage.innerText = stages[si];
+        if (cur % 20 === 0 && phases[si]) {
+          appendLog(phases[si][0], phases[si][1], phases[si][2]);
+          logLocalTo('edlTerminal', '<span class=\'text-amber-300\'>' + stages[si] + '</span>');
+        }
+        if (cur >= 100) {
+          clearInterval(edlInterval);
+          edlInterval = null;
+          tag.classList.add('hidden');
+          logLocalTo('edlTerminal', "<span class='text-emerald-300 font-bold'>[+] 救援通道全部就绪！可以进行分区级读写/擦除操作。</span>");
+          appendLog('edl', 'success', '🎉 9008 救援通道就绪：分区级读/写/擦除已解锁。');
+          showToast('🎉 9008 救援通道就绪！');
+          btn.disabled = false;
+          btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+      }, 80);
+    }
+
+    function resetEdl() {
+      if (edlInterval) { clearInterval(edlInterval); edlInterval = null; }
+      document.getElementById('edlProgressBar').style.width = '0%';
+      document.getElementById('edlPercent').innerText = '0%';
+      document.getElementById('edlStage').innerText = '等待救援指令... Sahara 通道已就绪';
+      document.getElementById('edlTag').classList.add('hidden');
+      const btn = document.getElementById('edlStartBtn');
+      btn.disabled = false;
+      btn.classList.remove('opacity-50', 'cursor-not-allowed');
+      appendLog('edl', 'info', 'EDL 救援状态已重置就绪');
+    }
+
+    function detectEdlPort() {
+      appendLog('edl', 'cmd', 'edl-cli probe --list-qdloader');
+      appendLog('edl', 'success', '[QDL] Qualcomm HS-USB QDLoader 9008 (COM3) · 驱动版本 3.0.4 正常');
+      showToast('端口检测完成: COM3 在线');
+    }
+
+    // ── Root 修补：提取 boot → magiskboot 重组 → 签名校验 ──
+    let patchInterval = null;
+    function startPatch() {
+      if (patchInterval) return;
+      const btn = document.getElementById('patchStartBtn');
+      const tag = document.getElementById('patchTag');
+      const bar = document.getElementById('patchProgressBar');
+      const pct = document.getElementById('patchPercent');
+      const stage = document.getElementById('patchStage');
+      btn.disabled = true;
+      btn.classList.add('opacity-50', 'cursor-not-allowed');
+      tag.classList.remove('hidden');
+      expandConsole();
+
+      const stages = [
+        'boot.img 在线 Range 提取中...',
+        'magiskboot 解包 kernel / ramdisk...',
+        'Magisk v27.4 / KSU v0.9.5 组件注入...',
+        '重打包 + SHA256 完整性校验...',
+        '🎉 修补完成！输出 magisk_patched-27100.img'
+      ];
+      let cur = 0;
+      appendLog('adb', 'cmd', 'adb shell su -c "dd if=/dev/block/bootdevice/by-name/boot_a of=/data/local/tmp/boot.img"');
+      appendLog('adb', 'info', 'boot.img (67 MB) 经 Range 通道拉取完成，哈希校验通过');
+      logLocalTo('patchTerminal', "<span class='text-emerald-300'>[*] boot.img 提取完成，开始 magiskboot 修补流程...</span>");
+
+      patchInterval = setInterval(() => {
+        cur += 2;
+        if (cur > 100) cur = 100;
+        bar.style.width = cur + '%';
+        pct.innerText = cur + '%';
+        const si = Math.min(Math.floor((cur / 100) * stages.length), stages.length - 1);
+        stage.innerText = stages[si];
+        if (cur % 20 === 0) {
+          logLocalTo('patchTerminal', "<span class='text-emerald-300'>[*] " + stages[si] + '</span>');
+          appendLog('sys', 'info', stages[si]);
+        }
+        if (cur >= 100) {
+          clearInterval(patchInterval);
+          patchInterval = null;
+          tag.classList.add('hidden');
+          logLocalTo('patchTerminal', "<span class='text-emerald-300 font-bold'>[+] magisk_patched-27100_8a7d90f2.img 生成完毕，可一键刷入！</span>");
+          appendLog('sys', 'success', '🎉 Boot 修补完成！输出镜像 SHA256 校验通过，可直接刷入。');
+          showToast('🎉 修补完成！输出镜像已就绪');
+          btn.disabled = false;
+          btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+      }, 80);
+    }
+
+    function fetchBoot() {
+      appendLog('adb', 'cmd', 'adb shell su -c "dd if=/dev/block/bootdevice/by-name/boot_a" | pull via Range');
+      appendLog('adb', 'success', '[BOOT] 当前机型 boot.img 在线提取完成 (67 MB)，哈希一致。');
+      showToast('当前机型 boot 镜像提取完成');
+    }
+
+    // ── 分区提取：分区清单 + Range 提取模拟 ──
+    const payloadPartitions = [
+      ['boot', '67 MB'], ['dtbo', '18 MB'], ['init_boot', '32 MB'], ['modem', '200 MB'],
+      ['odm', '512 MB'], ['product', '1.8 GB'], ['system', '2.9 GB'], ['system_ext', '640 MB'],
+      ['vendor', '1.1 GB'], ['vbmeta', '8 KB']
+    ];
+    let extractInterval = null;
+
+    function renderPartitionList() {
+      const list = document.getElementById('partitionList');
+      if (!list) return;
+      list.innerHTML = '';
+      payloadPartitions.forEach(([name, size], i) => {
+        const row = document.createElement('label');
+        row.className = 'liquid-glass-card p-3 rounded-xl flex items-center justify-between cursor-pointer hover:bg-white/10 transition-all';
+        row.innerHTML = '<span class="flex items-center gap-2"><input type="checkbox" data-pidx="' + i + '" class="part-check accent-cyan-500 w-3.5 h-3.5"' +
+          (i % 2 === 0 ? ' checked' : '') + '><span class="text-xs font-bold text-white">' + name +
+          '</span></span><span class="text-[10px] text-gray-400 font-mono">' + size + '</span>';
+        list.appendChild(row);
+      });
+      updateSelCount();
+      list.querySelectorAll('.part-check').forEach(cb => cb.addEventListener('change', updateSelCount));
+    }
+
+    function updateSelCount() {
+      const list = document.getElementById('partitionList');
+      if (!list) return;
+      const boxes = list.querySelectorAll('.part-check:checked');
+      const el = document.getElementById('selCount');
+      if (el) el.innerText = boxes.length;
+    }
+
+    function selectAllPartitions(all) {
+      document.querySelectorAll('.part-check').forEach(cb => cb.checked = all);
+      updateSelCount();
+    }
+
+    function listPayloadPartitions() {
+      renderPartitionList();
+      appendLog('extract', 'success', '[RANGE] payload.bin 元数据解析完成：10 分区 · 总计 3.9 GB（免整包下载）');
+      showToast('分区清单已解析：10 个分区');
+    }
+
+    function startExtract() {
+      if (extractInterval) return;
+      const tag = document.getElementById('extractTag');
+      const bar = document.getElementById('extractProgressBar');
+      const pct = document.getElementById('extractPercent');
+      const stage = document.getElementById('extractStage');
+      const speed = document.getElementById('extractSpeed');
+      tag.classList.remove('hidden');
+      expandConsole();
+
+      const names = payloadPartitions.map(p => p[0]);
+      let cur = 0;
+      appendLog('extract', 'cmd', 'payload-dumper-go --extract --output ./extracted payload.bin');
+      logLocalTo('extractTerminal', "<span class='text-cyan-300'>[*] 开始多线程提取已勾选分区...</span>");
+
+      extractInterval = setInterval(() => {
+        cur += 2;
+        if (cur > 100) cur = 100;
+        bar.style.width = cur + '%';
+        pct.innerText = cur + '%';
+        const pi = Math.min(Math.floor((cur / 100) * names.length), names.length - 1);
+        stage.innerText = '正在提取: ' + names[pi] + '.img · Range 通道校验通过';
+        if (cur % 20 === 0) {
+          logLocalTo('extractTerminal', names[pi] + '.img <span class=\'text-emerald-400\'>OKAY</span>');
+          appendLog('extract', 'success', '提取完成: ' + names[pi] + '.img (SHA256 校验通过)');
+        }
+        if (cur >= 100) {
+          clearInterval(extractInterval);
+          extractInterval = null;
+          tag.classList.add('hidden');
+          stage.innerText = '🎉 全部分区提取完成！输出目录: ./extracted';
+          logLocalTo('extractTerminal', "<span class='text-cyan-300 font-bold'>[+] 全部 10 个分区提取完成，哈希校验全部通过。</span>");
+          appendLog('sys', 'success', '🎉 分区提取全部完成！输出目录 ./extracted');
+          showToast('🎉 分区提取完成！');
+        }
+      }, 80);
+    }
+
+    // ── 下载管理：新任务 + 进度动画 ──
+    function addDownloadTask() {
+      const input = document.getElementById('newTaskInput');
+      const url = (input.value || '').trim();
+      if (!url) { showToast('请先粘贴下载直链'); return; }
+      const name = url.split('/').pop().split('?')[0] || '未命名任务';
+      appendLog('sys', 'info', '[下载] 新任务已加入队列: ' + name + ' · 128 线程待分配');
+      showToast('任务已加入队列: ' + name);
+      input.value = '';
+    }
+
+    function toastTask(msg) { showToast(msg); }
+
+
+    // 快捷键支持：Alt + ` 或 Ctrl + ` 快速展开/折叠终端
+    window.addEventListener('keydown', (e) => {
+      if ((e.altKey && (e.key === '`' || e.key === '~')) || (e.ctrlKey && (e.key === '`' || e.key === '~'))) {
+        toggleConsole();
+      }
+    });
+
+    // 页面初始化时植入真实种子日志
+    window.addEventListener('DOMContentLoaded', () => {
+      // 默认选中 Scrcpy（索引 5）方便立刻查看修复效果
+      switchTab('scrcpy', 5);
+
+      appendLog('sys', 'info', 'Little Tao Cat Mi Flash Tool Next (Liquid Glass Edition) started.');
+      appendLog('sys', 'info', 'DWM Mica/Acrylic blur composition attached successfully.');
+      appendLog('adb', 'info', 'ADB server initialized on localhost:5037.');
+      appendLog('adb', 'success', 'Device detected: Xiaomi 14 Pro (shennong, Android 14) via USB 3.2 Gen2.');
+      appendLog('fastboot', 'info', 'Fastboot binary v35.0.1 loaded from tools cache.');
+      renderPartitionList(); // 分区提取页清单直接渲染，无需先点「快速列出」
+    });
+  </script>
+</body>
+</html>

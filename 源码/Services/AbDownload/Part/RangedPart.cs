@@ -1,3 +1,10 @@
+// ------------------------------------------------------------------
+// Ported from AB Download Manager (https://github.com/amir1376/ab-download-manager)
+// Copyright (c) amir1376. Licensed under the Apache License, Version 2.0.
+// Modified: ported from Kotlin to C# and adapted for RomExtractor.
+// See THIRD-PARTY-NOTICES.md and Services/AbDownload/NOTICE.md.
+// ------------------------------------------------------------------
+
 namespace RomExtractor.AbDownload.Part;
 
 /// <summary>
@@ -11,7 +18,13 @@ public sealed class RangedPart : IDownloadPart
     public long? To { get; set; }
 
     private long _current;
-    public long Current { get => _current; set => _current = value; }
+    /// <summary>已下载到的位置（含）。下载线程写、UI/进度线程读，用 Interlocked 保证
+    /// 原子性与可见性（32 位下普通 long 读写有撕裂风险）。</summary>
+    public long Current
+    {
+        get => Interlocked.Read(ref _current);
+        set => Interlocked.Exchange(ref _current, value);
+    }
 
     public RangedPart(long from, long? to, long? current = null)
     {
@@ -20,8 +33,8 @@ public sealed class RangedPart : IDownloadPart
         _current = current ?? from;
     }
 
-    public long HowMuchProceed() => _current - From;
-    public void ResetCurrent() => _current = From;
+    public long HowMuchProceed() => Current - From;
+    public void ResetCurrent() => Interlocked.Exchange(ref _current, From);
 
     private PartDownloadStatus _status = new PartDownloadStatus.Idle();
     public PartDownloadStatus Status => _status;
@@ -34,7 +47,7 @@ public sealed class RangedPart : IDownloadPart
     }
 
     /// <summary>剩余字节数（含两端）。</summary>
-    public long? RemainingLength => To.HasValue ? (To.Value - _current) + 1 : null;
+    public long? RemainingLength => To.HasValue ? (To.Value - Current) + 1 : null;
 
     /// <summary>分段总长度（含两端）。</summary>
     public long? PartLength => To.HasValue ? (To.Value - From) + 1 : null;
@@ -50,16 +63,16 @@ public sealed class RangedPart : IDownloadPart
     }
 
     /// <summary>因两端含，完成位置是 to + 1。</summary>
-    public bool IsCompleted => To.HasValue && _current == To.Value + 1;
+    public bool IsCompleted => To.HasValue && Current == To.Value + 1;
 
     public bool IsBlind => To is null;
 
     /// <summary>盲段到达 EOF 时标记完成：to = current - 1。</summary>
-    public void SetBlindAsCompleted() => To = _current - 1;
+    public void SetBlindAsCompleted() => To = Current - 1;
 
     public long GetID() => From;
 
-    public RangedPart Clone() => new(From, To, _current);
+    public RangedPart Clone() => new(From, To, Current);
 
-    public override string ToString() => $"RangedPart({From}-{To} cur={_current})";
+    public override string ToString() => $"RangedPart({From}-{To} cur={Current})";
 }

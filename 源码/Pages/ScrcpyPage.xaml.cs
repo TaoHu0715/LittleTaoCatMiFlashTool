@@ -13,7 +13,12 @@ public sealed partial class ScrcpyPage : Page
 
     private readonly DispatcherQueue _queue;
     private Process? _scrcpyProcess;
+    private volatile bool _userStopped;
+    private int _reconnectAttempts;
+    private DateTime _castStartedAt = DateTime.UtcNow;
     private string _recordDir = "";
+    private string? _castSerial;      // 本次投屏所用设备：重连目标（不跟选择器漂移）
+    private string? _reconnectSerial; // 一次性：重连时临时顶替选择器，OnStart 读取后即清
 
     public ScrcpyPage()
     {
@@ -47,6 +52,95 @@ public sealed partial class ScrcpyPage : Page
         VirtualSizeBox.TextChanged += (_, _) => UpdatePreview();
         CustomOrientBox.ValueChanged += (_, _) => UpdatePreview();
         UpdatePreview();
+        // 多应用同时投屏：订阅会话变化（可能在任意线程触发，调度回 UI 线程）
+        CastSessionManager.SessionsChanged += OnCastSessionsChanged;
+        UpdateMultiCastUI();
+    }
+
+    private void OnCastSessionsChanged()
+    {
+        _queue.TryEnqueue(UpdateMultiCastUI);
+    }
+
+    private void UpdateMultiCastUI()
+    {
+        if (MultiCastCountText is null || StopAllCastBtn is null) return;
+        var n = CastSessionManager.Count;
+        MultiCastCountText.Text = $"{n} 个窗口运行中";
+        StopAllCastBtn.IsEnabled = n > 0;
+    }
+
+    /// <summary>多开投屏：按分隔符拆包名，每个应用各启动一个虚拟屏 scrcpy 窗口。</summary>
+    private void OnMultiCast(object sender, RoutedEventArgs e)
+    {
+        var raw = MultiAppBox.Text ?? "";
+        var pkgs = raw.Split(new[] { ',', ';', '，', '；', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                      .Select(p => p.Trim())
+                      .Where(p => p.Length > 0)
+                      .Distinct()
+                      .ToList();
+        if (pkgs.Count == 0)
+        {
+            StatusText.Text = "请输入至少一个包名";
+            Logs.Log("warn", "[!] 多开投屏：未输入包名");
+            return;
+        }
+
+        var serial = GetSelectedSerial();
+        if (string.IsNullOrEmpty(serial))
+        {
+            StatusText.Text = "请先在左侧「设备选择」中选择设备";
+            Logs.Log("warn", "[!] 多开投屏：未选择设备");
+            return;
+        }
+        // 覆盖目录可能被早期清单换入成残缺版（exe 在、DLL 缺），启动前先自愈补齐
+        ToolsUpdateService.EnsureDirComplete("platform-tools");
+        var scrcpyPath = ToolsUpdateService.ResolveFile("platform-tools\\scrcpy.exe") is { } sp2 && File.Exists(sp2) ? sp2 : null;
+        if (scrcpyPath is null)
+        {
+            StatusText.Text = "未找到 scrcpy.exe（内置工具缺失）";
+            Logs.Log("err", "[-] 未找到 scrcpy.exe");
+            return;
+        }
+
+        int started = 0, dup = 0, fail = 0;
+        foreach (var pkg in pkgs)
+        {
+            if (CastSessionManager.TryLaunch(scrcpyPath, serial, pkg, pkg, out var err))
+            {
+                started++;
+                Logs.Log("ok", $"[+] 投屏窗口: {pkg}");
+            }
+            else if (err == "已在投屏")
+            {
+                dup++;
+                Logs.Log("info", $"[*] {pkg} 已在投屏，跳过");
+            }
+            else
+            {
+                fail++;
+                Logs.Log("err", $"[-] {pkg}: {err}");
+            }
+        }
+
+        var msg = $"启动 {started} 个投屏窗口";
+        if (dup > 0) msg += $"，{dup} 个已在投屏";
+        if (fail > 0) msg += $"，{fail} 个失败";
+        // 结果写顶部状态栏（页面是长列表，底部 LogStatusText 常常不在视口内）
+        StatusText.Text = msg;
+        LogStatusText.Text = msg;
+        UpdateMultiCastUI();
+    }
+
+    /// <summary>停止全部多开投屏窗口。</summary>
+    private void OnStopAllCast(object sender, RoutedEventArgs e)
+    {
+        var n = CastSessionManager.StopAll();
+        UpdateMultiCastUI();
+        var msg = n > 0 ? $"已停止 {n} 个投屏窗口" : "没有运行中的投屏窗口";
+        StatusText.Text = msg;
+        LogStatusText.Text = msg;
+        Logs.Log(n > 0 ? "ok" : "info", n > 0 ? $"[+] 已停止全部 {n} 个投屏窗口" : "[*] 没有运行中的投屏窗口");
     }
 
     private void RefreshDevicesAsync()
@@ -56,7 +150,8 @@ public sealed partial class ScrcpyPage : Page
 
     private string GetSelectedSerial()
     {
-        return MainWindow.SelectedSerial ?? "";
+        // 重连场景下选择器可能已被防抖清空/换设备：优先用原投屏设备
+        return _reconnectSerial ?? MainWindow.SelectedSerial ?? "";
     }
 
     private string GetOrientationArg()
@@ -94,6 +189,15 @@ public sealed partial class ScrcpyPage : Page
         {
             var vSize = VirtualSizeBox.Text.Trim();
             var appPkg = VirtualAppBox.Text.Trim();
+            if (!string.IsNullOrEmpty(appPkg))
+            {
+                // 包名格式校验：用户输入直接进 scrcpy 命令行，不校验可注入任意 scrcpy 选项
+                if (!System.Text.RegularExpressions.Regex.IsMatch(appPkg, @"^[a-zA-Z0-9._]+$"))
+                {
+                    Logs.Log("warn", $"[!] 包名格式无效: {appPkg}（只允许字母/数字/点/下划线）");
+                    appPkg = "";
+                }
+            }
             if (!string.IsNullOrEmpty(appPkg))
             {
                 // 3.1: --new-display 只接受尺寸/dpi，应用启动用 --start-app
@@ -148,7 +252,14 @@ public sealed partial class ScrcpyPage : Page
             var fmt = "mp4";
             if (RecordFormatBox.SelectedItem is ComboBoxItem fmtItem)
                 fmt = fmtItem.Tag?.ToString() ?? "mp4";
-            var dir = string.IsNullOrEmpty(_recordDir) ? "." : _recordDir;
+            var dir = _recordDir;
+            if (string.IsNullOrEmpty(dir))
+            {
+                // 默认落「视频\TaoCat\」而不是应用工作目录：
+                // 工作目录在安装目录下（Program Files 无写权限会静默失败），且用户根本找不到
+                dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "TaoCat");
+                try { Directory.CreateDirectory(dir); } catch { dir = Path.GetTempPath(); }
+            }
             var recFile = Path.Combine(dir, $"scrcpy_recording_{DateTime.Now:yyyyMMdd_HHmmss}.{fmt}");
             sb.Append($" --record=\"{recFile}\"");
             sb.Append($" --record-format={fmt}");
@@ -183,6 +294,7 @@ public sealed partial class ScrcpyPage : Page
     private void OnStart(object sender, RoutedEventArgs e)
     {
         var serial = GetSelectedSerial();
+        _reconnectSerial = null; // 一次性：读取后即清，避免污染后续手动启动
         if (string.IsNullOrEmpty(serial))
         {
             StatusText.Text = "请先选择设备";
@@ -190,7 +302,9 @@ public sealed partial class ScrcpyPage : Page
             return;
         }
 
-        var scrcpyPath = AndroidTools.ToolPath("scrcpy.exe");
+        // 覆盖目录可能被早期清单换入成残缺版（exe 在、DLL 缺），启动前先自愈补齐
+        ToolsUpdateService.EnsureDirComplete("platform-tools");
+        var scrcpyPath = ToolsUpdateService.ResolveFile("platform-tools\\scrcpy.exe") is { } sp2 && File.Exists(sp2) ? sp2 : null;
         if (scrcpyPath is null)
         {
             StatusText.Text = "未找到 scrcpy.exe";
@@ -200,6 +314,10 @@ public sealed partial class ScrcpyPage : Page
 
         var args = BuildCommand().Replace("scrcpy.exe", "").Trim();
         Logs.Log("info", $"[*] 启动投屏：{args}");
+        try { EncryptedLogger.Log("INFO", "投屏-启动", $"serial={serial}, args={args}"); } catch { }
+        _userStopped = false;
+        _castStartedAt = DateTime.UtcNow;
+        _castSerial = serial;
 
         try
         {
@@ -210,14 +328,21 @@ public sealed partial class ScrcpyPage : Page
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                CreateNoWindow = true
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(scrcpyPath) ?? ""
             };
+            // 钉死用本副本的 adb：scrcpy 默认按 PATH 找 adb，机器上若另有一份不同版本的
+            // adb（如 C:\Windows\platform-tools），双方会因 server 版本不匹配互相杀 server，
+            // 投屏隧道随时被掐断秒退；ADB 环境变量优先级最高，直接绕开 PATH 轮盘
+            var adbPath = AndroidTools.ToolPath("adb.exe");
+            if (!string.IsNullOrEmpty(adbPath)) psi.Environment["ADB"] = adbPath;
 
             _scrcpyProcess = Process.Start(psi);
             if (_scrcpyProcess is null)
             {
                 StatusText.Text = "启动失败";
                 Logs.Log("err", "[-] 启动 scrcpy 进程失败");
+                try { EncryptedLogger.Log("ERROR", "投屏-启动", "Process.Start 返回 null"); } catch { }
                 return;
             }
             _scrcpyProcess.EnableRaisingEvents = true;
@@ -226,15 +351,19 @@ public sealed partial class ScrcpyPage : Page
             StopBtn.IsEnabled = true;
             StatusText.Text = "投屏中…";
             Logs.Log("ok", "[+] scrcpy 已启动");
+            try { EncryptedLogger.Log("INFO", "投屏-启动结果", $"ok=true, pid={_scrcpyProcess.Id}"); } catch { }
+
+            // 捕获本次进程引用：重连会替换 _scrcpyProcess，旧任务不得读新进程的管道
+            var proc = _scrcpyProcess;
 
             // 异步消费 stdout（scrcpy 视频帧以二进制写 stdout，不读会阻塞进程）
             var stdoutTask = Task.Run(async () =>
             {
                 try
                 {
-                    var stdout = _scrcpyProcess.StandardOutput;
+                    var stdout = proc.StandardOutput;
                     var buf = new char[4096];
-                    while (!_scrcpyProcess.HasExited)
+                    while (!proc.HasExited)
                     {
                         var n = await stdout.ReadAsync(buf, 0, buf.Length);
                         if (n == 0) break;
@@ -245,9 +374,10 @@ public sealed partial class ScrcpyPage : Page
 
             _ = Task.Run(async () =>
             {
+                var tail = new Queue<string>();
                 try
                 {
-                    var stderr = _scrcpyProcess.StandardError;
+                    var stderr = proc.StandardError;
                     var buffer = new char[4096];
 
                     while (true)
@@ -257,6 +387,7 @@ public sealed partial class ScrcpyPage : Page
                         var msg = new string(buffer, 0, read).Trim();
                         if (!string.IsNullOrEmpty(msg))
                         {
+                            lock (tail) { if (tail.Count >= 40) tail.Dequeue(); tail.Enqueue(msg); }
                             _queue.TryEnqueue(() =>
                             {
                                 StatusText.Text = msg.Length > 80 ? msg[..80] + "…" : msg;
@@ -266,23 +397,72 @@ public sealed partial class ScrcpyPage : Page
                     }
 
                     await stdoutTask;
-                    _scrcpyProcess.Dispose();
-                    var exitCode = 0;
-                    _queue.TryEnqueue(() =>
+                    var exitCode = -1;
+                    try { exitCode = proc.ExitCode; } catch { }
+                    try { proc.Dispose(); } catch { }
+                    string tailStr;
+                    lock (tail) tailStr = string.Join(" | ", tail);
+                    if (tailStr.Length > 900) tailStr = tailStr[^900..];
+
+                    // 瞬态连接类失败（USB 抖动/设备掉线）→ 2 秒后自动重连；用户停止/正常退出/非连接错误不重连
+                    var reconnecting = false;
+                    if (exitCode != 0 && !_userStopped && CastSessionManager.IsTransientExit(tailStr))
                     {
-                        StatusText.Text = $"已退出（代码 {exitCode}）";
-                        Logs.Log(exitCode == 0 ? "ok" : "warn", $"[*] scrcpy 已退出，代码 {exitCode}");
-                        StartBtn.IsEnabled = true;
-                        StopBtn.IsEnabled = false;
-                    });
+                        if (DateTime.UtcNow - _castStartedAt > TimeSpan.FromSeconds(20)) _reconnectAttempts = 0;
+                        if (_reconnectAttempts < 15)
+                        {
+                            _reconnectAttempts++;
+                            var attempt = _reconnectAttempts;
+                            reconnecting = true;
+                            try { EncryptedLogger.Log("INFO", "投屏-重连", $"attempt={attempt}/15, code={exitCode}, tail={tailStr}"); } catch { }
+                            _queue.TryEnqueue(() =>
+                            {
+                                StatusText.Text = $"连接中断，2 秒后自动重连（{attempt}/15）";
+                                Logs.Log("warn", $"[!] 投屏连接中断（代码 {exitCode}），2 秒后自动重连（{attempt}/15）");
+                            });
+                            await Task.Delay(2000);
+                            // 等设备真正就绪（adb state=device；offline/拔线都算未就绪——盲重连会白烧预算）。
+                            // 等待不占 15 次预算，期间用户可随时停止
+                            var ser = _castSerial;
+                            var ready = !string.IsNullOrEmpty(ser) &&
+                                await CastSessionManager.WaitForDeviceReady(ser, TimeSpan.FromMinutes(10), () => _userStopped);
+                            if (!_userStopped && ready)
+                            {
+                                _reconnectSerial = ser; // 选择器可能被防抖清空/换设备：用原投屏设备重启
+                                _queue.TryEnqueue(() => OnStart(this, new RoutedEventArgs()));
+                            }
+                            else if (!_userStopped)
+                            {
+                                reconnecting = false; // 设备超时未恢复：回落到正常退出显示
+                                try { EncryptedLogger.Log("WARN", "投屏-重连", "设备 10 分钟内未恢复，重连放弃"); } catch { }
+                                _queue.TryEnqueue(() => Logs.Log("err", "[-] 设备长时间未恢复，自动重连已放弃"));
+                            }
+                        }
+                        else
+                        {
+                            try { EncryptedLogger.Log("WARN", "投屏-重连", $"放弃: 已连续重连 {_reconnectAttempts} 次"); } catch { }
+                        }
+                    }
+
+                    if (!reconnecting)
+                    {
+                        _queue.TryEnqueue(() =>
+                        {
+                            StatusText.Text = $"已退出（代码 {exitCode}）";
+                            Logs.Log(exitCode == 0 ? "ok" : "warn", $"[*] scrcpy 已退出，代码 {exitCode}");
+                            StartBtn.IsEnabled = true;
+                            StopBtn.IsEnabled = false;
+                        });
+                    }
                 }
                 catch { }
             });
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"启动异常：{ex.Message}";
+            StatusText.Text = $"启动异常：{ErrorText.Describe(ex)}";
             Logs.Log("err", $"[-] 启动异常：{ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "投屏-启动", ex.ToString()); } catch { }
             StartBtn.IsEnabled = true;
             StopBtn.IsEnabled = false;
         }
@@ -290,6 +470,7 @@ public sealed partial class ScrcpyPage : Page
 
     private void OnStop(object sender, RoutedEventArgs e)
     {
+        _userStopped = true; // 手动停止：禁止自动重连接管
         try
         {
             if (_scrcpyProcess is { HasExited: false })
@@ -297,12 +478,14 @@ public sealed partial class ScrcpyPage : Page
                 _scrcpyProcess.Kill(entireProcessTree: true);
                 StatusText.Text = "已停止";
                 Logs.Log("ok", "[+] 投屏已停止");
+                try { EncryptedLogger.Log("INFO", "投屏-停止", "ok=true"); } catch { }
             }
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"停止失败：{ex.Message}";
+            StatusText.Text = $"停止失败：{ErrorText.Describe(ex)}";
             Logs.Log("err", $"[-] 停止失败：{ex.Message}");
+            try { EncryptedLogger.Log("ERROR", "投屏-停止", ex.ToString()); } catch { }
         }
         finally
         {

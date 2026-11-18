@@ -13,7 +13,27 @@
             <converters:RunDateConverter x:Key="RunDateConverter"/>
             <converters:BoolToVisibilityConverter x:Key="BoolToVisibilityConverter"/>
 
-            <!-- 全应用统一的排版/卡片规范，避免各页面各写一套 -->
+            <!-- ═══ 覆盖 WinUI 3 系统主题资源，强制所有 Button 无边框 ═══ -->
+            <Thickness x:Key="ButtonBorderThemeThickness">0</Thickness>
+            <Thickness x:Key="ButtonBorderThicknessPointerOver">0</Thickness>
+            <Thickness x:Key="ButtonBorderThicknessPressed">0</Thickness>
+            <Thickness x:Key="ButtonBorderThicknessDisabled">0</Thickness>
+
+
+            <!-- 全应用统一的排版/卡片规范，避免各页面各写一套
+                 字号阶梯：24 页标题 / 14 区块标题 / 12 正文·标签 / 11 提示·辅助（10 一律升 11）
+                 间距只用 4/8/12/16；圆角只用 8(卡) / 6(子卡·输入) / 3(进度条) -->
+            <FontFamily x:Key="MonoFont">Cascadia Mono,Consolas</FontFamily>
+
+            <!-- Mica/Acrylic 窗口材质必须能透过内容层才能看见：
+                 NavigationView 内容区默认刷 LayerFillColorDefault（近不透明深灰），把材质盖掉 80%+，
+                 这里强制透明——开了云母/亚克力后页面背景直接露出材质 -->
+            <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent"/>
+
+            <!-- 不透明模式的窗口底色：AppWindowBaseBrush 由 MainWindow.xaml.cs 在启动/切主题时代码注入
+                 （ThemeDictionaries 写在 App.xaml 里 XamlCompiler 会静默崩，实证） -->
+            <SolidColorBrush x:Key="AppWindowBaseBrush" Color="#202020"/>
+
             <Style x:Key="PageTitleTextStyle" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="24"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
@@ -21,16 +41,261 @@
                 <Setter Property="TextWrapping" Value="Wrap"/>
             </Style>
             <Style x:Key="SectionHeaderTextStyle" TargetType="TextBlock">
-                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="FontSize" Value="14"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                 <Setter Property="Margin" Value="0,0,0,10"/>
             </Style>
+            <!-- 页首图标徽章：强调色圆角方块 + 白色图标，与页标题水平排布 -->
+            <Style x:Key="PageBadgeStyle" TargetType="Border">
+                <Setter Property="Width" Value="42"/>
+                <Setter Property="Height" Value="42"/>
+                <Setter Property="CornerRadius" Value="11"/>
+                <Setter Property="Background" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+                <Setter Property="VerticalAlignment" Value="Center"/>
+            </Style>
+            <Style x:Key="PageBadgeIconStyle" TargetType="FontIcon">
+                <Setter Property="FontSize" Value="20"/>
+                <Setter Property="Foreground" Value="White"/>
+            </Style>
+            <!-- 页首横排容器：徽章 + 标题 -->
+            <Style x:Key="PageHeaderPanelStyle" TargetType="StackPanel">
+                <Setter Property="Orientation" Value="Horizontal"/>
+                <Setter Property="Spacing" Value="12"/>
+                <Setter Property="Margin" Value="0,0,0,16"/>
+            </Style>
+            <!-- ═══ 液态玻璃体系（原型 liquid-glass-card 移植）：半透白 5% 底 + 上亮下暗渐变描边 ═══ -->
+            <LinearGradientBrush x:Key="LiquidCardBorder" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#52FFFFFF" Offset="0"/>
+                <GradientStop Color="#14FFFFFF" Offset="0.55"/>
+                <GradientStop Color="#33000000" Offset="1"/>
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="LiquidCardBorderSub" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#2EFFFFFF" Offset="0"/>
+                <GradientStop Color="#1FFFFFFF" Offset="1"/>
+            </LinearGradientBrush>
+            <SolidColorBrush x:Key="LiquidCardBg" Color="#0DFFFFFF"/>
+            <SolidColorBrush x:Key="LiquidItemBg" Color="#0AFFFFFF"/>
+            <SolidColorBrush x:Key="LiquidSubBg" Color="#12FFFFFF"/>
+            <SolidColorBrush x:Key="LiquidToolBg" Color="#12FFFFFF"/>
+            <SolidColorBrush x:Key="LiquidToolBorder" Color="#24FFFFFF"/>
+
             <Style x:Key="SectionCardStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                <Setter Property="Background" Value="{ThemeResource LiquidCardBg}"/>
+                <Setter Property="BorderBrush" Value="{StaticResource LiquidCardBorder}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="CornerRadius" Value="20"/>
+                <Setter Property="Padding" Value="16"/>
+            </Style>
+
+            <!-- 正文级文字：字段标签 / 提示行 / 状态行 / 等宽 -->
+            <Style x:Key="FieldLabelStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </Style>
+            <Style x:Key="HintTextStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="11"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorTertiaryBrush}"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+            </Style>
+            <Style x:Key="StatusTextStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+            </Style>
+            <Style x:Key="MonoTextStyle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </Style>
+            <Style x:Key="ListHeaderTextStyle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <Setter Property="Padding" Value="10,6"/>
+            </Style>
+
+            <!-- 控件：紧凑按钮 / 细进度条 / 列表项卡片 / 卡中卡 -->
+            <Style x:Key="CompactButtonStyle" TargetType="Button" BasedOn="{StaticResource LiquidButtonStyle}">
+                <Setter Property="MinHeight" Value="30"/>
+                <Setter Property="Padding" Value="11,4"/>
+            </Style>
+            <!-- 动作卡按钮：整块可点（图标+标题+说明），无线调试等操作入口用 -->
+            <Style x:Key="ActionTileButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorSecondaryBrush}"/>
                 <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
                 <Setter Property="BorderThickness" Value="1"/>
-                <Setter Property="CornerRadius" Value="8"/>
-                <Setter Property="Padding" Value="16"/>
+                <Setter Property="CornerRadius" Value="6"/>
+                <Setter Property="Padding" Value="12,10"/>
+                <Setter Property="MinHeight" Value="0"/>
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            </Style>
+            <Style x:Key="ActionTileAccentStyle" TargetType="Button" BasedOn="{StaticResource ActionTileButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+                <!-- TextOnAccent 会随用户的强调色自动配对比度（浅粉强调色配深字、深蓝配白字），
+                     写死 White 在浅色强调色上看不清（实证） -->
+                <Setter Property="Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
+            </Style>
+            <!-- 紧凑工具按钮：图标+文字的次级操作（文件管理操作栏等），有形但不抢主按钮 -->
+            <Style x:Key="ToolButtonStyle" TargetType="Button" BasedOn="{StaticResource LiquidButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource LiquidToolBg}"/>
+                <Setter Property="CornerRadius" Value="10"/>
+                <Setter Property="Padding" Value="10,5"/>
+                <Setter Property="MinHeight" Value="32"/>
+            </Style>
+            <!-- Pivot 页签收敛：默认 24px 大标题太占空间（下载管理/分区提取/ABK 三处），统一 14px -->
+            <Style TargetType="PivotHeaderItem">
+                <Setter Property="FontSize" Value="14"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <Setter Property="Padding" Value="0,6,24,6"/>
+                <Setter Property="IsTabStop" Value="False"/>
+            </Style>
+            <!-- 列表行容器：全应用所有 ListView 统一圆角/行距/悬停观感 -->
+            <Style x:Key="ListItemContainerStyle" TargetType="ListViewItem">
+                <Setter Property="MinHeight" Value="0"/>
+                <Setter Property="Padding" Value="8,5"/>
+                <Setter Property="Margin" Value="0,0,0,2"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="CornerRadius" Value="6"/>
+            </Style>
+            <!-- 代码构建的行悬停底色：跟随主题（亮/暗自动切换） -->
+            <SolidColorBrush x:Key="RowHoverBrush" Color="{ThemeResource SubtleFillColorTertiary}"/>
+            <SolidColorBrush x:Key="RowBaseBrush" Color="Transparent"/>
+            <LinearGradientBrush x:Key="LiquidProgressBrush" StartPoint="0,0" EndPoint="1,0">
+                <GradientStop Color="#FF4E50" Offset="0"/>
+                <GradientStop Color="#F9D423" Offset="0.35"/>
+                <GradientStop Color="#00C6FF" Offset="0.7"/>
+                <GradientStop Color="#0072FF" Offset="1"/>
+            </LinearGradientBrush>
+            <Style x:Key="SlimProgressStyle" TargetType="ProgressBar">
+                <Setter Property="Height" Value="8"/>
+                <Setter Property="CornerRadius" Value="4"/>
+                <Setter Property="Foreground" Value="{StaticResource LiquidProgressBrush}"/>
+            </Style>
+            <Style x:Key="ItemCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource LiquidItemBg}"/>
+                <Setter Property="BorderBrush" Value="{StaticResource LiquidCardBorderSub}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="CornerRadius" Value="14"/>
+                <Setter Property="Padding" Value="12,10"/>
+            </Style>
+            <Style x:Key="SubCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource LiquidSubBg}"/>
+                <Setter Property="BorderBrush" Value="{StaticResource LiquidCardBorderSub}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="CornerRadius" Value="12"/>
+                <Setter Property="Padding" Value="12"/>
+            </Style>
+            <!-- ═══ 液态玻璃按钮体系 ═══ -->
+            <!-- 普通按钮：极淡半透白（毛玻璃模糊由窗口级亚克力提供，按钮只做一层薄霜；
+                 实证：窗口内 AcrylicBrush 采样不到系统背板，会渲染成实心白/黑，不可用） -->
+            <SolidColorBrush x:Key="LiquidButtonBg" Color="#12FFFFFF"/>
+            <SolidColorBrush x:Key="LiquidButtonBgHover" Color="#22FFFFFF"/>
+            <!-- 强化边缘光：渐变描边从微亮顶部到底部暗影 -->
+            <LinearGradientBrush x:Key="LiquidButtonBorder" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#35FFFFFF" Offset="0"/>
+                <GradientStop Color="#18FFFFFF" Offset="0.5"/>
+                <GradientStop Color="#12000000" Offset="1"/>
+            </LinearGradientBrush>
+            <!-- ═══ 液态玻璃按钮基础样式 ═══ -->
+            <Style x:Key="LiquidButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="{ThemeResource LiquidButtonBg}"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="CornerRadius" Value="12"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Padding" Value="12,6"/>
+                <Setter Property="UseSystemFocusVisuals" Value="False"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid x:Name="RootGrid">
+                                <Border x:Name="Bg"
+                                        Background="{TemplateBinding Background}"
+                                        CornerRadius="{TemplateBinding CornerRadius}"/>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  Margin="{TemplateBinding Padding}"/>
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal"/>
+                                        <VisualState x:Name="PointerOver">
+                                            <Storyboard>
+                                                <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="Background">
+                                                    <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource LiquidButtonBgHover}"/>
+                                                </ObjectAnimationUsingKeyFrames>
+                                            </Storyboard>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="RootGrid" Storyboard.TargetProperty="Opacity" To="0.85" Duration="0:0:0.05"/>
+                                            </Storyboard>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="RootGrid" Storyboard.TargetProperty="Opacity" To="0.45" Duration="0"/>
+                                            </Storyboard>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- 默认应用液态玻璃样式到所有 Button -->
+            <Style TargetType="Button" BasedOn="{StaticResource LiquidButtonStyle}"/>
+            <!-- ═══ 主按钮（强调色）：使用系统强调色 + 液态玻璃效果 ═══ -->
+            <Style x:Key="AccentButtonStyle" TargetType="Button">
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="CornerRadius" Value="14"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Padding" Value="18,9"/>
+                <Setter Property="UseSystemFocusVisuals" Value="False"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid x:Name="RootGrid">
+                                <!-- 直接使用 ThemeResource，确保莫奈取色动态更新 -->
+                                <Border x:Name="Bg"
+                                        Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                        CornerRadius="{TemplateBinding CornerRadius}"/>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  Margin="{TemplateBinding Padding}"
+                                                  Foreground="{TemplateBinding Foreground}"
+                                                  FontSize="{TemplateBinding FontSize}"
+                                                  FontWeight="{TemplateBinding FontWeight}"/>
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal"/>
+                                        <VisualState x:Name="PointerOver">
+                                            <Storyboard>
+                                                <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="Background">
+                                                    <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource AccentFillColorSecondaryBrush}"/>
+                                                </ObjectAnimationUsingKeyFrames>
+                                            </Storyboard>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <Storyboard>
+                                                <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="Background">
+                                                    <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource AccentFillColorTertiaryBrush}"/>
+                                                </ObjectAnimationUsingKeyFrames>
+                                            </Storyboard>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="RootGrid" Storyboard.TargetProperty="Opacity" To="0.45" Duration="0"/>
+                                            </Storyboard>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
             </Style>
         </ResourceDictionary>
     </Application.Resources>

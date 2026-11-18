@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<!--
+  Obfuscar 配置：保守混淆，只处理自家主程序集 RomExtractor.dll。
+
+  原则：WinUI 3 里用户名被「按字符串」引用的地方一律不能改名，否则运行时才炸：
+    · x:Class / x:Bind：XAML 编译产物按类型全名和属性名查找
+    · {Binding} 的数据类属性名
+    · JsonSerializer 的属性名（download_tasks.json / download_history.json 等）
+    · 任何被 WebView2 AddHostObjectToScript 暴露的对象成员
+
+  做法：KeepPublicApi=true（公开 API 原名不动）+ 不重命名属性/事件/字段（不碰绑定与序列化），
+  只让 private/internal 实现被改名。这样界面层、数据层零风险，私有实现逻辑被抹掉。
+-->
+<Obfuscator>
+  <Var name="InPath" value="obf-in" />
+  <Var name="OutPath" value="obf-out" />
+  <Var name="KeyFile" value="" />
+  <Var name="KeepPublicApi" value="true" />
+  <Var name="HidePrivateApi" value="true" />
+  <Var name="HideStrings" value="true" />
+  <Var name="UseUnicodeNames" value="false" />
+  <!-- 属性/事件保持原名：{Binding} 与 JsonSerializer 都按名字走 -->
+  <Var name="RenameProperties" value="false" />
+  <Var name="RenameEvents" value="false" />
+  <Var name="RenameFields" value="false" />
+  <Var name="RegenerateDebugInfo" value="false" />
+  <Var name="XmlMapping" value="false" />
+
+  <Module file="obf-in\RomExtractor.dll">
+    <!-- 显式保护：凡是 XAML 引用或反序列化目标的类型，连私有成员也不动 -->
+    <SkipType name="RomExtractor.Pages.*" />
+    <SkipType name="RomExtractor.Controls.*" />
+    <SkipType name="RomExtractor.Models.*" />
+    <SkipType name="RomExtractor.MainWindow" />
+    <SkipType name="RomExtractor.App" />
+    <SkipType name="RomExtractor.WebUiWindow" />
+    <!-- 注意：SkipType 对嵌套类型实测不生效（三种写法都试过）。JSON DTO 若是私有嵌套类型，
+         构造器参数被改名后 STJ 反序列化直接炸（连空数组都炸）。需要序列化的 DTO 一律写成
+         命名空间级 public 类型走 KeepPublicApi 保护——见 DownloadManager.cs 的 TaskRecord。 -->
+  </Module>
+</Obfuscator>

@@ -42,7 +42,10 @@ public static class AppSettings
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(Load()));
+            // 原子写：半写的 settings.json 会让全部设置丢失（Load 失败回退空字典）
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(Load()));
+            File.Move(tmp, FilePath, overwrite: true);
         }
         catch { }
     }

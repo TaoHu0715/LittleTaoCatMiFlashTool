@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using RomExtractor.Services;
 using System;
@@ -16,199 +16,7 @@ using WinRT.Interop;
 
 namespace RomExtractor.Pages;
 
-#region COM Interop for Multi-Select File Picker
-[ComImport, Guid("D57C7288-D4AD-4768-BE02-9D969532D960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IFileOpenDialog
-{
-    [PreserveSig] int Show(IntPtr hwndOwner);
-    void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
-    void SetFileTypeIndex(uint iFileType);
-    void GetFileTypeIndex(out uint piFileType);
-    void Advise(IntPtr pfde, out uint pdwCookie);
-    void Unadvise(uint dwCookie);
-    void SetOptions(FOS fos);
-    void GetOptions(out FOS pfos);
-    void SetFolder(IShellItem psi);
-    void GetFolder(out IShellItem ppsi);
-    void GetCurrentSelection(out IShellItem ppsi);
-    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
-    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
-    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
-    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
-    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
-    void GetResult(out IShellItem ppsi);
-    void AddPlace(IShellItem psi, int fdap);
-    void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
-    void Close(int hr);
-    void SetClientGuid(ref Guid guid);
-    void ClearClientData();
-    void SetFilter(IntPtr pFilter);
-    void SetDefaultFolder(IShellItem psi);
-    void GetResults(out IShellItemArray ppenum);
-    void GetSelectedItems(out IShellItemArray ppsai);
-}
 
-[ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IShellItem
-{
-    void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
-    void GetParent(out IShellItem ppsi);
-    void GetDisplayName(SIGDN sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
-    void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
-    void Compare(IShellItem psi, uint hint, out int piOrder);
-}
-
-[ComImport, Guid("b63ea76d-1c86-4e18-bc64-f67b5e4baebf"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IShellItemArray
-{
-    void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
-    void PropertyStore(uint flags, ref Guid riid, out IntPtr ppv);
-    void GetPropertyDescriptionList(ref IntPtr keyType, ref Guid riid, out IntPtr ppv);
-    void GetAttributes(int AttribFlags, uint sfgaoMask, out uint psfgaoAttribs);
-    void GetCount(out uint pdwNumItems);
-    void GetItemAt(uint dwIndex, out IShellItem ppsi);
-    void EnumItems(out IntPtr ppenumShellItems);
-}
-
-[Flags]
-enum FOS : uint
-{
-    FOS_OVERWRITEPROMPT = 0x00000002,
-    FOS_STRICTFILETYPES = 0x00000004,
-    FOS_NOCHANGEDIR = 0x00000008,
-    FOS_PICKFOLDERS = 0x00000020,
-    FOS_FORCEFILESYSTEM = 0x00000040,
-    FOS_ALLNONSTORAGEITEMS = 0x00000080,
-    FOS_NOVALIDATE = 0x00000100,
-    FOS_ALLOWMULTISELECT = 0x00000200,
-    FOS_PATHMUSTEXIST = 0x00000800,
-    FOS_FILEMUSTEXIST = 0x00001000,
-    FOS_CREATEPROMPT = 0x00002000,
-    FOS_SHAREAWARE = 0x00004000,
-    FOS_NOREADONLYRETURN = 0x00008000,
-    FOS_NOTESTFILECREATE = 0x00010000,
-    FOS_HIDEMRUPLACES = 0x00020000,
-    FOS_HIDEPINNEDPLACES = 0x00040000,
-    FOS_NODEREFERENCELINKS = 0x00100000,
-    FOS_DONTADDTORECENT = 0x02000000,
-    FOS_FORCESHOWHIDDEN = 0x10000000,
-    FOS_DEFAULTNOMINIMODE = 0x20000000,
-    FOS_FORCEPREVIEWPANEON = 0x40000000,
-}
-
-enum SIGDN : uint
-{
-    SIGDN_NORMALDISPLAY = 0x00000000,
-    SIGDN_PARENTRELATIVEPARSING = 0x80018001,
-    SIGDN_DESKTOPABSOLUTEPARSING = 0x80028000,
-    SIGDN_PARENTRELATIVEEDITING = 0x80031001,
-    SIGDN_DESKTOPABSOLUTEEDITING = 0x8004C000,
-    SIGDN_FILESYSPATH = 0x80058000,
-    SIGDN_URL = 0x80068000,
-    SIGDN_PARENTRELATIVEFORADDRESSBAR = 0x8007C001,
-    SIGDN_PARENTRELATIVE = 0x80080001,
-}
-
-[ComImport, Guid("00000102-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IEnumShellItems
-{
-    void Next(uint celt, out IShellItem rgelt, out uint pceltFetched);
-    void Skip(uint celt);
-    void Reset();
-    void Clone(out IEnumShellItems ppenum);
-}
-
-class FileOpenDialogNative
-{
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct FILTERSPEC
-    {
-        public IntPtr pszName;
-        public IntPtr pszSpec;
-    }
-
-    public static List<string> ShowMultiSelectDialog(IntPtr hwnd, string title, Action<string>? log = null)
-    {
-        var result = new List<string>();
-        IFileOpenDialog? dialog = null;
-        try
-        {
-            log?.Invoke("[COM] 创建对话框...");
-            var dialogType = Type.GetTypeFromCLSID(new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7"));
-            if (dialogType is null) { log?.Invoke("[COM] 错误: 无法获取 COM 类型"); return result; }
-            dialog = (IFileOpenDialog)Activator.CreateInstance(dialogType)!;
-            log?.Invoke("[COM] 对话框创建成功");
-
-            dialog.SetTitle(title);
-            dialog.SetOptions(FOS.FOS_FILEMUSTEXIST | FOS.FOS_ALLOWMULTISELECT | FOS.FOS_FORCEFILESYSTEM);
-            log?.Invoke("[COM] 选项设置完成");
-
-            // 设置文件类型过滤
-            try
-            {
-                var allName = Marshal.StringToCoTaskMemUni("所有文件");
-                var allSpec = Marshal.StringToCoTaskMemUni("*.*");
-                var apkName = Marshal.StringToCoTaskMemUni("APP File");
-                var apkSpec = Marshal.StringToCoTaskMemUni("*.apk;*.apks");
-                var fsaPtr = Marshal.AllocHGlobal(Marshal.SizeOf<FILTERSPEC>() * 2);
-                Marshal.StructureToPtr(new FILTERSPEC { pszName = allName, pszSpec = allSpec }, fsaPtr, false);
-                Marshal.StructureToPtr(new FILTERSPEC { pszName = apkName, pszSpec = apkSpec }, fsaPtr + Marshal.SizeOf<FILTERSPEC>(), false);
-                dialog.SetFileTypes(2, fsaPtr);
-                dialog.SetFileTypeIndex(2);
-                Marshal.FreeHGlobal(fsaPtr);
-                Marshal.FreeCoTaskMem(allName);
-                Marshal.FreeCoTaskMem(allSpec);
-                Marshal.FreeCoTaskMem(apkName);
-                Marshal.FreeCoTaskMem(apkSpec);
-                log?.Invoke("[COM] 类型过滤设置完成");
-            }
-            catch (Exception ex) { log?.Invoke($"[COM] 类型过滤失败: {ex.Message}"); }
-
-            log?.Invoke("[COM] 显示对话框...");
-            var hr = dialog.Show(hwnd);
-            log?.Invoke($"[COM] Show 返回: 0x{hr:X8}");
-            if (hr != 0) return result;
-
-            log?.Invoke("[COM] 获取结果...");
-            IShellItemArray? items = null;
-            try
-            {
-                dialog.GetResults(out items);
-                if (items is null) { log?.Invoke("[COM] GetResults 返回 null"); return result; }
-                items.GetCount(out var count);
-                log?.Invoke($"[COM] 共 {count} 个文件");
-                for (uint i = 0; i < count; i++)
-                {
-                    IShellItem? item = null;
-                    try
-                    {
-                        items.GetItemAt(i, out item);
-                        item.GetDisplayName(SIGDN.SIGDN_FILESYSPATH, out var path);
-                        result.Add(path);
-                    }
-                    finally
-                    {
-                        if (item is not null) Marshal.ReleaseComObject(item);
-                    }
-                }
-            }
-            finally
-            {
-                if (items is not null) Marshal.ReleaseComObject(items);
-            }
-        }
-        catch (Exception ex)
-        {
-            log?.Invoke($"[COM] 异常: {ex.GetType().Name}: {ex.Message}");
-        }
-        finally
-        {
-            if (dialog is not null) Marshal.ReleaseComObject(dialog);
-        }
-        return result;
-    }
-}
-#endregion
 
 public class AppInfo
 {
@@ -240,6 +48,33 @@ public sealed partial class AppsPage : Page
     {
         this.InitializeComponent();
         AppListView.ItemsSource = _displayApps;
+        MainWindow.SelectedSerialChanged += OnGlobalSerialChanged;
+    }
+
+    /// <summary>拔线/换设备时清掉旧列表，避免断开后残留上一台设备的数据。</summary>
+    private void OnGlobalSerialChanged(string? serial)
+    {
+        _currentPkg = "";
+        if (serial is null)
+        {
+            if (_allApps.Count > 0)
+            {
+                _allApps.Clear();
+                _displayApps.Clear();
+                AppCountText.Text = "设备已断开，列表已清空";
+                StatusText.Text = "设备断开";
+                Logs.Log("warn", "[!] 设备断开，应用列表已清空");
+            }
+            return;
+        }
+        if (_allApps.Count > 0)
+        {
+            _allApps.Clear();
+            _displayApps.Clear();
+            AppCountText.Text = "设备已切换，请重新获取列表";
+            StatusText.Text = " ";
+            Logs.Log("info", "[*] 设备已切换，旧应用列表已清空");
+        }
     }
 
     private string? Adb => AndroidTools.ToolPath("adb.exe");
@@ -252,14 +87,18 @@ public sealed partial class AppsPage : Page
 
     private async Task<string> GetSerial()
     {
+        // 优先全局设备选择器：绝不能无视用户选择静默取 adb 第一台（否则多设备时会投到别的机器）
+        var sel = MainWindow.SelectedSerial;
+        if (!string.IsNullOrEmpty(sel)) return sel;
+        // 未选择时才回退 adb devices 第一台
         var lines = await RunAdb("devices");
         var hit = lines.FirstOrDefault(l => l.Contains('\t') && !l.Contains("List") && !l.Contains("offline") && !l.Contains("unauthorized"));
         return hit?.Split('\t')[0] ?? "";
     }
 
-    private async Task<string> RunAdbCommand(string description, string args)
+    private async Task<string> RunAdbCommand(string description, string args, string? serialHint = null)
     {
-        var serial = await GetSerial();
+        var serial = serialHint ?? await GetSerial();
         if (string.IsNullOrEmpty(serial))
         {
             Logs.Log("warn", $"[!] {description}: 未检测到设备");
@@ -280,12 +119,39 @@ public sealed partial class AppsPage : Page
         catch (Exception ex)
         {
             Logs.Log("err", $"[-] {description} 失败: {ex.Message}");
-            StatusText.Text = $"失败: {ex.Message}";
+            StatusText.Text = $"失败: {ErrorText.Describe(ex)}";
             return ex.Message;
         }
     }
 
+    private bool _loadingApps;
+
     private async void OnLoadApps(object sender, RoutedEventArgs e)
+    {
+        if (_loadingApps) return; // 全程 10-40 秒，防连点并发跑两遍
+        _loadingApps = true;
+        LoadAppsBtn.IsEnabled = false;
+        CancelLoadBtn.Visibility = Visibility.Visible;
+        try
+        {
+            await LoadAppsCoreAsync();
+        }
+        finally
+        {
+            _loadingApps = false;
+            LoadAppsBtn.IsEnabled = true;
+            CancelLoadBtn.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnCancelLoadApps(object sender, RoutedEventArgs e)
+    {
+        try { _cts?.Cancel(); } catch { }
+        StatusText.Text = "正在取消…";
+        Logs.Log("warn", "[!] 已请求取消获取应用列表");
+    }
+
+    private async Task LoadAppsCoreAsync()
     {
         _cts?.Cancel();
         _cts?.Dispose();
@@ -313,7 +179,6 @@ public sealed partial class AppsPage : Page
 
             // 2. 运行 list_apps 获取所有应用的 包名+显示名称
             StatusText.Text = "正在获取应用名称...";
-            var showSystem = ShowSystemToggle.IsOn;
             var listAppsOutput = await RunAdb($"-s {serial} shell /data/local/tmp/list_apps", ct);
 
             // 解析 list_apps 输出: "uid packageName displayName"
@@ -336,9 +201,10 @@ public sealed partial class AppsPage : Page
             }
             Logs.Log("ok", $"[+] 获取到 {nameMap.Count} 个应用名称");
 
-            // 3. 获取包列表
-            var pkgCmd = showSystem ? "shell pm list packages" : "shell pm list packages -3";
-            var pkgLines = await RunAdb($"-s {serial} {pkgCmd}", ct);
+            // 3. 获取包列表：始终拉全量（含系统应用），显示与否交给本地过滤。
+            // 之前按开关决定是否带 -3：关着加载后「显示系统应用」开关就成了陷阱——
+            // 本地缓存里根本没有系统应用，再怎么开开关也刷不出来
+            var pkgLines = await RunAdb($"-s {serial} shell pm list packages", ct);
 
             // 4. 一次性 dumpsys package 全量拿版本信息（替代逐包查询，快几十倍）
             StatusText.Text = "正在解析版本信息...";
@@ -403,16 +269,19 @@ public sealed partial class AppsPage : Page
 
             ApplyFilter();
             Logs.Log("ok", $"[+] 获取到 {_allApps.Count} 个应用");
+            if (_allApps.Count > 0)
+                Logs.Log("info", $"[*] 清单(前10): {string.Join(", ", _allApps.Take(10).Select(a => a.AppName))} … 共 {_allApps.Count} 个（全量见 session 日志）");
+            try { EncryptedLogger.Log("INFO", "应用列表加载", $"count={_allApps.Count}, apps=[{DescribeApps(_allApps)}]"); } catch { }
             StatusText.Text = $"获取到 {_allApps.Count} 个应用";
         }
         catch (OperationCanceledException) { StatusText.Text = "已取消"; }
-        catch (Exception ex) { Logs.Log("err", $"[-] {ex.Message}"); StatusText.Text = $"失败: {ex.Message}"; }
+        catch (Exception ex) { Logs.Log("err", $"[-] {ex.Message}"); StatusText.Text = $"失败: {ErrorText.Describe(ex)}"; }
     }
 
     private async Task LoadAppsFallback(string serial, CancellationToken ct)
     {
-        var pkgCmd = ShowSystemToggle.IsOn ? "shell pm list packages" : "shell pm list packages -3";
-        var pkgLines = await RunAdb($"-s {serial} {pkgCmd}", ct);
+        // 同主路径：始终拉全量包名，显示交给本地过滤
+        var pkgLines = await RunAdb($"-s {serial} shell pm list packages", ct);
 
         _allApps.Clear();
 
@@ -426,8 +295,38 @@ public sealed partial class AppsPage : Page
 
         ApplyFilter();
         Logs.Log("ok", $"[+] 获取到 {_allApps.Count} 个应用（无显示名称）");
+        try { EncryptedLogger.Log("INFO", "应用列表加载(无名称fallback)", $"count={_allApps.Count}, apps=[{DescribeApps(_allApps)}]"); } catch { }
         StatusText.Text = $"获取到 {_allApps.Count} 个应用";
     }
+
+    /// <summary>多选开关：切 ListView.SelectionMode；关闭时清选择。</summary>
+    private void OnMultiSelectToggled(object sender, RoutedEventArgs e)
+    {
+        if (AppListView is null) return;
+        AppListView.SelectionMode = MultiSelectToggle.IsOn ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single;
+        if (MultiSelectToggle.IsOn)
+        {
+            StatusText.Text = "多选已开启：点选多个应用后可批量操作";
+        }
+        else
+        {
+            AppListView.SelectedItem = null;
+            _currentPkg = "";
+            StatusText.Text = "多选已关闭";
+        }
+    }
+
+    /// <summary>当前操作目标：多选取全部选中项，单选取当前项。</summary>
+    private List<string> GetTargetPkgs()
+    {
+        if (MultiSelectToggle is { IsOn: true } && AppListView.SelectedItems.Count > 0)
+            return AppListView.SelectedItems.OfType<AppInfo>().Select(a => a.PackageName).Distinct().ToList();
+        return IsValidPackageName(_currentPkg) ? new List<string> { _currentPkg } : new List<string>();
+    }
+
+    /// <summary>应用清单日志摘要：AppName (PackageName) 逗号拼接。</summary>
+    private static string DescribeApps(IEnumerable<AppInfo> apps)
+        => string.Join(", ", apps.Select(a => $"{a.AppName} ({a.PackageName})"));
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e) { ApplyFilter(); }
     private void OnShowSystemToggled(object sender, RoutedEventArgs e)
@@ -443,8 +342,9 @@ public sealed partial class AppsPage : Page
         _displayApps.Clear();
         foreach (var app in _allApps)
         {
-            // 过滤系统应用（非 -3 开头的为系统应用）
-            if (!showSystem && !app.PackageName.StartsWith("-3") && !IsThirdPartyApp(app.PackageName))
+            // 过滤系统应用（按常见系统包名前缀启发式判断；原代码里的
+            // "!StartsWith(\"-3\")" 是把 pm list packages 的 -3 参数误当输出格式，恒为 true，已移除）
+            if (!showSystem && !IsThirdPartyApp(app.PackageName))
                 continue;
 
             if (string.IsNullOrEmpty(query) ||
@@ -467,6 +367,13 @@ public sealed partial class AppsPage : Page
 
     private void OnAppSelected(object sender, SelectionChangedEventArgs e)
     {
+        if (MultiSelectToggle is { IsOn: true })
+        {
+            if (AppListView.SelectedItem is AppInfo last) _currentPkg = last.PackageName;
+            var n = AppListView.SelectedItems.Count;
+            StatusText.Text = n > 0 ? $"已选 {n} 个应用" : " ";
+            return;
+        }
         if (AppListView.SelectedItem is AppInfo app)
         {
             _currentPkg = app.PackageName;
@@ -476,90 +383,183 @@ public sealed partial class AppsPage : Page
 
     private async void OnLaunch(object sender, RoutedEventArgs e)
     {
-        if (!IsValidPackageName(_currentPkg)) { StatusText.Text = "请先选择一个应用"; return; }
+        var pkgs = GetTargetPkgs();
+        if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
         var serial = await GetSerial();
         if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
-        var lines = await RunAdb($"-s {serial} shell monkey -p {_currentPkg} -c android.intent.category.LAUNCHER 1");
-        StatusText.Text = $"已启动 {_currentPkg}";
+        foreach (var pkg in pkgs)
+            await RunAdb($"-s {serial} shell monkey -p {pkg} -c android.intent.category.LAUNCHER 1");
+        StatusText.Text = pkgs.Count == 1 ? $"已启动 {pkgs[0]}" : $"已启动 {pkgs.Count} 个应用";
     }
 
     private async void OnForceStop(object sender, RoutedEventArgs e)
     {
-        if (!IsValidPackageName(_currentPkg)) { StatusText.Text = "请先选择一个应用"; return; }
-        await RunAdbCommand($"强制停止 {_currentPkg}", $"shell am force-stop {_currentPkg}");
+        var pkgs = GetTargetPkgs();
+        if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
+        var serial = await GetSerial();
+        if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
+        foreach (var pkg in pkgs) await RunAdbCommand($"强制停止 {pkg}", $"shell am force-stop {pkg}", serial);
     }
 
-    private async void OnActivate(object sender, RoutedEventArgs e)
-    {
-        if (!IsValidPackageName(_currentPkg)) { StatusText.Text = "请先选择一个应用"; return; }
-        await RunAdbCommand($"激活 {_currentPkg}", $"shell pm enable {_currentPkg}");
-    }
+    // 「激活应用」按钮已移除：它与「启用」执行完全相同的 pm enable，两个按钮一个含义只会让用户困惑
 
     private async void OnDisable(object sender, RoutedEventArgs e)
     {
-        if (!IsValidPackageName(_currentPkg)) { StatusText.Text = "请先选择一个应用"; return; }
-        var dlg = new ContentDialog { Title = "确认禁用", Content = $"禁用 {_currentPkg}？禁用后应用将从界面消失。", PrimaryButtonText = "禁用", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        var pkgs = GetTargetPkgs();
+        if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
+        var what = pkgs.Count == 1 ? $"禁用 {pkgs[0]}？" : $"禁用选中的 {pkgs.Count} 个应用？";
+        var dlg = new ContentDialog { Title = "确认禁用", Content = what + "禁用后应用将从界面消失。", PrimaryButtonText = "禁用", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
-        await RunAdbCommand($"禁用 {_currentPkg}", $"shell pm disable-user --user 0 {_currentPkg}");
+        var serial = await GetSerial();
+        if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
+        foreach (var pkg in pkgs) await RunAdbCommand($"禁用 {pkg}", $"shell pm disable-user --user 0 {pkg}", serial);
     }
 
     private async void OnEnable(object sender, RoutedEventArgs e)
     {
-        if (!IsValidPackageName(_currentPkg)) { StatusText.Text = "请先选择一个应用"; return; }
-        await RunAdbCommand($"启用 {_currentPkg}", $"shell pm enable {_currentPkg}");
+        var pkgs = GetTargetPkgs();
+        if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
+        var serial = await GetSerial();
+        if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
+        foreach (var pkg in pkgs) await RunAdbCommand($"启用 {pkg}", $"shell pm enable {pkg}", serial);
     }
 
     private async void OnExtractApk(object sender, RoutedEventArgs e)
     {
-        if (!IsValidPackageName(_currentPkg)) { StatusText.Text = "请先选择一个应用"; return; }
+        var pkgs = GetTargetPkgs();
+        if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
         var serial = await GetSerial();
         if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
+
+        // 批量：不逐个弹保存框，自动存到 下载\TaoCat\APK\
+        if (pkgs.Count > 1)
+        {
+            try
+            {
+                var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "TaoCat", "APK");
+                Directory.CreateDirectory(folder);
+                var ok = 0;
+                for (var i = 0; i < pkgs.Count; i++)
+                {
+                    var pkg = pkgs[i];
+                    StatusText.Text = $"正在提取 {i + 1}/{pkgs.Count}: {pkg}";
+                    var lines = await RunAdb($"-s {serial} shell pm path {pkg}");
+                    var apkPath = lines.FirstOrDefault(l => l.StartsWith("package:"))?.Replace("package:", "").Trim();
+                    if (string.IsNullOrEmpty(apkPath)) { Logs.Log("warn", $"[!] {pkg}: 无法获取 APK 路径"); continue; }
+                    var dest = Path.Combine(folder, $"{pkg}.apk");
+                    await RunAdb($"-s {serial} pull \"{apkPath}\" \"{dest}\"");
+                    Logs.Log("ok", $"[+] 已保存: {dest}");
+                    ok++;
+                }
+                Logs.Log("ok", $"[+] 批量提取完成: {ok}/{pkgs.Count} 个 → {folder}");
+                StatusText.Text = $"批量提取完成 {ok}/{pkgs.Count} → {folder}";
+            }
+            catch (Exception ex) { Logs.Log("err", $"[-] {ex.Message}"); StatusText.Text = $"失败: {ErrorText.Describe(ex)}"; }
+            return;
+        }
+
+        var pkg1 = pkgs[0];
         try
         {
-            StatusText.Text = $"正在提取 {_currentPkg} 的 APK...";
-            var lines = await RunAdb($"-s {serial} shell pm path {_currentPkg}");
-            var apkPath = lines.FirstOrDefault(l => l.StartsWith("package:"))?.Replace("package:", "").Trim();
-            if (string.IsNullOrEmpty(apkPath)) { StatusText.Text = "无法获取 APK 路径"; return; }
+            StatusText.Text = $"正在提取 {pkg1} 的 APK...";
+            var lines1 = await RunAdb($"-s {serial} shell pm path {pkg1}");
+            var apkPath1 = lines1.FirstOrDefault(l => l.StartsWith("package:"))?.Replace("package:", "").Trim();
+            if (string.IsNullOrEmpty(apkPath1)) { StatusText.Text = "无法获取 APK 路径"; return; }
             var savePicker = new FileSavePicker();
             savePicker.SuggestedStartLocation = PickerLocationId.Downloads;
             savePicker.FileTypeChoices.Add("APK 文件", new[] { ".apk" });
-            savePicker.SuggestedFileName = $"{_currentPkg}.apk";
+            savePicker.SuggestedFileName = $"{pkg1}.apk";
             var hwnd = WindowNative.GetWindowHandle(App.MainWindowInstance);
             InitializeWithWindow.Initialize(savePicker, hwnd);
             var file = await savePicker.PickSaveFileAsync();
             if (file is null) { StatusText.Text = "已取消"; return; }
             var localPath = Path.GetTempFileName();
-            await RunAdb($"-s {serial} pull {apkPath} {localPath}");
+            // 设备端路径要加引号：含空格的路径不加引号会被拆成两个参数
+            await RunAdb($"-s {serial} pull \"{apkPath1}\" \"{localPath}\"");
             File.Copy(localPath, file.Path, true);
             try { File.Delete(localPath); } catch { }
             Logs.Log("ok", $"[+] APK 已保存: {file.Path}");
             StatusText.Text = $"已提取到: {file.Path}";
         }
-        catch (Exception ex) { Logs.Log("err", $"[-] {ex.Message}"); StatusText.Text = $"失败: {ex.Message}"; }
+        catch (Exception ex) { Logs.Log("err", $"[-] {ex.Message}"); StatusText.Text = $"失败: {ErrorText.Describe(ex)}"; }
     }
 
     private async void OnUninstall(object sender, RoutedEventArgs e)
     {
-        if (!IsValidPackageName(_currentPkg)) { StatusText.Text = "请先选择一个应用"; return; }
-        var dlg = new ContentDialog { Title = "确认卸载", Content = $"卸载 {_currentPkg}？", PrimaryButtonText = "卸载", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        var pkgs = GetTargetPkgs();
+        if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
+        var what = pkgs.Count == 1 ? $"卸载 {pkgs[0]}？" : $"卸载选中的 {pkgs.Count} 个应用？";
+        var dlg = new ContentDialog { Title = "确认卸载", Content = what, PrimaryButtonText = "卸载", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
-        await RunAdbCommand($"卸载 {_currentPkg}", $"shell pm uninstall {_currentPkg}");
+        var serial = await GetSerial();
+        if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
+        foreach (var pkg in pkgs) await RunAdbCommand($"卸载 {pkg}", $"shell pm uninstall {pkg}", serial);
     }
 
     private async void OnUninstallKeepData(object sender, RoutedEventArgs e)
     {
-        if (!IsValidPackageName(_currentPkg)) { StatusText.Text = "请先选择一个应用"; return; }
-        var dlg = new ContentDialog { Title = "确认卸载", Content = $"保留数据卸载 {_currentPkg}？", PrimaryButtonText = "卸载", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        var pkgs = GetTargetPkgs();
+        if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
+        var what = pkgs.Count == 1 ? $"保留数据卸载 {pkgs[0]}？" : $"保留数据卸载选中的 {pkgs.Count} 个应用？";
+        var dlg = new ContentDialog { Title = "确认卸载", Content = what, PrimaryButtonText = "卸载", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
-        await RunAdbCommand($"保留数据卸载 {_currentPkg}", $"shell pm uninstall -k {_currentPkg}");
+        var serial = await GetSerial();
+        if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
+        foreach (var pkg in pkgs) await RunAdbCommand($"保留数据卸载 {pkg}", $"shell pm uninstall -k {pkg}", serial);
     }
 
     private async void OnClearData(object sender, RoutedEventArgs e)
     {
-        if (!IsValidPackageName(_currentPkg)) { StatusText.Text = "请先选择一个应用"; return; }
-        var dlg = new ContentDialog { Title = "确认清除数据", Content = $"清除 {_currentPkg} 的全部数据？不可恢复！", PrimaryButtonText = "清除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        var pkgs = GetTargetPkgs();
+        if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
+        var what = pkgs.Count == 1 ? $"清除 {pkgs[0]} 的全部数据？不可恢复！" : $"清除选中 {pkgs.Count} 个应用的全部数据？不可恢复！";
+        var dlg = new ContentDialog { Title = "确认清除数据", Content = what, PrimaryButtonText = "清除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
-        await RunAdbCommand($"清除数据 {_currentPkg}", $"shell pm clear {_currentPkg}");
+        var serial = await GetSerial();
+        if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
+        foreach (var pkg in pkgs) await RunAdbCommand($"清除数据 {pkg}", $"shell pm clear {pkg}", serial);
+    }
+
+    /// <summary>投屏：单选=单独投屏；多选=多应用同时投屏（每个应用一个虚拟屏窗口，Android 14+）。</summary>
+    private async void OnCastApp(object sender, RoutedEventArgs e)
+    {
+        var pkgs = GetTargetPkgs();
+        if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
+
+        var serial = await GetSerial();
+        if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
+
+        var scrcpyPath = ToolsUpdateService.ResolveFile("scrcpy\\scrcpy.exe") is { } sp2 && File.Exists(sp2) ? sp2 : null;
+        if (scrcpyPath is null) { StatusText.Text = "未找到 scrcpy.exe"; return; }
+
+        int started = 0, dup = 0, fail = 0;
+        foreach (var pkg in pkgs)
+        {
+            var app = _allApps.FirstOrDefault(a => a.PackageName == pkg);
+            var name = app?.AppName ?? pkg;
+            if (CastSessionManager.TryLaunch(scrcpyPath, serial, pkg, name, out var err))
+            {
+                started++;
+                Logs.Log("ok", $"[+] 投屏窗口: {name} ({pkg})");
+            }
+            else if (err == "已在投屏")
+            {
+                dup++;
+                Logs.Log("info", $"[*] {pkg} 已在投屏，跳过");
+            }
+            else
+            {
+                fail++;
+                Logs.Log("err", $"[-] {pkg} 投屏失败: {err}");
+            }
+        }
+
+        var msg = $"启动 {started} 个投屏窗口";
+        if (dup > 0) msg += $"，{dup} 个已在投屏";
+        if (fail > 0) msg += $"，{fail} 个失败";
+        StatusText.Text = msg;
+        Logs.Log(started > 0 ? "ok" : "warn", $"[*] {msg}（当前共 {CastSessionManager.Count} 个窗口运行中，投屏控制页可全部停止）");
+        try { EncryptedLogger.Log("INFO", "应用-投屏", $"selected={pkgs.Count}, started={started}, dup={dup}, fail={fail}, total={CastSessionManager.Count}"); } catch { }
     }
 
     private void RefreshApkList()
@@ -602,13 +602,26 @@ public sealed partial class AppsPage : Page
         RefreshApkList();
     }
 
+    private bool _installing;
+
     private async void OnInstallApk(object sender, RoutedEventArgs e)
     {
+        if (_installing) return; // 双击会对同一 APK 并发 adb install
         var selected = _apkFiles.Where(x => x.IsChecked).Select(x => x.Path).ToList();
         if (_apkFiles.Count == 0) { StatusText.Text = "请先选择 APK 文件"; return; }
         if (selected.Count == 0) { StatusText.Text = "没有勾选要安装的 APK"; Logs.Log("warn", "[!] 没有勾选要安装的 APK"); return; }
+        // 守卫必须在第一个 await 之前落下：GetSerial 在全局序列号为空时会真的跑 adb devices（最长 10 秒），
+        // 双击窗口内两次都能过守卫 → 并发两个 adb install
+        _installing = true;
+        InstallApkBtn.IsEnabled = false;
         var serial = await GetSerial();
-        if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
+        if (string.IsNullOrEmpty(serial))
+        {
+            StatusText.Text = "未检测到设备";
+            _installing = false; // 提前 return 不走 finally，手动复位
+            InstallApkBtn.IsEnabled = true;
+            return;
+        }
 
         try
         {
@@ -649,6 +662,11 @@ public sealed partial class AppsPage : Page
                 try { EncryptedLogger.Log("INFO", "APK批量安装结果", $"success={success}, fail={fail}"); } catch { }
             }
         }
-        catch (Exception ex) { Logs.Log("err", $"[-] {ex.Message}"); StatusText.Text = $"失败: {ex.Message}"; }
+        catch (Exception ex) { Logs.Log("err", $"[-] {ex.Message}"); StatusText.Text = $"失败: {ErrorText.Describe(ex)}"; }
+        finally
+        {
+            _installing = false;
+            InstallApkBtn.IsEnabled = true;
+        }
     }
 }

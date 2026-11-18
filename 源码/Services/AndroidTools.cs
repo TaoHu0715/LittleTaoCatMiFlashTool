@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace RomExtractor.Services;
 
@@ -21,53 +22,99 @@ public static class AndroidTools
 
     /// <summary>已缓存的 su 风格；未检测过返回 null。</summary>
     public static string? CachedSuStyle(string spfx)
-        => _suStyles.TryGetValue(DeviceKey(spfx), out var s) ? s : null;
+        => _suStyles.TryGetValue(DeviceKey(spfx) + "|" + SuBin(), out var s) ? s : null;
 
-    /// <summary>检测 su 风格并返回命令前缀。su 0 = KernelSU, su -c = Magisk。按设备（spfx）分别缓存。</summary>
+    /// <summary>设备端 su 二进制：设置页可自定义绝对路径（KernelSU/APatch 的 su 常不在默认
+    /// PATH 里，root 探测一直失败时填）。留空 = 设备 PATH 里的默认 su。
+    /// 改动后需 ResetSuStyle 重新探测（设置页已自动处理）。</summary>
+    public static string SuBin()
+    {
+        var p = AppSettings.GetString("SuPath")?.Trim();
+        return string.IsNullOrWhiteSpace(p) ? "su" : p;
+    }
+
+    /// <summary>风格 → 命令前缀（带自定义 su 二进制）。</summary>
+    private static string StylePrefix(string style) => style == "0"
+        ? $"{SuBin()} 0 "
+        : $"{SuBin()} -c ";
+
+    /// <summary>检测 su 风格并返回命令前缀。su 0 = KernelSU, su -c = Magisk。按设备（spfx）分别缓存。
+    /// 缓存键带 SuBin：改了自定义 su 路径后自动重新探测，不串旧风格。</summary>
     public static async Task<string> DetectSuPrefix(string adb, string spfx)
     {
-        var key = DeviceKey(spfx);
+        var key = DeviceKey(spfx) + "|" + SuBin();
         if (_suStyles.TryGetValue(key, out var cached))
-            return cached == "0" ? "su 0 " : "su -c ";
+            return StylePrefix(cached);
 
         var style = await DetectSuStyleAsync(adb, spfx);
         _suStyles[key] = style;
-        return style == "0" ? "su 0 " : "su -c ";
+        return StylePrefix(style);
     }
 
     private static async Task<string> DetectSuStyleAsync(string adb, string spfx)
     {
-        // 先测试 su 0（KernelSU 风格）
-        var test0 = await RunToolLines(adb, $"{spfx}shell su 0 id", timeout: TimeSpan.FromSeconds(5));
+        // 先测试 su 0（KernelSU 风格）。10 秒：su 首次授权弹窗/多管理器抢 su 时会先挂几秒
+        var bin = SuBin();
+        var custom = !string.Equals(bin, "su", StringComparison.Ordinal);
+        var test0 = await RunToolLines(adb, $"{spfx}shell {bin} 0 id", timeout: TimeSpan.FromSeconds(10));
         if (test0.Any(l => l.Contains("uid=0", StringComparison.OrdinalIgnoreCase)))
             return "0";
 
         // 再测试 su -c（Magisk 风格）
-        var testC = await RunToolLines(adb, $"{spfx}shell su -c id", timeout: TimeSpan.FromSeconds(5));
+        var testC = await RunToolLines(adb, $"{spfx}shell {bin} -c id", timeout: TimeSpan.FromSeconds(10));
         if (testC.Any(l => l.Contains("uid=0", StringComparison.OrdinalIgnoreCase)))
             return "c";
+
+        // 都不行：自定义路径时给一条明确的排查提示（每设备只探测一次，不刷屏）
+        if (custom)
+        {
+            try
+            {
+                EncryptedLogger.Log("WARN", "SuDetect",
+                    $"自定义 su 路径探测失败（{bin}）：请确认路径正确、二进制可执行，且已在管理器里授权本机");
+                MainWindow.GlobalLogs?.Log("warn", "[!] 自定义 su 路径探测失败，请到 设置→Root/su 核对路径");
+            }
+            catch { }
+        }
 
         // 都不行，默认 su 0
         return "0";
     }
 
-    /// <summary>把一条 shell 命令整体包成 su 调用，正确处理命令里的引号。</summary>
+    /// <summary>把一条 shell 命令整体包成 su 调用。内层用单引号（设备 sh 语法）：
+    /// 双引号会被 Windows argv 解析吃掉，而 adb shell 对多参数是裸 join——引号根本到不了设备端 su。
+    /// 前置 PATH：su -c/sh -c 的环境是纯系统 PATH，ksud/apd/magisk 都住在 /data/adb/* 下 → 不加必 127
+    /// （不存在的目录 PATH 查找自动跳过；/data/local/tmp 兜底 ksud 被手动放那的设备——
+    /// 悬空符号链接是 ENOENT，shell PATH 搜索会继续到下一项，互不干扰）。</summary>
     public static string SuShell(string suPrefix, string command)
     {
-        var esc = (command ?? "").Replace("\"", "\\\"");
-        return suPrefix.StartsWith("su 0", StringComparison.Ordinal)
-            ? $"su 0 sh -c \"{esc}\""
-            : $"su -c \"{esc}\"";
+        var cmd = "export PATH=/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/data/local/tmp:$PATH; " + (command ?? "");
+        var q = "'" + cmd.Replace("'", "'\\''") + "'";
+        return suPrefix.EndsWith(" 0 ", StringComparison.Ordinal)
+            ? $"{suPrefix.TrimEnd()} sh -c {q}"
+            : $"{suPrefix.TrimEnd()} {q}";
     }
 
-    /// <summary>构建 su 命令。auto 模式自动检测风格；否则按指定风格。</summary>
-    public static string SuCommand(string spfx, string command, bool autoDetect = false, string? style = null)
+    /// <summary>Windows argv 级打包：把设备端整条命令变成「一个 adb 参数」。
+    /// adb shell 对多参数是裸 join（双引号在到设备前就被吃掉）→ su -c 引号失效：
+    /// cat 挂死读 stdin、ls 列错目录、--version 变 $0。单参数则原样送设备端 shell 再解析。
+    /// 约定：命令内不得出现「\ 紧邻双引号」的组合（Unix 设备命令天然满足）。</summary>
+    public static string OneArg(string s) => "\"" + s.Replace("\"", "\\\"") + "\"";
+
+    /// <summary>拼 adb shell + su 命令（整条单参数打包）。suPrefix 为空 = 无 root 直接执行。</summary>
+    public static string Sh(string spfx, string suPrefix, string cmd)
+        => $"{spfx}shell {OneArg(string.IsNullOrEmpty(suPrefix) ? cmd : SuShell(suPrefix, cmd))}";
+
+    /// <summary>构建 su 命令。auto 模式自动检测风格；否则按指定风格。
+    /// pty=true 时给 adb shell 分配 pty（-t）：设备端 stdout 从块缓冲变行缓冲，
+    /// 安装脚本的「按音量键确认」类提示才能实时流出（否则憋到进程退出才 flush，用户错过按键窗口）。</summary>
+    public static string SuCommand(string spfx, string command, bool autoDetect = false, string? style = null, bool pty = false)
     {
         // 未显式指定风格时优先用该设备已检测出的风格，避免套用别的机型的 su 习惯
         var s = style ?? CachedSuStyle(spfx) ?? "0";
-        return s == "0"
-            ? $"{spfx}shell su 0 {command}"
-            : $"{spfx}shell su -c \"{command}\"";
+        var shell = pty ? "shell -t" : "shell";
+        var inner = SuShell(StylePrefix(s), command);
+        return $"{spfx}{shell} {OneArg(inner)}";
     }
 
     /// <summary>清除 su 风格缓存。传 spfx 只清该设备，不传则全清（设备切换/重新授权后调用）。</summary>
@@ -78,9 +125,9 @@ public static class AndroidTools
     }
     public static string? ToolPath(string exe)
     {
-        var baseDir = Path.Combine(AppContext.BaseDirectory, "tools", "platform-tools");
-        var path = Path.Combine(baseDir, exe);
-        return File.Exists(path) ? path : null;
+        // 覆盖目录优先（工具更新把新版装在 %APPDATA%\RomExtractor\tools），回落内置 platform-tools
+        var p = ToolsUpdateService.ResolveFile(Path.Combine("platform-tools", exe));
+        return File.Exists(p) ? p : null;
     }
 
     /// <summary>RunToolLines / RunToolRaw / RunToolStreaming 共用的进程启动参数。</summary>
@@ -120,8 +167,9 @@ public static class AndroidTools
         }
     }
 
+    /// <param name="logCmd">false = 不写 CMD 日志（高频轮询场景防日志爆量；调用方自行用 Detect 级日志留痕）。</param>
     public static async Task<List<string>> RunToolLines(string exe, string args,
-        CancellationToken ct = default, TimeSpan? timeout = null)
+        CancellationToken ct = default, TimeSpan? timeout = null, bool logCmd = true)
     {
         var sw = Stopwatch.StartNew();
         using var proc = Process.Start(BuildPsi(exe, args));
@@ -133,7 +181,10 @@ public static class AndroidTools
         var text = (await outTask) + "\n" + (await errTask);
         var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                    .Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-        try { EncryptedLogger.LogCommand($"{exe} {args}", text.Trim(), proc.ExitCode, sw.Elapsed); } catch { }
+        if (logCmd)
+        {
+            try { EncryptedLogger.LogCommand($"{exe} {args}", text.Trim(), proc.ExitCode, sw.Elapsed); } catch { }
+        }
         return lines;
     }
 
@@ -161,6 +212,73 @@ public static class AndroidTools
         return output;
     }
 
+    /// <summary>复核 BL 锁定状态（仅在「属性说已锁」时调用）：读内核启动参数 /proc/cmdline 与
+    /// /proc/bootconfig——bootloader 开机写入、运行中的系统改不了，和可被 resetprop 伪造的
+    /// ro.boot.* 属性互相印证。小米这类设备 shell 被 SELinux 拒读这两个文件，root 能读，所以直读失败走 su。
+    /// 返回 true=内核参数明确解锁（属性被伪造，放行）、false=内核参数明确锁定、
+    /// null=读不到内核参数（无法判定——隐藏环境连 su 一起藏，adb 阶段原理上无法区分
+    /// 「真锁无 root」与「伪锁隐藏 root」，交给刷入前 fastboot getvar unlocked 终审）。
+    /// 属性说解锁时不调用（伪造方向无害，刷入前 fastboot getvar 终审兜底）。</summary>
+    public static async Task<bool?> CrossCheckBlFromBootParamsAsync(string adb, string serial, CancellationToken ct = default)
+    {
+        var spfx = $"-s {serial} ";
+        async Task<string> ReadAsync(string args)
+            => string.Join("\n", await RunToolLines(adb, args, ct, TimeSpan.FromSeconds(5)));
+
+        // cmdline 是空格分隔 key=value；bootconfig 是换行分隔 key = "value"——一种正则通吃
+        static bool? Parse(string text)
+        {
+            string? Val(string key)
+            {
+                var m = Regex.Match(text,
+                    $@"(?:^|\s){Regex.Escape(key)}\s*[=:]\s*""?([\w\-]+)");
+                return m.Success ? m.Groups[1].Value : null;
+            }
+            var fl = Val("androidboot.flash.locked");      // 小米/Pixel 系：0=解锁 1=锁定
+            if (fl == "0") return true;
+            if (fl == "1") return false;
+            var vs = Val("androidboot.vbmeta.device_state");
+            if (vs == "unlocked") return true;
+            if (vs == "locked") return false;
+            var vb = Val("androidboot.verifiedbootstate"); // orange=解锁；green=锁定且校验通过（与设备信息页语义一致）
+            if (vb == "orange") return true;
+            if (vb == "green") return false;
+            return null;
+        }
+
+        string text = "";
+        try
+        {
+            text = await ReadAsync($"{spfx}shell cat /proc/cmdline")
+                 + "\n" + await ReadAsync($"{spfx}shell cat /proc/bootconfig");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { }
+
+        var verdict = Parse(text);
+        if (verdict is null)
+        {
+            try
+            {
+                var su = await DetectSuPrefix(adb, spfx);
+                text += "\n" + await ReadAsync(Sh(spfx, su, "cat /proc/cmdline; cat /proc/bootconfig"));
+                verdict = Parse(text);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+        if (verdict is not null) return verdict;
+
+        // 读不到内核参数时，不要再试图用「探测不到 su」反推锁定：
+        // 伪回锁恰恰来自隐藏环境——有 root（正是它改的属性）但 su 对 shell 隐藏，
+        // 探测不到 su ≠ 没有 root。「真锁无 root」与「伪锁隐藏 root」在 adb 阶段
+        // 观测完全一致，原理上不可区分；这里返回 false 会把真已解锁的伪回锁设备
+        // 在一键 Root 预检里误拦。一律返回 null（无法判定），放行走完流程，交给
+        // 刷入前的 fastboot getvar unlocked 终审——bootloader 硬件真值伪造不了，
+        // 真锁设备在那里照样被拦，安全性不降级。
+        return null;
+    }
+
     /// <summary>
     /// 逐行流式运行：每读到一行输出立即通过 onLine 回调（实时日志），返回进程退出码。
     /// 用于模块安装等需要实时回显的场景。
@@ -178,6 +296,9 @@ public static class AndroidTools
             string? line;
             while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) is not null)
             {
+                if (line.Length > 0) line = line.TrimEnd('\r');
+                // pty 模式行尾是 \r\n：ReadLineAsync 遇 \r 切一行、\n 再切一个空行 → 跳过空行防日志刷屏
+                if (line.Length == 0) continue;
                 capture.AppendLine(line);
                 try { onLine(line); } catch { }
             }

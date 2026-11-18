@@ -7,6 +7,24 @@
     NavigationCacheMode="Required">
 
     <Grid>
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup>
+                <VisualState x:Name="Narrow">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="0"/>
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="PageTitle.FontSize" Value="18"/>
+                        <Setter Target="PageTitle.Text" Value="9008 深度刷机 · EDL"/>
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Wide">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="760"/>
+                    </VisualState.StateTriggers>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -16,49 +34,66 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <TextBlock Text="9008 深度刷机（Qualcomm EDL）" Style="{StaticResource PageTitleTextStyle}"/>
-
-        <!-- 状态栏 -->
-        <Border Grid.Row="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-            <Grid ColumnSpacing="18">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <FontIcon Grid.Column="0" Glyph="&#xE839;" FontSize="16" VerticalAlignment="Center"
-                          Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
-                <TextBlock x:Name="EdlStatusText" Grid.Column="1" VerticalAlignment="Center" FontSize="12"
-                           Text="未检测到设备" TextTrimming="CharacterEllipsis"/>
-                <TextBlock x:Name="MemText" Grid.Column="2" VerticalAlignment="Center" FontSize="12"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="字库: -"/>
-                <TextBlock x:Name="CapText" Grid.Column="3" VerticalAlignment="Center" FontSize="12"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="容量: -"/>
-                <ComboBox x:Name="EdlDeviceBox" Grid.Column="4" MinWidth="150" FontSize="12"
-                          PlaceholderText="选择设备" DisplayMemberPath="Display"/>
-                <Button Grid.Column="5" Content="检测设备" Click="OnDetectEdl"/>
-                <Button x:Name="InstallDriverBtn" Grid.Column="6" Content="安装驱动" Click="OnInstallDriver"
-                        Visibility="Collapsed" ToolTipService.ToolTip="检测到 9008 设备但未装驱动时显示"/>
-            </Grid>
+        <StackPanel Style="{StaticResource PageHeaderPanelStyle}">
+            <Border Style="{StaticResource PageBadgeStyle}">
+                <FontIcon Glyph="&#xE90F;" Style="{StaticResource PageBadgeIconStyle}"/>
+            </Border>
+            <TextBlock x:Name="PageTitle" Text="9008 深度刷机（Qualcomm EDL）" Style="{StaticResource PageTitleTextStyle}" Margin="0" VerticalAlignment="Center"/>
+        </StackPanel>
+        <!-- 状态栏（两行：设备状态 | 字库信息与设备选择，窄窗口不横向溢出） -->
+        <Border Grid.Row="1" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
+            <!-- 横向 ScrollViewer 兜底：窄窗口时出滚动条，不把字库/设备控件裁出窗外 -->
+            <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Disabled" Padding="0">
+                <StackPanel Spacing="8">
+                    <Grid ColumnSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Grid.Column="0" Glyph="&#xE839;" FontSize="16" VerticalAlignment="Center"
+                              Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                    <TextBlock x:Name="EdlStatusText" Grid.Column="1" VerticalAlignment="Center" FontSize="12"
+                               Text="未检测到设备" TextTrimming="CharacterEllipsis"/>
+                    <ComboBox x:Name="EdlDeviceBox" Grid.Column="2" MinWidth="90" MaxWidth="240" FontSize="12"
+                              VerticalAlignment="Center"
+                              PlaceholderText="选择设备" DisplayMemberPath="Display"/>
+                    <Button Grid.Column="3" Content="检测" Click="OnDetectEdl" FontSize="12"
+                            ToolTipService.ToolTip="检测 9008 / 9006 设备"/>
+                    <Button x:Name="InstallDriverBtn" Grid.Column="4" Content="安装驱动" Click="OnInstallDriver"
+                            FontSize="12" Visibility="Collapsed"
+                            ToolTipService.ToolTip="检测到 9008 设备但未装驱动时显示"/>
+                </Grid>
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <!-- 字库型号长（如 MICRON MT512GAYAX4U40），星号列+省略号保证窄窗口不把右侧控件顶出窗外 -->
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="MemText" Grid.Column="0" VerticalAlignment="Center" FontSize="12"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="字库: -"/>
+                    <TextBlock x:Name="CapText" Grid.Column="1" VerticalAlignment="Center" FontSize="12"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="容量: -"/>
+                    <ComboBox x:Name="SectorSizeBox" Grid.Column="2" MinWidth="90" MaxWidth="150" FontSize="12"
+                              HorizontalAlignment="Left" VerticalAlignment="Center" IsEnabled="False">
+                        <ComboBoxItem Content="UFS · 4096 字节" Tag="4096" IsSelected="True"/>
+                    </ComboBox>
+                </Grid>
+                </StackPanel>
+            </ScrollViewer>
         </Border>
 
         <!-- 配置区 -->
-        <Border Grid.Row="2" CornerRadius="8" Padding="14,10" Margin="0,0,0,10"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+        <Border Grid.Row="2" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
             <Grid ColumnSpacing="10" RowSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="140"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
@@ -71,61 +106,79 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <TextBox Grid.Row="0" Grid.Column="1" x:Name="FwDirBox" IsReadOnly="True"
                          PlaceholderText="固件所在目录（选此会自动找 XML 和引导程序）"/>
-                <Button Grid.Row="0" Grid.Column="2" Content="浏览…" Click="OnPickFwDir"/>
+                <Button Grid.Row="0" Grid.Column="2" Content="浏览…" Click="OnPickFwDir" FontSize="12"/>
 
                 <TextBlock Grid.Row="1" Grid.Column="0" Text="分区表 XML" FontSize="12" VerticalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <TextBox Grid.Row="1" Grid.Column="1" x:Name="RawXmlBox" IsReadOnly="True"
                          PlaceholderText="rawprogram0.xml（可直接选择，用它加载分区与精确扇区）"/>
-                <Button Grid.Row="1" Grid.Column="2" Content="浏览…" Click="OnPickXml"/>
+                <Button Grid.Row="1" Grid.Column="2" Content="浏览…" Click="OnPickXml" FontSize="12"/>
 
                 <TextBlock Grid.Row="2" Grid.Column="0" Text="引导程序" FontSize="12" VerticalAlignment="Center"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <TextBox Grid.Row="2" Grid.Column="1" x:Name="ProgrammerBox" IsReadOnly="True"
                          PlaceholderText="prog_firehose_ddr.elf（自动查找，可手动选）"/>
-                <Button Grid.Row="2" Grid.Column="2" Content="浏览…" Click="OnPickProgrammer"/>
-
-                <TextBlock Grid.Row="2" Grid.Column="3" Text="扇区" FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                <ComboBox Grid.Row="2" Grid.Column="4" x:Name="SectorSizeBox" HorizontalAlignment="Stretch">
-                    <ComboBoxItem Content="4096 字节（UFS 常用）" Tag="4096" IsSelected="True"/>
-                    <ComboBoxItem Content="512 字节" Tag="512"/>
-                </ComboBox>
+                <Button Grid.Row="2" Grid.Column="2" Content="浏览…" Click="OnPickProgrammer" FontSize="12"/>
             </Grid>
         </Border>
 
-        <!-- 操作栏 -->
-        <Grid Grid.Row="3" Margin="0,0,0,8" ColumnSpacing="8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
-                <Button x:Name="ReadInfoBtn" Content="读取信息" Click="OnReadInfo"/>
-                <Button x:Name="ReadStorageBtn" Content="读取字库" Click="OnReadStorage"/>
-                <Button x:Name="SelectAllBtn" Content="全选 / 全不选" Click="OnSelectAll"/>
-                <Button x:Name="FlashBtn" Content="刷入选中" Style="{StaticResource AccentButtonStyle}" Click="OnFlashSelected"/>
-                <Button x:Name="EraseBtn" Content="擦除选中" Click="OnEraseSelected"/>
-                <Button x:Name="ReadBackBtn" Content="回读选中" Click="OnReadBack"/>
+        <!-- 操作栏：两行按钮 + 进度；搜索/重启等在分区卡工具栏（star 行吸收高度，矮窗口不裁切） -->
+        <Grid Grid.Row="3" Margin="0,0,0,8" RowSpacing="6">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8">
+                <Button x:Name="ReadInfoBtn" Content="读取信息" FontSize="12" Click="OnReadInfo"/>
+                <Button x:Name="ReadStorageBtn" Content="读取字库" FontSize="12" Click="OnReadStorage"/>
+                <Button x:Name="SelectAllBtn" Content="全选 / 全不选" FontSize="12" Click="OnSelectAll"/>
             </StackPanel>
-            <TextBox Grid.Column="1" x:Name="SearchBox" PlaceholderText="搜索分区名…" Width="200"
-                     HorizontalAlignment="Left" VerticalAlignment="Center" TextChanged="OnSearchChanged"/>
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <TextBlock x:Name="PreviewText" VerticalAlignment="Center" FontSize="12" Margin="0,0,6,0"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="未加载分区表"/>
-                <Button x:Name="RebootBtn" Content="重启" Click="OnReboot"/>
-                <Button x:Name="CancelBtn" Content="取消" IsEnabled="False" Click="OnCancel"/>
+            <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+                <Button x:Name="FlashBtn" Content="刷入选中" FontSize="12" Style="{StaticResource AccentButtonStyle}" Click="OnFlashSelected"/>
+                <Button x:Name="EraseBtn" Content="擦除选中" FontSize="12" Click="OnEraseSelected"/>
+                <Button x:Name="ReadBackBtn" Content="回读选中" FontSize="12" Click="OnReadBack"/>
             </StackPanel>
+            <Grid Grid.Row="2" Margin="0,4,0,0" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ProgressBar x:Name="FlashProgress" Grid.Column="0" Minimum="0" Maximum="100" Value="0"
+                             Style="{StaticResource SlimProgressStyle}" VerticalAlignment="Center"/>
+                <TextBlock x:Name="FlashStatusText" Grid.Column="1" FontSize="12" VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="就绪"/>
+                <Button x:Name="FlashOpenBtn" Grid.Column="2" Padding="6,2" VerticalAlignment="Center"
+                        Visibility="Collapsed" Click="OnFlashOpenOut"
+                        ToolTipService.ToolTip="打开回读目录">
+                    <FontIcon Glyph="&#xE8B7;" FontSize="14"/>
+                </Button>
+            </Grid>
         </Grid>
 
         <!-- 分区表 -->
-        <Border Grid.Row="4" CornerRadius="8" Margin="0,0,0,8"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-            <ListView x:Name="PartList" SelectionMode="None" Background="Transparent" Padding="0">
+        <Border Grid.Row="4" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,8">
+            <Grid RowDefinitions="Auto,*">
+                <Grid Grid.Row="0" Margin="8,6" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="PreviewText" Grid.Column="0" VerticalAlignment="Center" FontSize="12"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="未加载分区表"/>
+                    <TextBox Grid.Column="1" x:Name="SearchBox" PlaceholderText="搜索分区名…"
+                             MinWidth="110" MaxWidth="150" VerticalAlignment="Center" TextChanged="OnSearchChanged"/>
+                    <Button Grid.Column="2" x:Name="RebootBtn" Content="重启" FontSize="12" Click="OnReboot"/>
+                    <Button Grid.Column="3" x:Name="CancelBtn" Content="取消" FontSize="12" IsEnabled="False" Click="OnCancel"/>
+                </Grid>
+                <ListView x:Name="PartList" Grid.Row="1" SelectionMode="None" Background="Transparent" Padding="0"
+                          ItemContainerStyle="{StaticResource ListItemContainerStyle}">
                 <ListView.Header>
-                    <Grid Padding="10,6" ColumnSpacing="8" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                    <Grid Padding="10,6" ColumnSpacing="8" MinWidth="400" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="32"/>
                             <ColumnDefinition Width="100"/>
@@ -158,7 +211,7 @@
                                     Background="{x:Bind RowBackground, Mode=OneWay}"
                                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
                                     Tapped="OnPartRowTapped">
-                                <Grid Padding="10,5" ColumnSpacing="8">
+                                <Grid Padding="10,5" ColumnSpacing="8" MinWidth="400">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="32"/>
                                         <ColumnDefinition Width="100"/>
@@ -190,13 +243,7 @@
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
+            </Grid>
         </Border>
-
-        <!-- 进度 -->
-        <StackPanel Grid.Row="5" Spacing="4">
-            <ProgressBar x:Name="FlashProgress" Minimum="0" Maximum="100" Value="0" Height="6" CornerRadius="3"/>
-            <TextBlock x:Name="FlashStatusText" FontSize="12"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="就绪"/>
-        </StackPanel>
     </Grid>
 </Page>

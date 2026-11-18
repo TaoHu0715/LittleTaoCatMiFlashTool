@@ -5,12 +5,17 @@
     xmlns:ctl="using:RomExtractor.Controls"
     Title="Little Tao Cat Mi Flash Tool">
 
-    <Grid>
+    <!-- MinWidth=720 DIP：分区卡 MinWidth=400 + 内容左偏移的下界，再窄会裁掉分区表头「操作」列 -->
+    <!-- 底色 Border 放在主题设定元素的下一层：应用内切主题时 ThemeResource 会自动重解析
+         （挂在被设主题的元素自己身上不重解析，浅色要重启才生效——实证）。
+         mica/acrylic 模式由 ApplyBackdrop 清掉这个 Border 的底色透出材质 -->
+    <Grid MinWidth="720">
         <Grid.RowDefinitions>
             <!-- 自定义标题栏：ExtendsContentIntoTitleBar 后拖动区域就是这一行，必须给它真实高度 -->
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
+        <Border x:Name="WindowBaseBorder" Grid.RowSpan="2" Background="{ThemeResource AppWindowBaseBrush}"/>
 
         <Grid x:Name="AppTitleBar" Grid.Row="0" Height="36" Background="Transparent">
             <!-- 品牌随 ExtendsContentIntoTitleBar 顶进标题栏行；IsHitTestVisible=False 保证整行仍可拖拽 -->
@@ -32,8 +37,11 @@
                 <NavigationViewItem Content="设备详情" Tag="deviceinfo">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="CellPhone"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="投屏控制" Tag="scrcpy">
+                <NavigationViewItem Content="Scrcpy 投屏" Tag="scrcpy">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="View"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="日志抓取 Logcat" Tag="logcat">
+                    <NavigationViewItem.Icon><SymbolIcon Symbol="Page"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="应用管理" Tag="apps">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Manage"/></NavigationViewItem.Icon>
@@ -41,29 +49,26 @@
                 <NavigationViewItem Content="文件管理" Tag="filemanager">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Document"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="链接解析" Tag="links">
+                <NavigationViewItem Content="ROM搜索 · xiaomirom.com" Tag="links">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Link"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="提取分区" Tag="extract">
+                <NavigationViewItem Content="分区提取" Tag="extract">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Save"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="下载管理" Tag="downloads">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Download"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="小米线刷" Tag="flash">
-                    <NavigationViewItem.Icon><SymbolIcon Symbol="Setting"/></NavigationViewItem.Icon>
+                    <NavigationViewItem.Icon><SymbolIcon Symbol="Sync"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="9008 深度刷机" Tag="edl">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Repair"/></NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Content="自定义分区刷写" Tag="fastboot_flash">
-                    <NavigationViewItem.Icon><SymbolIcon Symbol="Sync"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="分区读取" Tag="fastboot_read">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="OpenFile"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="Root 专区" Tag="patch">
-                    <NavigationViewItem.Icon><SymbolIcon Symbol="Repair"/></NavigationViewItem.Icon>
+                    <NavigationViewItem.Icon><SymbolIcon Symbol="Edit"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <!-- 作者署名在 ABK 页面标题里，侧边栏只留短名避免截断 -->
                 <NavigationViewItem Content="ABK 内核编译" Tag="abk">
@@ -71,12 +76,7 @@
                 </NavigationViewItem>
             </NavigationView.MenuItems>
 
-            <!-- 设置属于低频入口，放到底部固定区更符合 NavigationView 的惯例 -->
-            <NavigationView.FooterMenuItems>
-                <NavigationViewItem Content="设置" Tag="settings">
-                    <NavigationViewItem.Icon><SymbolIcon Symbol="Setting"/></NavigationViewItem.Icon>
-                </NavigationViewItem>
-            </NavigationView.FooterMenuItems>
+            <!-- 底部工具行（ADB CMD / 设置并排）放在 PaneFooter，见下方 StackPanel -->
 
             <Grid>
                 <Grid.RowDefinitions>
@@ -95,10 +95,14 @@
                 <StackPanel x:Name="PaneFooterStack">
                     <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                            CornerRadius="6" Padding="12,10" Margin="8,0,8,8">
+                            CornerRadius="8" Padding="12,10" Margin="8,0,8,8">
                         <StackPanel Spacing="6">
-                            <TextBlock Text="设备选择" FontSize="11" FontWeight="SemiBold"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Ellipse x:Name="DeviceStatusDot" Width="8" Height="8"
+                                         Fill="Gray" VerticalAlignment="Center"/>
+                                <TextBlock Text="设备选择" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
                             <ComboBox x:Name="GlobalDeviceBox" MinWidth="200" PlaceholderText="选择设备"
                                       FontSize="12" SelectedValuePath="Tag" SelectionChanged="OnGlobalDeviceChanged"/>
                             <TextBlock x:Name="GlobalDeviceStatus" FontSize="11"
@@ -126,6 +130,31 @@
                             </Grid>
                         </StackPanel>
                     </Border>
+                    <!-- 底部工具行：设置 / ADB CMD / GitHub 登录紧凑并排（纯图标按钮，自定义按钮不参与 NavigationView 选中） -->
+                    <Grid Margin="8,0,8,6" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Click="OnSidebarSettings" MinWidth="48" MinHeight="38"
+                                AutomationProperties.Name="Settings" ToolTipService.ToolTip="设置">
+                            <SymbolIcon Symbol="Setting"/>
+                        </Button>
+                        <Button Grid.Column="1" Click="OnSidebarAdbCmd" MinWidth="48" MinHeight="38"
+                                AutomationProperties.Name="ADB CMD"
+                                ToolTipService.ToolTip="ADB CMD（打开命令行，已 cd 到内置 platform-tools）">
+                            <FontIcon Glyph="&#xE756;" FontSize="16"/>
+                        </Button>
+                        <!-- 全局 GitHub 登录入口：更新检查 / 内核编译共用一份令牌。窄侧栏只放图标，
+                             登录态与用户名显示在点击后的弹层里（OnGithubAuthClick） -->
+                        <Button Grid.Column="2" x:Name="GithubAuthBtn" Click="OnGithubAuthClick"
+                                MinWidth="48" MinHeight="38"
+                                AutomationProperties.Name="GitHub 登录"
+                                ToolTipService.ToolTip="GitHub 登录（全局一份令牌）：组件更新查询 60 → 5000 次/小时、内核编译工作流">
+                                <FontIcon x:Name="GithubAuthIcon" Glyph="&#xE77B;" FontSize="16"/>
+                        </Button>
+                    </Grid>
                 </StackPanel>
             </NavigationView.PaneFooter>
         </NavigationView>

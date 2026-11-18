@@ -1,0 +1,198 @@
+<Page
+    x:Class="RomExtractor.Pages.LogcatPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctl="using:RomExtractor.Controls"
+    xmlns:models="using:RomExtractor.Models"
+    NavigationCacheMode="Required">
+
+    <!-- NavigationCacheMode=Required：抓取是长任务，切走页面再回来必须还是同一实例、同一份抓取状态 -->
+
+    <Grid ColumnSpacing="12">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="360"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- ═══ 左栏：控制区（抓取 / 过滤 / 进程选择） ═══ -->
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="12">
+
+                <!-- 抓取控制 -->
+                <Border Style="{StaticResource SectionCardStyle}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="抓取控制" Style="{StaticResource SectionHeaderTextStyle}"/>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="LogcatStartBtn" Content="开始抓取" Click="OnLogcatStart"
+                                    Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" MinHeight="34"/>
+                            <Button Grid.Column="1" x:Name="LogcatStopBtn" Content="停止并保存" Click="OnLogcatStop" IsEnabled="False"
+                                    HorizontalAlignment="Stretch" MinHeight="34"/>
+                        </Grid>
+                        <Button x:Name="LogcatOpenFolderBtn" Content="打开所在文件夹" Click="OnLogcatOpenFolder" IsEnabled="False"
+                                HorizontalAlignment="Stretch" MinHeight="32"/>
+                        <CheckBox x:Name="LogcatClearFirst" Content="抓取前清空缓冲" IsChecked="True"
+                                  ToolTipService.ToolTip="按所选缓冲执行 logcat -c 清掉手机里积压的旧日志，只留本次复现的内容；dmesg 无法清空"/>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="大小上限" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox Grid.Column="1" x:Name="LogcatCapBox" SelectedIndex="0" HorizontalAlignment="Stretch"
+                                      ToolTipService.ToolTip="达到上限自动停止并保存，防止长时间抓取把磁盘写满">
+                                <ComboBoxItem Content="不限"/>
+                                <ComboBoxItem Content="100 MB"/>
+                                <ComboBoxItem Content="200 MB"/>
+                                <ComboBoxItem Content="500 MB"/>
+                                <ComboBoxItem Content="1 GB"/>
+                            </ComboBox>
+                        </Grid>
+                        <Button x:Name="LogcatBugreportBtn" Content="抓取完整报告 bugreport" Click="OnLogcatBugreport"
+                                HorizontalAlignment="Stretch" MinHeight="32"
+                                ToolTipService.ToolTip="收集系统完整诊断包（logcat + dmesg + dumpsys 打包为 zip），社区报 bug 的标准附件；通常 1–3 分钟"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 过滤 -->
+                <Border Style="{StaticResource SectionCardStyle}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="过滤" Style="{StaticResource SectionHeaderTextStyle}"/>
+                        <Grid RowSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <TextBlock Grid.Row="0" Text="来源" FontSize="12" VerticalAlignment="Center" MinWidth="60"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox Grid.Row="0" Grid.Column="1" x:Name="LogcatSourceBox" SelectedIndex="0" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Logcat"/>
+                                <ComboBoxItem Content="dmesg 内核"/>
+                            </ComboBox>
+
+                            <TextBlock Grid.Row="1" Text="缓冲" FontSize="12" VerticalAlignment="Center" MinWidth="60"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox Grid.Row="1" Grid.Column="1" x:Name="LogcatBufferBox" SelectedIndex="0" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="默认 main·system·crash"/>
+                                <ComboBoxItem Content="全部缓冲"/>
+                                <ComboBoxItem Content="仅崩溃 crash"/>
+                                <ComboBoxItem Content="无线电 radio"/>
+                                <ComboBoxItem Content="事件 events"/>
+                                <ComboBoxItem Content="内核 kernel"/>
+                                <ComboBoxItem Content="安全 security"/>
+                            </ComboBox>
+
+                            <TextBlock Grid.Row="2" Text="级别" FontSize="12" VerticalAlignment="Center" MinWidth="60"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox Grid.Row="2" Grid.Column="1" x:Name="LogcatLevelBox" SelectedIndex="0" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="全部 V"/>
+                                <ComboBoxItem Content="调试 D"/>
+                                <ComboBoxItem Content="信息 I"/>
+                                <ComboBoxItem Content="警告 W"/>
+                                <ComboBoxItem Content="错误 E"/>
+                            </ComboBox>
+
+                            <CheckBox Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" x:Name="LogcatRootFirst" Content="用 root 抓取（提权读取完整内核日志）" IsChecked="False"
+                                      ToolTipService.ToolTip="通过 su 提权执行：dmesg 才能读到完整内核日志，部分缓冲（kernel/security）无 root 会为空，崩溃日志也更全；首次可能需在手机上授权"/>
+
+                            <TextBox Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="2" x:Name="LogcatKeywordBox"
+                                     PlaceholderText="关键字过滤（空格分隔=全部包含，留空不过滤）"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- 只看进程 -->
+                <Border Style="{StaticResource SectionCardStyle}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="只看进程" Style="{StaticResource SectionHeaderTextStyle}" Margin="0"/>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="LogcatRefreshProcBtn" Content="刷新列表" Click="OnRefreshProcesses" MinHeight="32"
+                                    ToolTipService.ToolTip="从设备读取应用（显示名称+包名）与运行中的进程"/>
+                            <CheckBox Grid.Column="1" x:Name="LogcatShowAllProcs" Content="显示全部进程" IsChecked="False" VerticalAlignment="Center"
+                                      Checked="OnShowAllProcsChanged" Unchecked="OnShowAllProcsChanged"
+                                      ToolTipService.ToolTip="默认只列运行中的应用；勾选后包含已安装未运行的应用与系统进程"/>
+                        </Grid>
+                        <TextBox x:Name="LogcatProcSearchBox" PlaceholderText="搜索应用名 / 包名 / 进程名"
+                                 TextChanged="OnProcSearchChanged"/>
+                        <TextBlock x:Name="LogcatProcHintText" Text="留空抓全部" Style="{StaticResource HintTextStyle}"/>
+
+                        <!-- 进程列表：不用 ComboBox——设备有 382 个应用 + 824 个进程，一次性建 1200 个下拉项会卡死
+                             UI 线程数秒。ListView 默认虚拟化，只渲染可视区域的十几行。 -->
+                        <ListView x:Name="LogcatProcList" MinHeight="260" SelectionMode="Extended"
+                                  BorderThickness="1" CornerRadius="6" Padding="0,2"
+                                  ItemContainerStyle="{StaticResource ListItemContainerStyle}"
+                                  SelectionChanged="OnProcSelectionChanged">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="models:ProcEntry">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{x:Bind Icon}" FontSize="12" VerticalAlignment="Center" Width="14"/>
+                                        <TextBlock Grid.Column="1" Text="{x:Bind DisplayName}" FontSize="12" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="2" Text="{x:Bind Subtitle}" FontSize="11" VerticalAlignment="Center"
+                                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}" MaxWidth="150"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="LogcatAddProcBtn" Content="添加所选" Click="OnAddProcess" HorizontalAlignment="Stretch" MinHeight="32"/>
+                            <Button Grid.Column="1" x:Name="LogcatClearProcBtn" Content="清空已选" Click="OnClearProcesses" HorizontalAlignment="Stretch" MinHeight="32"/>
+                        </Grid>
+
+                        <ItemsControl x:Name="LogcatProcChips">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <!-- 自绘 WrapPanel：横向 StackPanel 装不下会溢出窗口，选多个应用时必换行 -->
+                                    <ctl:WrapPanel ItemSpacing="4" LineSpacing="4"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- ═══ 右栏：状态 + 预览（通高填充，IDE 式输出区） ═══ -->
+        <Grid Grid.Column="0" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <TextBlock Grid.Row="0" x:Name="LogcatStatusText"
+                       Text="选中一台 adb 设备后点「开始抓取」；完整内容保存为文本文件，预览只显示最近 300 行"
+                       Style="{StaticResource StatusTextStyle}"/>
+
+            <TextBox Grid.Row="1" x:Name="LogcatPreviewBox" IsReadOnly="True" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                     TextWrapping="NoWrap" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     PlaceholderText="点「开始抓取」后这里实时滚动显示设备日志；向上翻看时预览自动暂停，滚回底部恢复"/>
+        </Grid>
+    </Grid>
+</Page>

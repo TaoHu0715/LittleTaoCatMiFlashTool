@@ -44,6 +44,8 @@ public static class LegacySdat
 
             var tl = await ReadTransferListAsync(src, e, ct);
             if (tl.NewRanges.Count == 0) continue;
+            // 不可信输入：异常块号直接跳过该条目，避免溢出算出负数尺寸
+            if (tl.MaxEnd < 0 || tl.MaxEnd > (64L << 30) / BlockSize) continue;
             var size = (tl.MaxEnd + 1) * BlockSize;
             parts.Add(new LegacyPart(part, PayloadFormat.FormatSize(size), null, dat, e));
             consumed.Add(e.Name);
@@ -88,6 +90,10 @@ public static class LegacySdat
         }
 
         var tl = await ReadTransferListAsync(src, part.Transfer, ct);
+        // transfer.list 是不可信输入：恶意/损坏的 MaxEnd 乘上块大小可能溢出或生成超大文件
+        const long MaxImageBytes = 64L << 30; // 单分区上限 64GB（远超任何真实手机分区）
+        if (tl.MaxEnd < 0 || tl.MaxEnd > MaxImageBytes / BlockSize)
+            throw new IOException($"transfer.list 异常：最大块号 {tl.MaxEnd} 超出合理范围，拒绝重建 {part.Name}.img");
         var imgLen = (tl.MaxEnd + 1) * BlockSize;
         var totalBytes = tl.NewRanges.Sum(r => (r.End - r.Begin + 1) * BlockSize);
         log($"[*] 重建 {part.Name}.img：{PayloadFormat.FormatSize(imgLen)}，{tl.NewRanges.Count} 个数据段，"
@@ -108,7 +114,7 @@ public static class LegacySdat
             {
                 var left = cap - done;
                 if (left <= 0) break;
-                n = Math.Min(n, left - (left % BlockSize == 0 ? 0 : 0));
+                n = Math.Min(n, left);
                 if (n <= 0) break;
             }
             await WriteExactlyAtAsync(img, br, begin * BlockSize, n, ct);

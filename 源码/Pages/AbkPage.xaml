@@ -1,85 +1,99 @@
-﻿<Page
+<Page
     x:Class="RomExtractor.Pages.AbkPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ctl="using:RomExtractor.Controls"
     Loaded="OnPageLoaded" NavigationCacheMode="Required">
 
-    <Page.Resources>
-        <Style x:Key="Sh" TargetType="TextBlock" BasedOn="{StaticResource SectionHeaderTextStyle}">
-            <Setter Property="Margin" Value="0,0,0,8"/>
-        </Style>
-        <Style x:Key="Sc" TargetType="Border">
-            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorSecondaryBrush}"/>
-            <Setter Property="CornerRadius" Value="6"/>
-            <Setter Property="Padding" Value="12"/>
-            <Setter Property="Margin" Value="0,0,0,8"/>
-        </Style>
-        <Style x:Key="Fl" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
-        </Style>
-    </Page.Resources>
+    <!-- 原本这里有一套自建的 Sh/Sc/Fl 样式，语义与全局 FieldLabelStyle/SectionHeaderTextStyle
+         重复且数值略漂移（8 vs 10 / 6 vs 8），已全部收敛到 App.xaml 的全局设计系统 -->
 
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <TextBlock Style="{StaticResource PageTitleTextStyle}">
-            <Run Text="AnyBase Kernel"/>
-            <Run Text=" · 作者 xingguangcuican6666" FontSize="15" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-        </TextBlock>
+        <StackPanel Style="{StaticResource PageHeaderPanelStyle}">
+            <Border Style="{StaticResource PageBadgeStyle}">
+                <FontIcon Glyph="&#xE943;" Style="{StaticResource PageBadgeIconStyle}"/>
+            </Border>
+            <TextBlock Style="{StaticResource PageTitleTextStyle}" TextWrapping="Wrap" Margin="0" VerticalAlignment="Center">
+                <Run Text="AnyBase Kernel"/>
+                <Run Text=" · 作者 xingguangcuican6666" FontSize="12" FontWeight="Normal" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </TextBlock>
+        </StackPanel>
 
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <StackPanel Padding="0,0,12,0">
+        <!-- 按「配置 → 运行 → 产物」的流程分页，避免一页长滚动把提交按钮和运行结果拉得很远 -->
+        <Pivot Grid.Row="1" x:Name="AbkPivot" Title="" Padding="0,4,0,0" SelectionChanged="OnAbkPivotChanged">
+            <PivotItem Header="构建配置" Margin="0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
+                              HorizontalScrollBarVisibility="Disabled" ZoomMode="Disabled">
+                    <StackPanel Padding="0,0,12,0">
 
                 <!-- ① 授权 -->
                 <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
                     <StackPanel>
-                        <TextBlock Text="① GitHub 授权（设备码登录，无需生成令牌）" Style="{StaticResource Sh}" Margin="0,0,0,10"/>
+                        <TextBlock Text="① GitHub 授权（设备码登录，无需生成令牌）" Style="{StaticResource SectionHeaderTextStyle}" Margin="0,0,0,10"/>
                         <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,0,8">
                             <Button x:Name="LoginBtn" Content="登录 GitHub" Style="{StaticResource AccentButtonStyle}" Click="OnLoginDeviceFlow"/>
                             <Button x:Name="OpenVerifyBtn" Content="打开授权页面" Visibility="Collapsed" Click="OnOpenVerify"/>
                             <TextBlock x:Name="UserCodeText" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"
                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Text=""/>
-                            <ToggleSwitch x:Name="IgnoreCertSw" Header="忽略证书错误" MinWidth="0" FontSize="12"
-                                          OffContent="" OnContent="" Toggled="OnIgnoreCertToggled"
-                                          ToolTipService.ToolTip="GitHub 连接报 SSL/证书错误时打开此开关重试（代理/抓包环境）"/>
                         </StackPanel>
                         <TextBlock x:Name="LoginText" FontSize="12" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                    Text="点「登录 GitHub」获取设备码，到 github.com/login/device 输入并确认即可，登录自动完成"/>
-                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
-                            <TextBlock Text="代理" FontSize="12" VerticalAlignment="Center"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <TextBox x:Name="ProxyBox" MinWidth="220" VerticalAlignment="Center"
-                                     PlaceholderText="http://127.0.0.1:7890 （留空=自动检测系统代理）"/>
-                            <Button Content="应用" Click="OnApplyProxy" ToolTipService.ToolTip="应用代理设置并重建连接"/>
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
-                            <TextBlock x:Name="ForkText" FontSize="12" VerticalAlignment="Center"
+                        <StackPanel Spacing="8" Margin="0,8,0,0">
+                            <TextBlock x:Name="ForkText" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text=""/>
-                            <Button x:Name="CheckForkBtn" Content="检查 Fork" Visibility="Collapsed" Click="OnCheckFork"/>
-                            <Button x:Name="ForkBtn" Content="创建 Fork" Visibility="Collapsed" Click="OnCreateFork"/>
-                            <Button x:Name="SyncBtn" Content="同步上游" Visibility="Collapsed" Click="OnSyncUpstream"/>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="CheckForkBtn" Content="检查 Fork" Visibility="Collapsed" Style="{StaticResource ToolButtonStyle}" Click="OnCheckFork"/>
+                                <Button x:Name="ForkBtn" Content="创建 Fork" Visibility="Collapsed" Style="{StaticResource ToolButtonStyle}" Click="OnCreateFork"/>
+                                <Button x:Name="SyncBtn" Content="同步上游" Visibility="Collapsed" Style="{StaticResource ToolButtonStyle}" Click="OnSyncUpstream"/>
+                            </StackPanel>
                         </StackPanel>
+
+                        <!-- 网络与令牌收进 Expander：授权卡瘦身，返回用户第一屏只看登录状态 -->
                         <Expander HorizontalAlignment="Stretch" Margin="0,10,0,0"
-                                  Header="高级：PAT 令牌登录（Device Flow 不可用时）">
-                            <Grid ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <PasswordBox x:Name="TokenBox" PlaceholderText="ghp_…"/>
-                                <Button Grid.Column="1" Content="保存并登录" Click="OnSaveToken"/>
-                                <Button Grid.Column="2" Content="清除" Click="OnClearToken"/>
-                            </Grid>
+                                  Header="网络（代理 / 证书）与 PAT 令牌登录">
+                            <StackPanel Spacing="10" Margin="0,6,0,0">
+                                <Grid ColumnSpacing="8" RowSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="代理" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="ProxyBox" Grid.Column="1" VerticalAlignment="Center"
+                                             PlaceholderText="http://127.0.0.1:7890（留空 = 系统代理优先、失败回退直连）"/>
+                                    <Button Grid.Column="2" Content="应用" Click="OnApplyProxy" VerticalAlignment="Center"
+                                            ToolTipService.ToolTip="保存并重建连接：自定义代理优先生效，代理不通时自动直连"/>
+                                    <ToggleSwitch Grid.Column="3" x:Name="IgnoreCertSw" Header="忽略证书" MinWidth="0"
+                                                  FontSize="12" VerticalAlignment="Center" OffContent="" OnContent=""
+                                                  Toggled="OnIgnoreCertToggled"
+                                                  ToolTipService.ToolTip="代理/抓包环境报 SSL 证书错误时打开，打开即对所有 GitHub 请求生效"/>
+                                    <TextBlock x:Name="NetStateText" Grid.Row="1" Grid.ColumnSpan="4" TextWrapping="Wrap" FontSize="12"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Text="网络：系统代理优先、失败回退直连 · 证书校验正常"/>
+                                </Grid>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <PasswordBox x:Name="TokenBox" PlaceholderText="PAT 令牌登录：ghp_…（Device Flow 不可用时）"/>
+                                    <Button Grid.Column="1" Content="保存并登录" Style="{StaticResource ToolButtonStyle}" Click="OnSaveToken"/>
+                                    <Button Grid.Column="2" Content="清除" Style="{StaticResource ToolButtonStyle}" Click="OnClearToken"/>
+                                </Grid>
+                            </StackPanel>
                         </Expander>
                     </StackPanel>
                 </Border>
@@ -87,20 +101,33 @@
                 <!-- ② 参数 -->
                 <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
                     <StackPanel>
-                        <TextBlock Text="② 构建参数" Style="{StaticResource Sh}" Margin="0,0,0,10"/>
-                        <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,0,0,10">
+                        <TextBlock Text="② 构建参数" Style="{StaticResource SectionHeaderTextStyle}" Margin="0,0,0,10"/>
+                        <Grid ColumnSpacing="12" RowSpacing="8" Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
                             <TextBlock Text="构建模式" FontSize="12" VerticalAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <ComboBox x:Name="SourceModeBox" MinWidth="180" SelectionChanged="OnSourceModeChanged">
+                            <ComboBox x:Name="SourceModeBox" Grid.Row="1" HorizontalAlignment="Stretch" SelectionChanged="OnSourceModeChanged">
                                 <ComboBoxItem Content="标准构建 (AOSP)" Tag="aosp"/>
                                 <ComboBoxItem Content="自定义源码构建 (LOS)" Tag="custom_git"/>
                                 <ComboBoxItem Content="一加设备构建 (OnePlus)" Tag="oneplus"/>
                             </ComboBox>
-                            <Button x:Name="DetectBtn" Content="检测设备并推荐参数" Click="OnDetectDevice"/>
-                            <TextBlock x:Name="DetectText" FontSize="12" VerticalAlignment="Center"
+                            <Button x:Name="DetectBtn" Grid.Row="1" Grid.Column="1" Content="检测设备并推荐参数" Click="OnDetectDevice"/>
+                            <TextBlock x:Name="WorkflowText" Grid.Row="2" Grid.ColumnSpan="2" TextWrapping="Wrap" FontSize="12"
+                                       VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="工作流：登录后校验"/>
+                            <TextBlock x:Name="DetectText" Grid.Row="3" Grid.ColumnSpan="2" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        Text="连接手机（adb）后自动读取内核版本并推荐 GKI 参数"/>
-                        </StackPanel>
+                        </Grid>
 
                         <!-- AOSP 模式参数 -->
                         <StackPanel x:Name="AospParamsPanel">
@@ -123,7 +150,7 @@
                             </Grid.RowDefinitions>
 
                             <StackPanel Grid.Row="0" Grid.Column="0">
-                                <TextBlock Text="内核分支" Style="{StaticResource Fl}"
+                                <TextBlock Text="内核分支" Style="{StaticResource FieldLabelStyle}"
                                            ToolTipService.ToolTip="GKI 线，非系统 Android 版本"/>
                                 <ComboBox x:Name="AndroidBox" SelectionChanged="OnAndroidBoxChanged">
                                     <ComboBoxItem Content="android12" Tag="android12"/>
@@ -134,7 +161,7 @@
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="0" Grid.Column="1">
-                                <TextBlock Text="内核版本" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="内核版本" Style="{StaticResource FieldLabelStyle}"/>
                                 <ComboBox x:Name="KernelBox" SelectionChanged="OnKernelBoxChanged">
                                     <ComboBoxItem Content="5.10" Tag="5.10"/>
                                     <ComboBoxItem Content="5.15" Tag="5.15"/>
@@ -144,13 +171,13 @@
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="0" Grid.Column="2">
-                                <TextBlock Text="KMI 子版本" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="KMI 子版本" Style="{StaticResource FieldLabelStyle}"/>
                                 <!-- KMI 数据库一个内核线有十几个子版本，不限高会把下拉捅出页面 -->
                                 <ComboBox x:Name="SubLevelBox" SelectionChanged="OnSubLevelChanged" MaxDropDownHeight="360"/>
                             </StackPanel>
 
                             <StackPanel Grid.Row="1" Grid.Column="0">
-                                <TextBlock Text="KernelSU 变体" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="KernelSU 变体" Style="{StaticResource FieldLabelStyle}"/>
                                 <ComboBox x:Name="KsuBox" SelectedIndex="3">
                                     <ComboBoxItem Content="None（无 Root）" Tag="None"/>
                                     <ComboBoxItem Content="Official" Tag="Official"/>
@@ -159,7 +186,7 @@
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="1" Grid.Column="1">
-                                <TextBlock Text="KSU 分支" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="KSU 分支" Style="{StaticResource FieldLabelStyle}"/>
                                 <ComboBox x:Name="BranchBox" SelectedIndex="2">
                                     <ComboBoxItem Content="Stable(标准)" Tag="Stable(标准)"/>
                                     <ComboBoxItem Content="Dev(开发)" Tag="Dev(开发)"/>
@@ -168,7 +195,7 @@
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="1" Grid.Column="2">
-                                <TextBlock Text="虚拟化支持" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="虚拟化支持" Style="{StaticResource FieldLabelStyle}"/>
                                 <ComboBox x:Name="VmBox">
                                     <ComboBoxItem Content="off（关闭）" Tag="off"/>
                                     <ComboBoxItem Content="on" Tag="on"/>
@@ -178,7 +205,10 @@
                                 </ComboBox>
                             </StackPanel>
 
-                            <Grid Grid.Row="2" Grid.ColumnSpan="3" Margin="0,6,0,0">
+                            <TextBlock Grid.Row="2" Grid.ColumnSpan="3" Text="功能开关" Style="{StaticResource FieldLabelStyle}"
+                                       Margin="0,4,0,0"/>
+
+                            <Grid Grid.Row="3" Grid.ColumnSpan="3" Margin="0,6,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
@@ -200,32 +230,32 @@
                                 <ToggleSwitch x:Name="SuppOpSw" Grid.Row="2" Grid.Column="2" Header="一加 8E 支持" OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
                             </Grid>
 
-                            <Expander Grid.Row="3" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
+                            <Expander Grid.Row="4" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
                                       Header="ZRAM 扩展选项">
-                                <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Left" Margin="0,6,0,0">
-                                    <TextBlock Text="启用完整算法支持 (LZO/LZ4/ZSTD 等)" Style="{StaticResource Fl}" VerticalAlignment="Center"/>
+                                <StackPanel Spacing="8" Margin="0,6,0,0">
+                                    <TextBlock Text="启用完整算法支持 (LZO/LZ4/ZSTD 等)" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center"/>
                                     <ToggleSwitch x:Name="ZramFullAlgoSw" OffContent="" OnContent="" MinWidth="0" FontSize="12" Toggled="OnZramFullAlgoToggled"/>
-                                    <TextBox x:Name="ZramExtraAlgosBox" Width="400" VerticalAlignment="Center"
+                                    <TextBox x:Name="ZramExtraAlgosBox" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                              PlaceholderText="自定义 ZRAM 算法（逗号分隔，如 lzo,lz4,deflate,zstd）" IsEnabled="False"/>
                                 </StackPanel>
                             </Expander>
 
-                            <Expander Grid.Row="4" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
+                            <Expander Grid.Row="5" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
                                       Header="KPM 扩展选项">
-                                <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Left" Margin="0,6,0,0">
-                                    <TextBlock Text="启用自定义 KPM 超级密码" Style="{StaticResource Fl}" VerticalAlignment="Center"/>
+                                <StackPanel Spacing="8" Margin="0,6,0,0">
+                                    <TextBlock Text="启用自定义 KPM 超级密码" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center"/>
                                     <ToggleSwitch x:Name="KpmPwdSw" OffContent="" OnContent="" MinWidth="0" FontSize="12" Toggled="OnKpmPwdToggled"/>
-                                    <TextBox x:Name="KpmPasswordBox" Width="400" VerticalAlignment="Center"
+                                    <TextBox x:Name="KpmPasswordBox" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                              PlaceholderText="留空=使用默认密码" IsEnabled="False"/>
                                 </StackPanel>
                             </Expander>
 
-                            <Expander Grid.Row="5" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
+                            <Expander Grid.Row="6" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
                                       Header="高级：自定义内核选项 / 版本 / 构建时间">
-                                <Grid Margin="0,6,0,0" ColumnSpacing="12" RowSpacing="6" HorizontalAlignment="Left">
+                                <Grid Margin="0,6,0,0" ColumnSpacing="12" RowSpacing="10" HorizontalAlignment="Stretch">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="360"/>
+                                        <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto"/>
@@ -233,19 +263,19 @@
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
-                                    <TextBlock Text="自定义版本名" Style="{StaticResource Fl}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="自定义版本名" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center"/>
                                     <TextBox x:Name="VersionBox" Grid.Column="1" Width="200" HorizontalAlignment="Left" PlaceholderText="可选"/>
-                                    <TextBlock Grid.Row="1" Text="自定义构建时间" Style="{StaticResource Fl}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="1" Text="自定义构建时间" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center"/>
                                     <TextBox x:Name="BuildTimeBox" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Left" PlaceholderText="N 或留空=当前 UTC，如 Sun Dec 01 08:10:00 UTC 2024"/>
-                                    <TextBlock Grid.Row="2" Text="自定义 KSU 引用" Style="{StaticResource Fl}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="2" Text="自定义 KSU 引用" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center"/>
                                     <TextBox x:Name="CustomRefBox" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Left" PlaceholderText="分支=Custom 时，填分支/commit/tag"/>
-                                    <TextBlock Grid.Row="3" Text="自定义内核选项" Style="{StaticResource Fl}" VerticalAlignment="Top" Margin="0,4,0,0"/>
+                                    <TextBlock Grid.Row="3" Text="自定义内核选项" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Top" Margin="0,4,0,0"/>
                                     <TextBox x:Name="CustomKernelOptionsBox" Grid.Row="3" Grid.Column="1" TextWrapping="Wrap"
                                              MaxHeight="80" PlaceholderText="每行一条 Kconfig/defconfig 片段"/>
                                 </Grid>
                             </Expander>
 
-                            <Expander Grid.Row="6" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
+                            <Expander Grid.Row="7" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
                                       Header="高级：安全补丁 / 修订" ToolTipService.ToolTip="默认 lts 与 r11，检测设备后自动填真实值">
                                 <Grid ColumnSpacing="10" Margin="0,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -254,25 +284,33 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="安全补丁级别" Style="{StaticResource Fl}"/>
+                                        <TextBlock Text="安全补丁级别" Style="{StaticResource FieldLabelStyle}"/>
                                         <ComboBox x:Name="PatchBox" MaxDropDownHeight="360"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1">
-                                        <TextBlock Text="修订版本（仅 5.10，如 r11）" Style="{StaticResource Fl}"/>
+                                        <TextBlock Text="修订版本（仅 5.10，如 r11）" Style="{StaticResource FieldLabelStyle}"/>
                                         <TextBox x:Name="RevisionBox" Text="r11" IsEnabled="False"/>
                                     </StackPanel>
                                 </Grid>
                             </Expander>
 
-                            <Expander Grid.Row="7" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
+                            <Expander Grid.Row="8" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
                                       Header="外部模块（勾选后随内核编译集成）" ToolTipService.ToolTip="模块目录来自 ABK 仓库 abk-modules.json">
                                 <StackPanel Margin="0,6,0,0">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <TextBlock Text="模块目录" Style="{StaticResource Fl}" VerticalAlignment="Center"/>
-                                        <TextBox x:Name="ModuleCatalogUrl" Width="380" MinWidth="260" VerticalAlignment="Center"
+                                    <Grid ColumnSpacing="8" RowSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="模块目录" Style="{StaticResource FieldLabelStyle}"/>
+                                        <TextBox x:Name="ModuleCatalogUrl" Grid.Row="1" VerticalAlignment="Center"
                                                  PlaceholderText="https://github.com/{owner}/{repo}（默认官方仓库）"/>
-                                        <Button x:Name="RefreshModulesBtn" Content="刷新模块列表" Click="OnRefreshModules"/>
-                                    </StackPanel>
+                                        <Button x:Name="RefreshModulesBtn" Grid.Row="1" Grid.Column="1" Content="刷新模块列表" Style="{StaticResource ToolButtonStyle}" Click="OnRefreshModules"/>
+                                    </Grid>
                                     <ItemsControl x:Name="ModulesHost" Margin="0,8,0,0">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
@@ -293,9 +331,9 @@
                                                             <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13"/>
                                                             <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="3"
                                                                     Padding="4,0" VerticalAlignment="Center">
-                                                                <TextBlock Text="{Binding Version}" FontSize="10"/>
+                                                                <TextBlock Text="{Binding Version}" FontSize="11"/>
                                                             </Border>
-                                                            <TextBlock Text="{Binding KindTag}" FontSize="10" VerticalAlignment="Center"
+                                                            <TextBlock Text="{Binding KindTag}" FontSize="11" VerticalAlignment="Center"
                                                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                                                         </StackPanel>
                                                         <TextBlock Text="{Binding Description}" FontSize="11" TextWrapping="Wrap"
@@ -335,7 +373,7 @@
                                                                     <StackPanel>
                                                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                                                             <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold"/>
-                                                                            <TextBlock Text="{Binding Id}" FontSize="10" VerticalAlignment="Center"
+                                                                            <TextBlock Text="{Binding Id}" FontSize="11" VerticalAlignment="Center"
                                                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                                                                         </StackPanel>
                                                                         <TextBlock Text="{Binding Description}" FontSize="11" TextWrapping="Wrap"
@@ -370,19 +408,12 @@
                                     <TextBlock x:Name="ModulesHint" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                Text="点击「刷新模块列表」从仓库根目录 abk-modules.json 拉取官方模块；每行可勾选模块并独立勾选阶段（after_patch=补丁后 / before_build=编译前，可多选），勾选后将以 module:仓库URL;阶段 格式写入 custom_external_modules 随构建提交，多个用 | 分隔。"/>
-                                    <TextBox x:Name="ModulesPreview" IsReadOnly="True" FontFamily="Cascadia Mono,Consolas"
+                                    <TextBox x:Name="ModulesPreview" IsReadOnly="True" FontFamily="{StaticResource MonoFont}"
                                              FontSize="11" TextWrapping="Wrap" MaxHeight="64" Margin="0,6,0,0"
                                              PlaceholderText="custom_external_modules 预览"/>
                                 </StackPanel>
                             </Expander>
 
-                            <StackPanel Grid.Row="8" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="8"
-                                        Margin="0,8,0,0" HorizontalAlignment="Right">
-                                <TextBlock x:Name="BuildStatus" FontSize="12" VerticalAlignment="Center"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text=""/>
-                                <Button x:Name="BuildBtn" Content="触发构建" Style="{StaticResource AccentButtonStyle}"
-                                        MinWidth="120" Click="OnBuild"/>
-                            </StackPanel>
                         </Grid>
                         </StackPanel>
 
@@ -396,15 +427,15 @@
                             </Border>
                             <TextBlock Text="内核版本配置" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,4"/>
                             <StackPanel>
-                                <TextBlock Text="源码仓库" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="源码仓库" Style="{StaticResource FieldLabelStyle}"/>
                                 <TextBox x:Name="SourceRepoBox" PlaceholderText="源码仓库 HTTPS URL"/>
                             </StackPanel>
                             <StackPanel>
-                                <TextBlock Text="源码 branch、tag 或 commit" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="源码 branch、tag 或 commit" Style="{StaticResource FieldLabelStyle}"/>
                                 <TextBox x:Name="SourceRefBox" PlaceholderText="如 lineage-21.0"/>
                             </StackPanel>
                             <StackPanel>
-                                <TextBlock Text="仓库访问方式" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="仓库访问方式" Style="{StaticResource FieldLabelStyle}"/>
                                 <ComboBox x:Name="SourceAccessBox" SelectedIndex="0">
                                     <ComboBoxItem Content="公开 HTTPS Git" Tag="public_https"/>
                                     <ComboBoxItem Content="私有 HTTPS Git" Tag="private_https"/>
@@ -412,15 +443,15 @@
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel>
-                                <TextBlock Text="工具链 / manifest 月份" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="工具链 / manifest 月份" Style="{StaticResource FieldLabelStyle}"/>
                                 <TextBox x:Name="SourceCommitBox" PlaceholderText="如 2024-11，留空=最新"/>
                             </StackPanel>
                             <StackPanel>
-                                <TextBlock Text="设备名称或代号（可选）" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="设备名称或代号（可选）" Style="{StaticResource FieldLabelStyle}"/>
                                 <TextBox x:Name="SourceDeviceLabelBox" PlaceholderText="如 sheng"/>
                             </StackPanel>
                             <StackPanel>
-                                <TextBlock Text="有序 defconfig 列表" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="有序 defconfig 列表" Style="{StaticResource FieldLabelStyle}"/>
                                 <TextBox x:Name="SourceDefconfigsBox" TextWrapping="Wrap"
                                          MaxHeight="80" Text="gki_defconfig" PlaceholderText="gki_defconfig（每行一个，第一个必须是 gki_defconfig）"/>
                             </StackPanel>
@@ -431,7 +462,7 @@
                             <TextBlock Text="OnePlus 设备配置" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,4"/>
                             <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,0,0,6">
                                 <StackPanel>
-                                    <TextBlock Text="CPU/SoC" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="CPU/SoC" Style="{StaticResource FieldLabelStyle}"/>
                                     <ComboBox x:Name="OpCpuBox" Width="120" SelectedIndex="5">
                                         <ComboBoxItem Content="sm8850" Tag="sm8850"/>
                                         <ComboBoxItem Content="sm8750" Tag="sm8750"/>
@@ -450,7 +481,7 @@
                                     </ComboBox>
                                 </StackPanel>
                                 <StackPanel>
-                                    <TextBlock Text="内核版本" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="内核版本" Style="{StaticResource FieldLabelStyle}"/>
                                     <ComboBox x:Name="OpKernelBox" Width="80" SelectedIndex="2">
                                         <ComboBoxItem Content="5.10" Tag="5.10"/>
                                         <ComboBoxItem Content="5.15" Tag="5.15"/>
@@ -460,7 +491,7 @@
                                     </ComboBox>
                                 </StackPanel>
                                 <StackPanel>
-                                    <TextBlock Text="Android" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="Android" Style="{StaticResource FieldLabelStyle}"/>
                                     <ComboBox x:Name="OpAndroidBox" Width="100" SelectedIndex="2">
                                         <ComboBoxItem Content="android12" Tag="android12"/>
                                         <ComboBoxItem Content="android13" Tag="android13"/>
@@ -471,7 +502,7 @@
                                 </StackPanel>
                             </StackPanel>
                             <StackPanel>
-                                <TextBlock Text="设备清单 (device_manifest)" Style="{StaticResource Fl}"/>
+                                <TextBlock Text="设备清单 (device_manifest)" Style="{StaticResource FieldLabelStyle}"/>
                                 <ComboBox x:Name="OpDeviceBox" Width="200" SelectedIndex="11">
                                     <ComboBoxItem Content="oneplus_15" Tag="oneplus_15"/>
                                     <ComboBoxItem Content="oneplus_15t" Tag="oneplus_15t"/>
@@ -511,7 +542,7 @@
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,4,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="KSU 变体" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="KSU 变体" Style="{StaticResource FieldLabelStyle}"/>
                                     <ComboBox x:Name="OpKsuBox" Width="130" SelectedIndex="1">
                                         <ComboBoxItem Content="Official" Tag="Official"/>
                                         <ComboBoxItem Content="SukiSU" Tag="SukiSU"/>
@@ -520,35 +551,35 @@
                                     </ComboBox>
                                 </StackPanel>
                             </StackPanel>
-                            <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,6,0,0">
+                            <StackPanel Spacing="8" Margin="0,6,0,0">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="启用 SUSFS" VerticalAlignment="Center" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="启用 SUSFS" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
                                     <ToggleSwitch x:Name="OpSusfsToggle" IsOn="False" Toggled="OnOpToggleChanged"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="启用 KPM" VerticalAlignment="Center" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="启用 KPM" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
                                     <ToggleSwitch x:Name="OpKpmToggle" IsOn="False" Toggled="OnOpToggleChanged"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="LZ4KD" VerticalAlignment="Center" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="LZ4KD" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
                                     <ToggleSwitch x:Name="OpLz4kdToggle" IsOn="False" Toggled="OnOpToggleChanged"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="BBG" VerticalAlignment="Center" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="BBG" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
                                     <ToggleSwitch x:Name="OpBbgToggle" IsOn="True" Toggled="OnOpToggleChanged"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="BBR" VerticalAlignment="Center" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="BBR" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
                                     <ToggleSwitch x:Name="OpBbrToggle" IsOn="False" Toggled="OnOpToggleChanged"/>
                                 </StackPanel>
                             </StackPanel>
-                            <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,4,0,0">
+                            <StackPanel Spacing="8" Margin="0,4,0,0">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="MTK Proxy 优化" VerticalAlignment="Center" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="MTK Proxy 优化" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
                                     <ToggleSwitch x:Name="OpProxyToggle" IsOn="True" Toggled="OnOpToggleChanged"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="Unicode Bypass" VerticalAlignment="Center" Style="{StaticResource Fl}"/>
+                                    <TextBlock Text="Unicode Bypass" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
                                     <ToggleSwitch x:Name="OpUnicodeToggle" IsOn="False" Toggled="OnOpToggleChanged"/>
                                 </StackPanel>
                             </StackPanel>
@@ -556,18 +587,30 @@
                     </StackPanel>
                 </Border>
 
+                    </StackPanel>
+                </ScrollViewer>
+            </PivotItem>
+
+            <PivotItem Header="构建运行" Margin="0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
+                              HorizontalScrollBarVisibility="Disabled" ZoomMode="Disabled">
+                    <StackPanel Padding="0,0,12,0">
+
                 <!-- ③ 运行 -->
                 <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
+
                     <StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,0,4">
-                            <TextBlock Text="③ 构建运行" Style="{StaticResource Sh}" VerticalAlignment="Center"/>
-                            <Button x:Name="RefreshBtn" Content="刷新运行" Click="OnRefreshRuns"/>
-                            <Button x:Name="LoadDetailBtn" Content="加载详情" Click="OnLoadRunDetail" FontSize="11"/>
-                            <Button Content="打开网页日志" Click="OnOpenWebLog" FontSize="11"/>
-                            <Button Content="打开本地日志" Click="OnOpenLocalLog" FontSize="11"/>
-                            <TextBlock x:Name="PollText" FontSize="12" VerticalAlignment="Center"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text=""/>
-                        </StackPanel>
+                        <Grid ColumnSpacing="8" RowSpacing="8" Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <TextBlock Text="③ 构建运行" Grid.ColumnSpan="2" Style="{StaticResource SectionHeaderTextStyle}" VerticalAlignment="Center"/>
+                            <Button x:Name="RefreshBtn" Grid.Row="1" Content="刷新运行" Style="{StaticResource ToolButtonStyle}" Click="OnRefreshRuns"/>
+                            <Button x:Name="LoadDetailBtn" Grid.Row="1" Grid.Column="1" Content="加载详情" Style="{StaticResource ToolButtonStyle}" Click="OnLoadRunDetail"/>
+                            <Button Grid.Row="2" Content="打开网页日志" Style="{StaticResource ToolButtonStyle}" Click="OnOpenWebLog"/>
+                            <Button Grid.Row="2" Grid.Column="1" Content="打开本地日志" Style="{StaticResource ToolButtonStyle}" Click="OnOpenLocalLog"/>
+                            <TextBlock x:Name="PollText" Grid.Row="3" Grid.ColumnSpan="2" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text=""/>
+                        </Grid>
                         <Grid Margin="0,0,0,8" x:Name="BuildProgressGrid" Visibility="Collapsed">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -578,7 +621,7 @@
                                        VerticalAlignment="Center" Margin="0,0,8,0"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="步骤"/>
                             <ProgressBar x:Name="BuildProgress" Grid.Column="1" Minimum="0" Maximum="100"
-                                         Height="4" VerticalAlignment="Center"/>
+                                         Style="{StaticResource SlimProgressStyle}" VerticalAlignment="Center"/>
                             <TextBlock x:Name="BuildProgressText" Grid.Column="2" FontSize="11"
                                        VerticalAlignment="Center" Margin="8,0,0,0"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0%"/>
@@ -626,14 +669,14 @@
                                             <StackPanel Orientation="Horizontal" Spacing="6">
                                                 <Border CornerRadius="4" Padding="6,2"
                                                         Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                                    <TextBlock Text="{Binding Status}" FontSize="10"/>
+                                                    <TextBlock Text="{Binding Status}" FontSize="11"/>
                                                 </Border>
                                                 <Border CornerRadius="4" Padding="6,2"
                                                         Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                                    <TextBlock Text="{Binding Conclusion}" FontSize="10"/>
+                                                    <TextBlock Text="{Binding Conclusion}" FontSize="11"/>
                                                 </Border>
                                                 <TextBlock Text="{Binding CreatedAt, Converter={StaticResource RunDateConverter}}"
-                                                           FontSize="10" VerticalAlignment="Center"
+                                                           FontSize="11" VerticalAlignment="Center"
                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                                             </StackPanel>
                                         </StackPanel>
@@ -641,6 +684,10 @@
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
+<TextBlock x:Name="RunsEmptyText" Grid.Column="0" Visibility="Collapsed" FontSize="12"
+                               Margin="12,10,0,0" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               Text="暂无进行中的构建——点「刷新运行」或提交一个新构建"/>
 <ScrollViewer Grid.Column="1" x:Name="StepsScroll" MaxHeight="240" Margin="8,0,0,0"
                             Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
                             VerticalScrollMode="Auto" HorizontalScrollMode="Disabled"
@@ -651,16 +698,75 @@
                     </StackPanel>
                 </Border>
 
+                    </StackPanel>
+                </ScrollViewer>
+            </PivotItem>
+
+            <PivotItem Header="构建产物" Margin="0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
+                              HorizontalScrollBarVisibility="Disabled" ZoomMode="Disabled">
+                    <StackPanel Padding="0,0,12,0">
+
                 <!-- ④ 产物 -->
                 <Border Style="{StaticResource SectionCardStyle}">
                     <StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,0,8">
-                            <TextBlock Text="④ 构建产物" Style="{StaticResource Sh}" VerticalAlignment="Center"/>
-                            <Button x:Name="LoadArtBtn" Content="加载产物" Click="OnLoadArtifacts"/>
-                            <Button x:Name="DownloadArtBtn" Content="下载选中产物" Click="OnDownloadArtifact" IsEnabled="False"/>
-                            <Button x:Name="OpenDirBtn" Content="打开产物目录" Click="OnOpenDir" IsEnabled="False"/>
-                        </StackPanel>
-                        <ProgressBar x:Name="DlProgress" Minimum="0" Maximum="100" Height="6" Visibility="Collapsed"/>
+                        <Grid ColumnSpacing="8" RowSpacing="8" Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <TextBlock Text="④ 构建产物" Style="{StaticResource SectionHeaderTextStyle}" VerticalAlignment="Center"/>
+                            <Button x:Name="LoadArtBtn" Grid.Column="1" Content="加载产物" Style="{StaticResource ToolButtonStyle}" Click="OnLoadArtifacts"/>
+                            <Button x:Name="DownloadArtBtn" Grid.Row="1" Content="下载选中产物" Style="{StaticResource ToolButtonStyle}" Click="OnDownloadArtifact" IsEnabled="False"/>
+                            <Button x:Name="OpenDirBtn" Grid.Row="1" Grid.Column="1" Content="打开产物目录" Style="{StaticResource ToolButtonStyle}" Click="OnOpenDir" IsEnabled="False"/>
+                            <Button Grid.Row="2" Grid.ColumnSpan="2" Content="打开网页日志（失败排错）" Style="{StaticResource ToolButtonStyle}" Click="OnOpenArtifactWebLog"/>
+                        </Grid>
+                        <!-- 已完成的构建：产物从这里选（构建运行页只管进行中的） -->
+                        <ListView x:Name="ArtifactRunsList" SelectionMode="Single" MaxHeight="150" Margin="0,0,0,8"
+                                  Background="Transparent" BorderThickness="0"
+                                  SelectionChanged="OnArtifactRunSelected">
+                            <ListView.ItemContainerStyle>
+                                <Style TargetType="ListViewItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="Padding" Value="0"/>
+                                    <Setter Property="Margin" Value="0,0,0,6"/>
+                                    <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                                    <Setter Property="CornerRadius" Value="8"/>
+                                </Style>
+                            </ListView.ItemContainerStyle>
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Padding="12,10" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Width="32" Height="32" CornerRadius="16" VerticalAlignment="Center">
+                                            <Border.Background>
+                                                <SolidColorBrush Color="{Binding Converter={StaticResource RunStatusColorConverter}}"/>
+                                            </Border.Background>
+                                            <TextBlock Text="{Binding Converter={StaticResource RunStatusIconConverter}}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="14"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="4">
+                                            <TextBlock Text="{Binding DisplayTitle}" FontWeight="SemiBold" FontSize="13"
+                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Border CornerRadius="4" Padding="6,2"
+                                                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                    <TextBlock Text="{Binding Conclusion}" FontSize="11"/>
+                                                </Border>
+                                                <TextBlock Text="{Binding CreatedAt, Converter={StaticResource RunDateConverter}}"
+                                                           FontSize="11" VerticalAlignment="Center"
+                                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <TextBlock x:Name="ArtRunsEmptyText" Visibility="Collapsed" FontSize="12" Margin="0,0,0,8"
+                                   TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="暂无已完成的构建——构建成功/失败后会出现在这里"/>
+                        <ProgressBar x:Name="DlProgress" Minimum="0" Maximum="100" Style="{StaticResource SlimProgressStyle}" Visibility="Collapsed"/>
                         <TextBlock x:Name="DlProgressText" FontSize="12" Margin="0,4,0,0" Visibility="Collapsed"
                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                         <Grid Margin="0,8,0,0">
@@ -673,7 +779,7 @@
                                       SelectionChanged="OnArtifactSelected">
                                 <ListView.ItemTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding}" FontFamily="Cascadia Mono,Consolas" FontSize="11"
+                                        <TextBlock Text="{Binding}" FontFamily="{StaticResource MonoFont}" FontSize="11"
                                                    TextTrimming="CharacterEllipsis"/>
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
@@ -683,16 +789,18 @@
                                       SelectionChanged="OnFilesSelected">
                                 <ListView.ItemTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding}" FontFamily="Cascadia Mono,Consolas" FontSize="11"
+                                        <TextBlock Text="{Binding}" FontFamily="{StaticResource MonoFont}" FontSize="11"
                                                    TextTrimming="CharacterEllipsis"/>
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
                         </Grid>
-                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,10,0,0">
-                            <Button x:Name="FlashBootBtn" Content="fastboot 刷入选中 boot 镜像" Click="OnFlashBoot" IsEnabled="False"/>
-                            <Button x:Name="SendPatchBtn" Content="发送到 Root 专区（AK3 zip / boot 镜像）" Click="OnSendToPatch" IsEnabled="False"/>
-                            <TextBlock FontSize="12" VerticalAlignment="Center"
+                        <StackPanel Spacing="8" Margin="0,10,0,0">
+                            <Button x:Name="FlashBootBtn" Content="fastboot 刷入选中 boot 镜像" Click="OnFlashBoot" IsEnabled="False"
+                                    Style="{StaticResource AccentButtonStyle}" MinHeight="34"/>
+                            <Button x:Name="SendPatchBtn" Content="发送到 Root 专区（AK3 zip / boot 镜像）" Click="OnSendToPatch" IsEnabled="False"
+                                    Style="{StaticResource ToolButtonStyle}" MinHeight="34"/>
+                            <TextBlock FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                         Text="选中 .img（boot）可刷入；.img 或 AK3 zip 可送 Root 专区"/>
                         </StackPanel>
@@ -710,6 +818,24 @@
                 </Border>
             </StackPanel>
         </ScrollViewer>
+            </PivotItem>
+        </Pivot>
+
+        <Border Grid.Row="2" x:Name="BuildBar" Style="{StaticResource SectionCardStyle}" Margin="0,12,0,0" Padding="16,6">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="2">
+                    <TextBlock Text="提交当前模式的构建配置" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="BuildStatus" FontSize="12" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </StackPanel>
+                <Button x:Name="BuildBtn" Grid.Column="1" Content="触发构建" VerticalAlignment="Center"
+                        Style="{StaticResource AccentButtonStyle}" MinWidth="120" Padding="12,4" Click="OnBuild"/>
+            </Grid>
+        </Border>
 
     </Grid>
 </Page>

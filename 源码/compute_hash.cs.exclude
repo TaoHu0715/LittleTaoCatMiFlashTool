@@ -1,0 +1,15 @@
+using System.Security.Cryptography;
+using System.Text;
+
+var password = "Hutao0715.";
+var hash = SHA256.HashData(Encoding.UTF8.GetBytes(password));
+Console.WriteLine("SHA256: " + Convert.ToHexString(hash));
+Console.WriteLine("\nSplit into 4 parts (8 bytes each) with XOR obfuscation:");
+var keys = new byte[] { 0x42, 0x9F, 0x1D, 0x5C };
+for (int p = 0; p < 4; p++)
+{
+    var segment = new byte[8];
+    Array.Copy(hash, p * 8, segment, 0, 8);
+    for (int i = 0; i < segment.Length; i++) segment[i] ^= keys[p];
+    Console.WriteLine($"_p{p + 1} = new byte[] {{ {string.Join(", ", segment.Select(b => $"0x{b:X2}"))} }}  // XOR 0x{keys[p]:X2}");
+}

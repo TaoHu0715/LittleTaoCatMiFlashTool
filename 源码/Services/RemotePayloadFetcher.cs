@@ -18,10 +18,10 @@ public static class RemotePayloadFetcher
         return !path.EndsWith(".tgz") && !path.EndsWith(".tar.gz") && !path.EndsWith(".gz");
     }
 
-    private sealed record Opened(IRandomAccessSource Source, PayloadIndex Index);
+    internal sealed record Opened(IRandomAccessSource Source, PayloadIndex Index);
 
     /// <returns>Opened 非 null 时可继续；null 时看 DefinitiveNoPayload 判断是否值得回退整包。</returns>
-    private static async Task<(Opened? Opened, bool DefinitiveNoPayload)> OpenAsync(
+    internal static async Task<(Opened? Opened, bool DefinitiveNoPayload)> OpenAsync(
         string url, Action<string> log, CancellationToken ct)
     {
         var raw = await HttpRangeSource.OpenAsync(url, log, ct);
@@ -130,13 +130,23 @@ public static class RemotePayloadFetcher
         if (opened is null) return null;
         using var src = opened.Source;
 
+        return await TryMaterializeAsync(opened.Source, opened.Index, url, cacheDir, selected, log, progress, ct);
+    }
+
+    /// <summary>使用已打开并缓存的远端 payload，避免重新建立 Range 连接和重复读取清单。</summary>
+    public static async Task<string?> TryMaterializeAsync(IRandomAccessSource source, PayloadIndex index,
+        string sourceUrl, string cacheDir, IReadOnlyList<string> selected,
+        Action<string> log, Action<int>? progress, CancellationToken ct)
+    {
+        var url = sourceUrl;
+
         var dir = Path.Combine(cacheDir, "remote_" + ShortHash(url));
         Directory.CreateDirectory(dir);
         var payloadPath = Path.Combine(dir, "payload.bin");
         var rangesPath = payloadPath + ".ranges.json";
         try { File.WriteAllText(Path.Combine(dir, "source.txt"), url); } catch { }
 
-        var ok = await SparsePayloadWriter.EnsureAsync(src, opened.Index, selected, payloadPath, rangesPath, log, progress, ct);
+        var ok = await SparsePayloadWriter.EnsureAsync(source, index, selected, payloadPath, rangesPath, log, progress, ct);
         return ok ? payloadPath : null;
     }
 

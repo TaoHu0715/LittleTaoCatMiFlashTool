@@ -30,7 +30,8 @@ public enum DownloadPriority
 public sealed class DownloadTask : INotifyPropertyChanged
 {
     public string Url { get; }
-    public string FileName { get; private set; }
+    // internal set：DownloadManager.Add 做"同输出路径去重"时给新任务改名（防互删），其余改名仍走本类
+    public string FileName { get; internal set; }
     public string OutDir { get; }
     public string DestPath => Path.Combine(OutDir, FileName);
 
@@ -95,6 +96,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
             _priority = value;
             OnProp();
             OnProp(nameof(PriorityText));
+            OnProp(nameof(HasPriorityTag));
         }
     }
 
@@ -105,6 +107,9 @@ public sealed class DownloadTask : INotifyPropertyChanged
         DownloadPriority.Low => "低",
         _ => "普通"
     };
+
+    /// <summary>是否显示优先级徽标（普通级不显示，避免视觉噪音）</summary>
+    public bool HasPriorityTag => Priority != DownloadPriority.Normal;
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnProp([CallerMemberName] string? n = null)
@@ -197,9 +202,9 @@ public sealed class DownloadTask : INotifyPropertyChanged
         }
     }
 
-    /// <summary>暂停/继续按钮图标：暂停类状态显示"继续"▶，否则显示"暂停"⏸。</summary>
+    /// <summary>暂停/继续按钮图标：暂停类状态显示"继续"▶，暂停收尾中保持"暂停"⏸（点了也不会响应）。</summary>
     public string PauseResumeGlyph =>
-        State is TaskState.Paused or TaskState.Failed or TaskState.Added ? "\uE768" : "\uE769";
+        !IsPausing && State is TaskState.Paused or TaskState.Failed or TaskState.Added ? "\uE768" : "\uE769";
 
     /// <summary>恢复任务时设置已下载进度（跨重启显示）。</summary>
     public void SetRestoredProgress(long downloaded, long total)
@@ -213,7 +218,8 @@ public sealed class DownloadTask : INotifyPropertyChanged
         OnProp(nameof(Progress));
         OnProp(nameof(State));
         OnProp(nameof(PauseResumeGlyph));
-        Detail = total > 0 ? $"{Fmt(downloaded)} / {Fmt(total)}" : Fmt(downloaded);
+        Detail = (total > 0 ? $"{Fmt(downloaded)} / {Fmt(total)}" : Fmt(downloaded))
+            + (total > 0 && downloaded > total ? " ⚠ 已超出总长（数据异常）" : "");
     }
 
     /// <summary>任务状态（列表筛选 / 徽章）。</summary>
@@ -257,7 +263,8 @@ public sealed class DownloadTask : INotifyPropertyChanged
             {
                 return $"{Progress:0}%";
             }
-            return s == "等待中" ? "排队中" : s;
+            // 统一叫法：一处状态一个词（此前「等待中」在徽章上又显示成「排队中」，同一状态两个名字）
+            return s;
         }
     }
 
@@ -341,7 +348,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
     private void SetServerFileName(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return;
-        _queue.TryEnqueue(() =>
+        RunOnUi(() =>
         {
             if (string.Equals(FileName, name, StringComparison.OrdinalIgnoreCase)) return;
             FileName = name;
@@ -353,19 +360,89 @@ public sealed class DownloadTask : INotifyPropertyChanged
     }
 
     /// <summary>加入队列继续下载（暂停后/失败后）。</summary>
-    public void Resume() => DownloadManager.Enqueue(this);
+    public void Resume()
+    {
+        // 暂停收尾期间引擎还在停段/存断点，此时入队会被引擎静默跳过、任务卡死在「等待中」——
+        // 把「继续」挂起，收尾完成后自动执行
+        if (IsPausing) { _resumeRequested = true; return; }
+        DownloadManager.Enqueue(this);
+    }
+
+    private bool _pausing;
+    /// <summary>暂停收尾中（引擎停段/保存断点）。期间暂停/继续按钮不响应点击。</summary>
+    public bool IsPausing
+    {
+        get => _pausing;
+        private set
+        {
+            if (_pausing == value) return;
+            _pausing = value;
+            OnProp();
+            OnProp(nameof(PauseResumeGlyph));
+        }
+    }
+
+    private bool _resumeRequested;
+
+    /// <summary>兜底置为失败：引擎在未发任何结束事件的情况下终止（如首探失败、异常逃逸），
+    /// 否则任务永远停在「等待中」无法收敛。仅当当前状态仍未收敛时生效，不覆盖已填的 Detail。
+    /// 幂等：重复调用不会重复入队 OnTaskEnded。</summary>
+    public void MarkFailed(string? reason)
+    {
+        RunOnUi(() =>
+        {
+            // 已收到引擎结束事件（已完成/失败/暂停）就不动了
+            var s = Status;
+            if (s.StartsWith("已完成", StringComparison.Ordinal) ||
+                s.StartsWith("失败", StringComparison.Ordinal) ||
+                s.Contains("暂停", StringComparison.Ordinal)) return;
+
+            Status = "失败";
+            if (string.IsNullOrWhiteSpace(Detail))
+                Detail = string.IsNullOrWhiteSpace(reason) ? "下载异常终止" : reason;
+            IsRunning = false;
+            IsPausing = false;
+            Speed = "";
+            DownloadManager.SaveTasks();
+            DownloadManager.OnTaskEnded(this);
+        });
+    }
 
     /// <summary>暂停（保留断点，可续传）。</summary>
     public void Pause()
     {
-        Job?.Pause();
-        Status = "暂停中…";
-        IsRunning = false;
+        // 先出队：排队中的任务点暂停后若还留在队列里，Shake 轮到它会照常启动，暂停被覆盖
+        DownloadManager.OnTaskPaused(this);
+        if (Job is { IsDownloadActive: true })
+        {
+            // 引擎真在跑：进入收尾态，等 Canceled 事件落断点后转「已暂停」
+            Job.Pause();
+            IsPausing = true;
+            Status = "暂停中…";
+            IsRunning = false;
+        }
+        else
+        {
+            // 引擎没在跑（排队中/本来已停）：没有收尾事件会来，直接置已暂停，
+            // 否则 IsPausing 永远不清、后续「继续」被永久挂起
+            Job?.Pause();
+            IsPausing = false;
+            Status = "已暂停";
+            IsRunning = false;
+        }
     }
 
-    /// <summary>删除未完成的不完整文件（.dl-*.abdm.part）。</summary>
+    /// <summary>删除未完成的不完整文件（.dl-*.abdm.part）。
+    /// 优先用引擎精确构造的 IncompleteFile 路径（含真实 id，超长名截断也不漏）；
+    /// 无 Job 时退回按 FileName 通配。</summary>
     public void DeleteParts()
     {
+        var exact = Job?.GetIncompleteFilePath();
+        if (exact is not null)
+        {
+            try { File.Delete(exact); } catch { }
+            return;
+        }
         if (Directory.Exists(OutDir))
         {
             foreach (var f in Directory.GetFiles(OutDir, FileName + ".dl-*"))
@@ -375,13 +452,38 @@ public sealed class DownloadTask : INotifyPropertyChanged
         }
     }
 
-    /// <summary>打开所在文件夹。</summary>
+    /// <summary>已停稳后清理：删断点状态文件 .abdm-part-{id}.json + 不完整文件。
+    /// 由 Remove 在引擎 StatusChanged 收到暂停/失败（写句柄已释放）后调用，避免删到被占用的文件。</summary>
+    public void DeleteIncomplete()
+    {
+        DeleteParts();
+        if (Job is not null && OutDir.Length > 0)
+        {
+            try { File.Delete(Path.Combine(OutDir, $".abdm-part-{Job.DownloadItem.Id}.json")); } catch { }
+        }
+    }
+
+    /// <summary>删除已下载完成的成品文件（DestPath）。删任务时一并清掉，文件不存在时静默跳过。</summary>
+    public void DeleteDownloadedFile()
+    {
+        try
+        {
+            if (DestPath.Length > 0 && File.Exists(DestPath)) File.Delete(DestPath);
+        }
+        catch { }
+    }
+
+    /// <summary>打开所在文件夹。目录不存在时给出可见反馈（原样静默 return 会让用户以为程序坏了）。</summary>
     public void OpenFolder()
     {
         var dir = OutDir.Length > 0 ? OutDir : TaoCatPaths.DownloadRoot();
         if (Directory.Exists(dir))
         {
-            System.Diagnostics.Process.Start("explorer.exe", $"\"{dir}\"");
+            try { System.Diagnostics.Process.Start("explorer.exe", $"\"{dir}\""); } catch { }
+        }
+        else
+        {
+            try { MainWindow.GlobalLogs?.Log("warn", $"[!] 文件夹不存在，可能已被移动或删除: {dir}"); } catch { }
         }
     }
 
@@ -507,37 +609,39 @@ public sealed class DownloadTask : INotifyPropertyChanged
         }
     }
 
+    /// <summary>写下载历史（由 DownloadManager.HandleTaskCompletedAsync 在校验结论落定后调用，
+    /// Finished 分支不再过早写——那时 Hash/HashStatus 还是空的）。
+    /// 挂到 UI 队列末尾执行：校验的 FileHash/HashStatus 同样经 RunOnUi 排队落地，
+    /// 同一队列先进先出，保证 AddToHistory 读到的 Hash/校验结论已就位。</summary>
+    public void AddToHistoryAfterVerify() => RunOnUi(() => DownloadManager.AddToHistory(this));
+
     /// <summary>是否设置了期望哈希值（决定校验结果要不要报「不匹配」）。</summary>
     public bool HasExpectedHash => !string.IsNullOrWhiteSpace(ExpectedHash);
 
-    /// <summary>设置期望的哈希值（从外部粘贴）</summary>
-    public void SetExpectedHash(string hash)
+    /// <summary>设置期望的哈希值（从外部粘贴）。长度对不上任何已知算法时拒绝设置：
+    /// 之前会带着错误长度静默沿用 MD5，校验永远「失败」且用户不知道为什么。</summary>
+    public bool SetExpectedHash(string hash)
     {
         hash = hash?.Trim() ?? "";
-        // 自动检测算法
-        if (hash.Length == 32 && hash.All("0123456789abcdefABCDEF".Contains))
+        if (hash.Length == 0) { ExpectedHash = ""; return true; }
+        var isHex = hash.All("0123456789abcdefABCDEF".Contains);
+        if (isHex && hash.Length == 32) _hashAlgorithm = HashAlgorithmName.MD5;
+        else if (isHex && hash.Length == 64) _hashAlgorithm = HashAlgorithmName.SHA256;
+        else if (isHex && hash.Length == 40) _hashAlgorithm = HashAlgorithmName.SHA1;
+        else if (isHex && hash.Length == 128) _hashAlgorithm = HashAlgorithmName.SHA512;
+        else
         {
-            _hashAlgorithm = HashAlgorithmName.MD5;
-        }
-        else if (hash.Length == 64 && hash.All("0123456789abcdefABCDEF".Contains))
-        {
-            _hashAlgorithm = HashAlgorithmName.SHA256;
-        }
-        else if (hash.Length == 40 && hash.All("0123456789abcdefABCDEF".Contains))
-        {
-            _hashAlgorithm = HashAlgorithmName.SHA1;
-        }
-        else if (hash.Length == 128 && hash.All("0123456789abcdefABCDEF".Contains))
-        {
-            _hashAlgorithm = HashAlgorithmName.SHA512;
+            RunOnUi(() => HashStatus = $"哈希格式无法识别（长度 {hash.Length}，应为 32/40/64/128 位十六进制）");
+            return false;
         }
         ExpectedHash = hash;
+        return true;
     }
     #endregion
 
     private void OnProgress(DownloadProgress u)
     {
-        _queue.TryEnqueue(() =>
+        RunOnUi(() =>
         {
             if (u.Percent >= 0)
             {
@@ -556,30 +660,72 @@ public sealed class DownloadTask : INotifyPropertyChanged
             var detail = u.EtaSec > 0 && u.Speed > 0
                 ? $"{done} / {total} · 剩余 {TimeSpan.FromSeconds(u.EtaSec):hh\\:mm\\:ss}"
                 : $"{done} / {total}";
+            // 已下载超出总长 = 布局/断点异常（进度条会被钳到 100% 掩盖，这里显式提示）
+            if (u.TotalLength > 0 && u.DownloadedBytes > u.TotalLength)
+                detail += " ⚠ 已超出总长（数据异常）";
             if (Detail != detail) Detail = detail;
             UpdateParts();
         });
     }
 
-    /// <summary>把引擎分段快照同步到 UI（供展开查看每段进度）。有变化的段才发通知。</summary>
+    /// <summary>把引擎分段快照同步到 UI（供展开查看每段进度）。有变化的段才发通知；结构变化走增量 diff，不整体 Clear 重建。</summary>
     private void UpdateParts()
     {
         if (Job is null) return;
         var jobParts = Job.GetParts();
-        if (Parts.Count != jobParts.Count)
+
+        // 快路径：结构一致（段只增不减、按 From 排序），按下标原地更新值
+        var structural = Parts.Count != jobParts.Count;
+        if (!structural)
         {
-            Parts.Clear();
-            foreach (var p in jobParts)
-                Parts.Add(new PartInfo { From = p.From, To = p.To, Current = p.Current });
+            for (var i = 0; i < jobParts.Count; i++)
+            {
+                if (Parts[i].From != jobParts[i].From) { structural = true; break; }
+            }
         }
-        else
+        if (!structural)
         {
             for (var i = 0; i < jobParts.Count; i++)
             {
                 var p = Parts[i];
                 var src = jobParts[i];
                 if (p.From == src.From && p.To == src.To && p.Current == src.Current) continue;
-                p.From = src.From;
+                p.To = src.To;
+                p.Current = src.Current;
+                p.Refresh();
+            }
+            return;
+        }
+
+        // 结构变化（动态拆分插入新段等）：按 From 增量同步——只删/插真正变化的段，避免 Clear() 全量重建
+        // （全量重建会让分段面板整体重排，与嵌套虚拟化叠加会触发 LayoutCycle）
+        for (var i = Parts.Count - 1; i >= 0; i--)
+        {
+            var from = Parts[i].From;
+            var exists = false;
+            for (var k = 0; k < jobParts.Count; k++)
+            {
+                if (jobParts[k].From == from) { exists = true; break; }
+            }
+            if (!exists) Parts.RemoveAt(i);
+        }
+        for (var j = 0; j < jobParts.Count; j++)
+        {
+            var src = jobParts[j];
+            var idx = -1;
+            for (var k = 0; k < Parts.Count; k++)
+            {
+                if (Parts[k].From == src.From) { idx = k; break; }
+            }
+            if (idx < 0)
+            {
+                Parts.Insert(Math.Min(j, Parts.Count),
+                    new PartInfo { From = src.From, To = src.To, Current = src.Current });
+            }
+            else
+            {
+                var p = Parts[idx];
+                if (p.To == src.To && p.Current == src.Current) continue;
                 p.To = src.To;
                 p.Current = src.Current;
                 p.Refresh();
@@ -589,7 +735,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
 
     private void OnStatusChanged(DownloadJobStatus s)
     {
-        _queue.TryEnqueue(() =>
+        RunOnUi(() =>
         {
             switch (s)
             {
@@ -599,9 +745,11 @@ public sealed class DownloadTask : INotifyPropertyChanged
                     Speed = "";
                     Detail = $"已保存到 {DestPath}";
                     IsRunning = false;
+                    IsPausing = false;
                     DownloadManager.SaveTasks();
+                    // 历史记录不在此处写：此刻 VerifyFileAsync 还没跑完，写进去 Hash/校验结论全是空。
+                    // 改由 DownloadManager.HandleTaskCompletedAsync 在校验结论落定后调 AddToHistoryAfterVerify()
                     DownloadManager.OnTaskCompleted(this);
-                    DownloadManager.AddToHistory(this);
                     DownloadManager.OnTaskEnded(this);
                     break;
 
@@ -610,11 +758,19 @@ public sealed class DownloadTask : INotifyPropertyChanged
                     {
                         Status = "已暂停";
                         Detail = _downloadedBytes > 0 ? $"{Fmt(_downloadedBytes)} · 断点已保留，可续传" : "";
+                        IsPausing = false;
+                        // 暂停收尾期间用户点过「继续」：现在断点保存完了，自动接着下
+                        if (_resumeRequested)
+                        {
+                            _resumeRequested = false;
+                            Resume();
+                        }
                     }
                     else
                     {
                         Status = "失败";
                         Detail = Job?.LastError ?? c.Error.Message;
+                        IsPausing = false;
                     }
                     Speed = "";
                     IsRunning = false;
@@ -682,11 +838,22 @@ public sealed class PartInfo : INotifyPropertyChanged
     public long From { get; set; }
     public long? To { get; set; }
     public long Current { get; set; }
-    public long Length => (To ?? 0) - From + 1;
+    // 盲段（To 未知）总长不可知：返回 -1 而不是 (0-From+1)（From>0 时是负数、From=0 时是假 1）
+    public long Length => To is null ? -1 : To.Value - From + 1;
     public long Downloaded => Current - From;
-    public double Percent => Length > 0 ? Math.Clamp(Downloaded * 100.0 / Length, 0, 100) : 0;
+    // 盲段（To 未知）总长算不准，除出来是假 100%（"1.2 GB / 1 B" 也显示满进度）——未知且未完成先返回 0
+    public double Percent => To is null ? 0
+        : Length > 0 ? Math.Clamp(Downloaded * 100.0 / Length, 0, 100) : 0;
     public bool IsCompleted => To.HasValue && Current >= To.Value + 1;
-    public string Label => To.HasValue ? $"{From}–{To}" : $"{From}–?";
+    private static string Fmt(long b) => b >= 1 << 30 ? $"{b / 1073741824.0:0.##} GB"
+        : b >= 1 << 20 ? $"{b / 1048576.0:0.#} MB"
+        : b >= 1024 ? $"{b / 1024.0:0} KB" : $"{b} B";
+
+    /// <summary>人类可读标签（原样是字节区间 "0–104857600"，对用户无意义）。
+    /// 盲段没有分母，只显示已下载量，不再拼 "1.2 GB / -1023 B"。</summary>
+    public string Label => IsCompleted ? "已完成"
+        : To is null ? $"{Fmt(Downloaded)} / -"
+        : $"{Fmt(Downloaded)} / {Fmt(Length)}";
     public string PercentText => $"{Percent:0}%";
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -698,5 +865,6 @@ public sealed class PartInfo : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Percent)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsCompleted)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PercentText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Label)));
     }
 }

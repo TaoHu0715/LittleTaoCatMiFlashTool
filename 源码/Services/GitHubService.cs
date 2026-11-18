@@ -1,4 +1,5 @@
 ﻿using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Authentication;
@@ -119,62 +120,335 @@ public sealed class GhModuleConf
 
 public static class GitHubService
 {
-    // 直连 GitHub（禁用系统代理）：实测系统代理 127.0.0.1:10808 的 SSL 隧道已坏，
-    // 而 UseProxy=false 直连 github.com 正常（404/200）。交给系统默认代理会连不上。
-    private static readonly HttpClient _http = CreateDirectHttpClient();
-    private static readonly HttpClient _httpDeviceFlow = CreateDirectHttpClient();
-    private static readonly HttpClient _httpWithProxy = CreateProxyHttpClient();
+    // ==================== 网络路由 ====================
+    // 界面上的「代理 / 忽略证书」必须是真的，所以这里统一三条事实并保证一致：
+    //   1. 代理路线 = 自定义代理（用户显式填写）优先，未填则用系统代理
+    //   2. 直连路线 = 永不走代理（自定义代理挂了也能自救）
+    //   3. 自定义代理 / 忽略证书 对所有 GitHub 请求生效（API、设备码、模块目录、产物下载）
+    // 走通的路线会被记住（_preferredRoute），下次先走它，避免每个请求都先撞一次坏代理。
+    private static HttpClient _http = null!;          // 直连路线（静态构造函数里创建）
+    private static HttpClient _httpWithProxy = null!; // 代理路线
+    private static HttpClient _oauth = null!;         // OAuth 令牌交换（强制证书校验，静态构造函数里创建）
+    private static HttpClient _artifactProbe = null!; // 产物 302 探测（禁重定向，静态构造函数里创建）
+    private static HttpClient _artifactDownload = null!; // 产物下载（允许重定向，静态构造函数里创建）
+    private static HttpClient _artifactDownloadAlt = null!; // 产物下载备用线路（主线路挂了再走它）
+    private static string _customProxy = "";
+    private static Uri? _customProxyUri;
+    private static string _customProxyUser = "";
+    private static string _customProxyPass = "";
+    private static bool _ignoreCert;
+    private static int _preferredRoute;       // 0=代理路线 1=直连
+    private static readonly List<(HttpClient Client, DateTime RetiredAtUtc)> _retired = new();
+    private static readonly object _netLock = new();
 
-    private static HttpClient CreateDirectHttpClient()
+    static GitHubService()
     {
-        var handler = new HttpClientHandler { UseProxy = false };
-        var c = new HttpClient(handler) { BaseAddress = new Uri("https://api.github.com"), Timeout = TimeSpan.FromSeconds(45) };
+        // 类首次被触碰时恢复上次保存的网络配置（早于任何请求）
+        try
+        {
+            _customProxy = AppSettings.GetString("AbkProxy") ?? "";
+            _ignoreCert = AppSettings.GetInt("AbkIgnoreCert", 0) == 1;
+            _customProxyUri = TryParseProxy(_customProxy, out _customProxyUser, out _customProxyPass);
+        }
+        catch { }
+        lock (_netLock) RebuildClients();
+    }
+
+    /// <summary>解析代理地址：支持 host:port / http://host:port / http://user:pass@host:port。
+    /// 返回 null = 没填或填错（地址无效时由 ConfigureNetwork 另行报错）。</summary>
+    private static Uri? TryParseProxy(string? raw, out string user, out string pass)
+    {
+        user = "";
+        pass = "";
+        var s = (raw ?? "").Trim().TrimEnd('/');
+        if (s.Length == 0) return null;
+        if (!s.Contains("://", StringComparison.Ordinal)) s = "http://" + s;
+        if (!Uri.TryCreate(s, UriKind.Absolute, out var uri)) return null;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return null;
+        if (string.IsNullOrEmpty(uri.Host)) return null;
+        // Uri 会把「http://这不是地址」也认成合法 URI（Unicode 域名），这里拦掉明显填错的
+        if (uri.Host.Any(c => c > 127)) return null;
+        if (uri.IdnHost.Contains(' ', StringComparison.Ordinal)) return null;
+        if (uri.UserInfo.Length > 0)
+        {
+            var idx = uri.UserInfo.IndexOf(':');
+            if (idx >= 0)
+            {
+                user = Uri.UnescapeDataString(uri.UserInfo[..idx]);
+                pass = Uri.UnescapeDataString(uri.UserInfo[(idx + 1)..]);
+            }
+            else
+            {
+                user = Uri.UnescapeDataString(uri.UserInfo);
+            }
+        }
+        var b = new UriBuilder(uri) { UserName = "", Password = "" };
+        return b.Uri;
+    }
+
+    private static HttpClientHandler NewHandler(bool useProxy)
+    {
+        var h = new HttpClientHandler { UseProxy = useProxy };
+        if (useProxy && _customProxyUri is not null)
+            h.Proxy = BuildProxy();
+        if (_ignoreCert)
+            h.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+        return h;
+    }
+
+    private static WebProxy BuildProxy()
+    {
+        var p = new WebProxy(_customProxyUri);
+        if (_customProxyUser.Length > 0)
+            p.Credentials = new NetworkCredential(_customProxyUser, _customProxyPass);
+        return p;
+    }
+
+    /// <summary>产物下载/取重定向用的 handler：保持原来的「直连」策略，
+    /// 只有用户显式填了自定义代理才走代理（系统代理不参与，避免下载被坏代理拖死）。</summary>
+    private static HttpClientHandler NewDownloadHandler(bool allowRedirect)
+    {
+        var h = new HttpClientHandler
+        {
+            AllowAutoRedirect = allowRedirect,
+            UseProxy = _customProxyUri is not null
+        };
+        if (_customProxyUri is not null) h.Proxy = BuildProxy();
+        if (_ignoreCert)
+            h.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+        return h;
+    }
+
+    /// <summary>下载备用线路：填了自定义代理时备用=直连；没填时备用=系统代理
+    /// （系统代理开着就是一条真的退路，没开则与直连等价，无副作用）。</summary>
+    private static HttpClientHandler NewAltDownloadHandler(bool allowRedirect)
+    {
+        var h = new HttpClientHandler
+        {
+            AllowAutoRedirect = allowRedirect,
+            UseProxy = _customProxyUri is null // Proxy 留 null 即用系统默认代理
+        };
+        if (_ignoreCert)
+            h.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+        return h;
+    }
+
+    /// <summary>按当前配置重建两个路线的客户端（调用方需持有 _netLock）。
+    /// 旧客户端按「退休满 60 秒」逐条延迟释放，给在途请求留时间，避免 ObjectDisposedException。</summary>
+    private static void RebuildClients()
+    {
+        var old1 = _http;
+        var old2 = _httpWithProxy;
+        var oldOauth = _oauth;
+        var oldProbe = _artifactProbe;
+        var oldDl = _artifactDownload;
+        var oldDlAlt = _artifactDownloadAlt;
+        _http = Wrap(NewHandler(false));
+        _httpWithProxy = Wrap(NewHandler(true));
+        _oauth = CreateOAuthClient();
+        _artifactProbe = new HttpClient(NewDownloadHandler(allowRedirect: false))
+        {
+            BaseAddress = new Uri("https://api.github.com"),
+            Timeout = TimeSpan.FromSeconds(45)
+        };
+        _artifactDownload = new HttpClient(NewDownloadHandler(allowRedirect: true))
+        {
+            // 产物动辄几百 MB，超时会把读到一半的响应流掐断，创建时就设为无限
+            Timeout = System.Threading.Timeout.InfiniteTimeSpan
+        };
+        _artifactDownloadAlt = new HttpClient(NewAltDownloadHandler(allowRedirect: true))
+        {
+            Timeout = System.Threading.Timeout.InfiniteTimeSpan
+        };
+        if (old1 is not null) _retired.Add((old1, DateTime.UtcNow));
+        if (old2 is not null) _retired.Add((old2, DateTime.UtcNow));
+        if (oldOauth is not null) _retired.Add((oldOauth, DateTime.UtcNow));
+        if (oldProbe is not null) _retired.Add((oldProbe, DateTime.UtcNow));
+        if (oldDl is not null) _retired.Add((oldDl, DateTime.UtcNow));
+        if (oldDlAlt is not null) _retired.Add((oldDlAlt, DateTime.UtcNow));
+        _ = DisposeRetiredLaterAsync();
+    }
+
+    /// <summary>
+    /// OAuth 令牌交换专用客户端。无论「忽略证书」是否开启都强制校验服务器证书：
+    /// 忽略证书是给抓包/代理环境用的，而 device flow 换来的 access_token 拥有 repo+workflow
+    /// 权限，被中间人截获等于交出整个 GitHub 账号的仓库写权限。代理仍允许（访问 github.com 可能必需）。
+    /// </summary>
+    private static HttpClient CreateOAuthClient()
+    {
+        var h = new HttpClientHandler { UseProxy = true };
+        if (_customProxyUri is not null) h.Proxy = BuildProxy();
+        // 刻意不设置 ServerCertificateCustomValidationCallback —— 证书校验必须开启
+        var c = new HttpClient(h) { Timeout = TimeSpan.FromSeconds(30) };
         c.DefaultRequestHeaders.UserAgent.ParseAdd("RomExtractor-ABK");
         return c;
     }
 
-    private static HttpClient CreateProxyHttpClient()
+    private static HttpClient Wrap(HttpClientHandler handler)
     {
-        var handler = new HttpClientHandler { UseProxy = true };
-        var c = new HttpClient(handler) { BaseAddress = new Uri("https://api.github.com"), Timeout = TimeSpan.FromSeconds(45) };
+        var c = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://api.github.com"),
+            Timeout = TimeSpan.FromSeconds(45)
+        };
         c.DefaultRequestHeaders.UserAgent.ParseAdd("RomExtractor-ABK");
         return c;
     }
 
-    /// <summary>先试系统代理、失败回退直连。</summary>
-    private static async Task<HttpResponseMessage> SendWithProxyFallbackAsync(HttpRequestMessage req, CancellationToken ct)
+    private static async Task DisposeRetiredLaterAsync()
     {
-        try
+        // 按条计时而不是平铺延时：60 秒内改两次设置时，第一个定时器到点不能把第二批
+        // （退休还不满 60 秒、仍在被在途 artifact 下载使用）的 client 一起 dispose 掉——
+        // 下载客户端 Timeout=无限，大文件流几分钟，被提前 dispose 就是 ObjectDisposedException
+        while (true)
         {
-            using var proxyReq = CloneRequest(req);
-            var resp = await _httpWithProxy.SendAsync(proxyReq, ct);
-            if (resp.IsSuccessStatusCode) return resp;
-            resp.Dispose();
+            List<HttpClient> due = new();
+            var minRemain = TimeSpan.MaxValue;
+            lock (_netLock)
+            {
+                var now = DateTime.UtcNow;
+                for (var i = _retired.Count - 1; i >= 0; i--)
+                {
+                    var remain = TimeSpan.FromSeconds(60) - (now - _retired[i].RetiredAtUtc);
+                    if (remain <= TimeSpan.Zero)
+                    {
+                        due.Add(_retired[i].Client);
+                        _retired.RemoveAt(i);
+                    }
+                    else if (remain < minRemain) minRemain = remain;
+                }
+            }
+            foreach (var c in due)
+            {
+                try { c.Dispose(); } catch { }
+            }
+            if (minRemain == TimeSpan.MaxValue) return; // 没有剩余待退休条目，收工
+            await Task.Delay(minRemain); // 还有未满 60 秒的：按最小余量等下一轮
         }
-        catch { }
-        using var directReq = CloneRequest(req);
-        return await _http.SendAsync(directReq, ct);
     }
 
-    /// <summary>带 ResponseHeadersRead 的代理回退（用于流式读取日志）。</summary>
-    private static async Task<HttpResponseMessage> SendWithProxyFallbackAsync(HttpRequestMessage req, HttpCompletionOption option, CancellationToken ct)
+    /// <summary>配置网络。返回空串=成功，否则返回给用户看的错误说明。</summary>
+    public static string ConfigureNetwork(string? proxyAddress, bool ignoreCert)
     {
+        var raw = (proxyAddress ?? "").Trim();
+        string user = "", pass = "";
+        Uri? uri = null;
+        if (raw.Length > 0)
+        {
+            uri = TryParseProxy(raw, out user, out pass);
+            if (uri is null)
+                return $"代理地址无效：{raw}（示例：http://127.0.0.1:7890 或 127.0.0.1:7890）";
+        }
+        lock (_netLock)
+        {
+            if (raw == _customProxy && uri == _customProxyUri && ignoreCert == _ignoreCert)
+                return ""; // 没变化，不重建客户端
+            _customProxy = raw;
+            _customProxyUri = uri;
+            _customProxyUser = user;
+            _customProxyPass = pass;
+            _ignoreCert = ignoreCert;
+            RebuildClients();
+            // 配置变了，之前学到的「最近走通的线路」不再适用，重置为先试代理
+            Volatile.Write(ref _preferredRoute, 0);
+        }
         try
         {
-            using var proxyReq = CloneRequest(req);
-            var resp = await _httpWithProxy.SendAsync(proxyReq, option, ct);
-            if (resp.IsSuccessStatusCode) return resp;
-            resp.Dispose();
+            AppSettings.Set("AbkProxy", raw);
+            AppSettings.Set("AbkIgnoreCert", ignoreCert ? 1 : 0);
         }
         catch { }
-        using var directReq = CloneRequest(req);
-        return await _http.SendAsync(directReq, option, ct);
+        return "";
     }
+
+    public static string ConfiguredProxy => _customProxy;
+    public static bool IgnoreCert => _ignoreCert;
+
+    /// <summary>给界面用的一句话网络状态（真实反映当前路由）。</summary>
+    public static string NetworkDescription
+    {
+        get
+        {
+            var route = _customProxyUri is not null ? $"自定义代理 {_customProxy}"
+                : "系统代理优先、失败回退直连";
+            var cert = _ignoreCert ? "证书校验已忽略（抓包/代理环境）" : "证书校验正常";
+            var last = Volatile.Read(ref _preferredRoute) == 0 ? "代理线路" : "直连线路";
+            return $"{route} · {cert} · 最近走通：{last}";
+        }
+    }
+
+    /// <summary>带线路回退的请求发送：先走记住的线路，失败再走另一条；两条线路全挂时
+    /// 隔 1.5 秒再补一发（DNS / 直连抖动通常几秒内会翻回去）。
+    /// 明确的业务应答（404/401/422…）不算线路故障，不会白白重发一遍。</summary>
+    private static async Task<HttpResponseMessage> SendRoutedAsync(HttpRequestMessage req,
+        HttpCompletionOption option, bool allowRetry, CancellationToken ct)
+    {
+        var pref = Volatile.Read(ref _preferredRoute);
+        var attempts = allowRetry ? 2 : 1;
+        var delayedRetry = false;
+        Exception? lastEx = null;
+        HttpResponseMessage? lastNonSuccess = null;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            var route = attempt % 2 == 0 ? pref : 1 - pref;
+            try
+            {
+                using var clone = CloneRequest(req);
+                var resp = await (route == 0 ? _httpWithProxy : _http).SendAsync(clone, option, ct);
+                if (resp.IsSuccessStatusCode)
+                {
+                    Volatile.Write(ref _preferredRoute, route);
+                    lastNonSuccess?.Dispose();
+                    return resp;
+                }
+                var status = (int)resp.StatusCode;
+                lastNonSuccess?.Dispose();
+                lastNonSuccess = resp;
+                if (!allowRetry || !IsRouteFailure(status)) break;
+            }
+            catch (OperationCanceledException)
+            {
+                lastNonSuccess?.Dispose();
+                throw;
+            }
+            catch (Exception ex)
+            {
+                lastEx = ex;
+                if (attempt + 1 < attempts) continue;
+                if (allowRetry && !delayedRetry)
+                {
+                    delayedRetry = true;
+                    attempts++; // 隔 1.5 秒补一发
+                    try { await Task.Delay(1500, ct); }
+                    catch (OperationCanceledException)
+                    {
+                        lastNonSuccess?.Dispose();
+                        throw;
+                    }
+                    continue;
+                }
+                lastNonSuccess?.Dispose();
+                throw;
+            }
+        }
+        if (lastNonSuccess is not null) return lastNonSuccess;
+        throw lastEx ?? new Exception("GitHub 请求失败");
+    }
+
+    /// <summary>只有这类状态才说明「线路有问题」，值得换条线路再试一次。</summary>
+    private static bool IsRouteFailure(int status)
+        => status == 407 || status == 408 || status == 429 || status >= 500;
+
+    private static Task<HttpResponseMessage> SendWithProxyFallbackAsync(HttpRequestMessage req, CancellationToken ct)
+        => SendRoutedAsync(req, HttpCompletionOption.ResponseContentRead, true, ct);
+
+    private static Task<HttpResponseMessage> SendWithProxyFallbackAsync(HttpRequestMessage req, HttpCompletionOption option, CancellationToken ct)
+        => SendRoutedAsync(req, option, true, ct);
 
     private static HttpRequestMessage CloneRequest(HttpRequestMessage req)
     {
-        // 确保 URI 是绝对的（_httpWithProxy 有 BaseAddress，相对 URI 也行，
-        // 但 Clone 出来的 req 可能已经解析过，稳妥起见统一处理）
+        // 确保 URI 是绝对的；内容按原始头复制（不能写死 application/json，
+        // 设备码登录的表单请求是 x-www-form-urlencoded）
         var uri = req.RequestUri!.IsAbsoluteUri
             ? req.RequestUri
             : new Uri(new Uri("https://api.github.com"), req.RequestUri);
@@ -183,8 +457,11 @@ public static class GitHubService
             clone.Headers.TryAddWithoutValidation(h.Key, h.Value);
         if (req.Content is not null)
         {
-            var body = req.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            clone.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+            var body = req.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            var content = new ByteArrayContent(body);
+            foreach (var h in req.Content.Headers)
+                content.Headers.TryAddWithoutValidation(h.Key, h.Value);
+            clone.Content = content;
         }
         return clone;
     }
@@ -202,32 +479,48 @@ public static class GitHubService
 
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNamingPolicy = null };
 
-    private static bool _deviceFlowHeadersInitialized = false;
-
-    private static void EnsureDeviceFlowHeaders()
-    {
-        if (!_deviceFlowHeadersInitialized)
-        {
-            _httpDeviceFlow.Timeout = TimeSpan.FromMinutes(1);
-            _httpDeviceFlow.DefaultRequestHeaders.UserAgent.ParseAdd("RomExtractor-ABK");
-            _httpDeviceFlow.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            _deviceFlowHeadersInitialized = true;
-        }
-    }
-
     // ---------- Device Flow ----------
 
     public sealed record DeviceFlowCode(string DeviceCode, string UserCode, string VerifyUri, int ExpiresIn, int Interval);
 
+    private static HttpRequestMessage CreateFormRequest(string url, Dictionary<string, string> form)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new FormUrlEncodedContent(form)
+        };
+        req.Headers.UserAgent.ParseAdd("RomExtractor-ABK");
+        req.Headers.Accept.ParseAdd("application/json");
+        return req;
+    }
+
+    /// <summary>github.com 直连偶尔被重置（「远程主机强迫关闭了一个现有的连接」）：瞬时网络错误
+    /// 自动重试 2 次、间隔 1.5 秒；取消不重试。OAuth 专用客户端发送（证书强制校验在客户端上，不变）。</summary>
+    private static async Task<HttpResponseMessage> PostFormWithRetryAsync(string url, Dictionary<string, string> form, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var req = CreateFormRequest(url, form);
+                return await _oauth.SendAsync(req, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (HttpRequestException) when (attempt < 2)
+            {
+                try { await Task.Delay(1500, ct); } catch (OperationCanceledException) { throw; }
+            }
+        }
+    }
+
     public static async Task<DeviceFlowCode> RequestDeviceCodeAsync(CancellationToken ct)
     {
-        EnsureDeviceFlowHeaders();
-        using var resp = await _httpDeviceFlow.PostAsync("https://github.com/login/device/code",
-            new FormUrlEncodedContent(new Dictionary<string, string>
+        using var resp = await PostFormWithRetryAsync("https://github.com/login/device/code",
+            new Dictionary<string, string>
             {
                 ["client_id"] = ClientId,
                 ["scope"] = "repo workflow write:packages"
-            }), ct);
+            }, ct);
         resp.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
@@ -242,14 +535,13 @@ public static class GitHubService
     /// <summary>轮询 access_token。返回 null=仍在等待授权；抛出异常=过期/拒绝。</summary>
     public static async Task<string?> PollAccessTokenAsync(string deviceCode, CancellationToken ct)
     {
-        EnsureDeviceFlowHeaders();
-        using var resp = await _httpDeviceFlow.PostAsync("https://github.com/login/oauth/access_token",
-            new FormUrlEncodedContent(new Dictionary<string, string>
+        using var resp = await PostFormWithRetryAsync("https://github.com/login/oauth/access_token",
+            new Dictionary<string, string>
             {
                 ["client_id"] = ClientId,
                 ["device_code"] = deviceCode,
                 ["grant_type"] = "urn:ietf:params:oauth:grant-type:device_code"
-            }), ct);
+            }, ct);
         resp.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
@@ -264,6 +556,9 @@ public static class GitHubService
     }
 
     private static string _currentToken = "";
+
+    /// <summary>是否已带登录令牌（供各页面显示登录状态、决定要不要自动加载保存的令牌）。</summary>
+    public static bool HasAuthToken => _currentToken.Length > 0;
 
     /// <summary>
     /// 进程内共享的 HttpClient：BaseAddress / Timeout / UserAgent 都是固定的，鉴权走 _currentToken，
@@ -291,7 +586,9 @@ public static class GitHubService
     private static HttpRequestMessage CreateApiRequest(string url, HttpMethod? method = null)
     {
         var request = new HttpRequestMessage(method ?? HttpMethod.Get, url);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _currentToken);
+        // 没有令牌时不要发空 Bearer（GitHub 会直接 401，公开仓库也跟着遭殃）
+        if (_currentToken.Length > 0)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _currentToken);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         request.Headers.UserAgent.ParseAdd("RomExtractor-ABK");
         request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
@@ -301,39 +598,218 @@ public static class GitHubService
     private static async Task<T?> GetJson<T>(HttpClient c, string url, CancellationToken ct)
     {
         using var request = CreateApiRequest(url);
-        using var resp = await c.SendAsync(request, ct);
-        resp.EnsureSuccessStatusCode();
+        using var resp = await SendRoutedAsync(request, HttpCompletionOption.ResponseContentRead, true, ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            if (IsRateLimited(resp))
+                throw new HttpRequestException(RateLimitMessage(resp), null, resp.StatusCode);
+            resp.EnsureSuccessStatusCode();
+        }
         var text = await resp.Content.ReadAsStringAsync(ct);
         return JsonSerializer.Deserialize<T>(text, JsonOpts);
+    }
+
+    /// <summary>403/429 且 X-RateLimit-Remaining=0 才是配额用尽（普通 403 是权限问题）。</summary>
+    private static bool IsRateLimited(HttpResponseMessage resp)
+    {
+        var code = (int)resp.StatusCode;
+        if (code != 403 && code != 429) return false;
+        return resp.Headers.TryGetValues("X-RateLimit-Remaining", out var v) && v.Any(x => x == "0");
+    }
+
+    private static string RateLimitMessage(HttpResponseMessage resp)
+    {
+        var resetAt = "";
+        if (resp.Headers.TryGetValues("X-RateLimit-Reset", out var v)
+            && long.TryParse(v.FirstOrDefault(), out var ts))
+            resetAt = $"，{DateTimeOffset.FromUnixTimeSeconds(ts).ToLocalTime():HH:mm} 恢复";
+        return $"GitHub API 配额已用完{resetAt}（未登录 60 次/小时，登录 GitHub 账号后 5000 次/小时）";
     }
 
     public static Task<GhUser?> GetUserAsync(HttpClient c, CancellationToken ct)
         => GetJson<GhUser>(c, "/user", ct);
 
+    // ---------- GitHub Release（root 组件在线更新用） ----------
+
+    public sealed class GhRelease
+    {
+        [JsonPropertyName("tag_name")] public string TagName { get; set; } = "";
+        [JsonPropertyName("draft")] public bool Draft { get; set; }
+        [JsonPropertyName("prerelease")] public bool Prerelease { get; set; }
+        [JsonPropertyName("html_url")] public string HtmlUrl { get; set; } = "";
+        [JsonPropertyName("assets")] public List<GhReleaseAsset> Assets { get; set; } = new();
+    }
+
+    public sealed class GhReleaseAsset
+    {
+        [JsonPropertyName("name")] public string Name { get; set; } = "";
+        [JsonPropertyName("browser_download_url")] public string BrowserDownloadUrl { get; set; } = "";
+        [JsonPropertyName("size")] public long Size { get; set; }
+        /// <summary>"sha256:…"（GitHub 2025 起提供；旧响应无此字段则为 null）。</summary>
+        [JsonPropertyName("digest")] public string? Digest { get; set; }
+    }
+
+    /// <summary>最新正式 Release；404（全预发布 / 没 release）返回 null。</summary>
+    public static async Task<GhRelease?> GetLatestReleaseAsync(string repo, CancellationToken ct)
+    {
+        try { return await GetJson<GhRelease>(SharedClient, $"/repos/{repo}/releases/latest", ct); }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound) { return null; }
+    }
+
+    /// <summary>最新 Release：优先 latest；404 时回退发布列表取首个非草稿（兼容只发预发布的仓库）。</summary>
+    public static async Task<GhRelease?> GetNewestReleaseAsync(string repo, CancellationToken ct)
+    {
+        var latest = await GetLatestReleaseAsync(repo, ct);
+        if (latest is not null) return latest;
+        var list = await GetJson<List<GhRelease>>(SharedClient, $"/repos/{repo}/releases?per_page=5", ct);
+        return list is null ? null : list.FirstOrDefault(r => !r.Draft);
+    }
+
+    /// <summary>线路级失败：值得换一条线路/稍后重试。业务性失败（404 等）不走这条路。</summary>
+    private sealed class RouteFailureException : Exception
+    {
+        public RouteFailureException(string message) : base(message) { }
+    }
+
+    /// <summary>GitHub 直连失效时的第三方前缀镜像（把完整原始 URL 拼在前缀后即得代理地址）。
+    /// 公共镜像可用性随时变化，只作直连失败后的兜底；完整性靠 API digest 校验兜住。</summary>
+    private static readonly string[] AssetMirrorPrefixes =
+    {
+        "https://ghfast.top/",
+        "https://gh-proxy.com/",
+    };
+
+    /// <summary>下载公开 Release 资产：不带令牌（无效 Bearer 会 401），.part 落盘后原子改名。
+    /// 线路依次：主直连 → 备用（系统代理）→ 公共镜像 ghfast.top → gh-proxy.com → 隔 1.5 秒回主直连。
+    /// sha256 非空时（来自 Release API 的 digest 字段）每条线路下载完都校验，不匹配按线路失败换下一条——
+    /// 公共镜像属于第三方转发，校验是唯一能兜住完整性的手段。log 非空时输出线路选择过程。</summary>
+    public static async Task DownloadReleaseAssetAsync(string url, string dest,
+        IProgress<(long Got, long Total)>? progress, CancellationToken ct,
+        string? sha256 = null, Action<string>? log = null)
+    {
+        var tmp = dest + ".part";
+        Exception? last = null;
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            if (attempt == 4)
+            {
+                try { await Task.Delay(1500, ct); } catch (OperationCanceledException) { throw; }
+            }
+            // 每次尝试现取 client：代理重配会重建并延迟释放旧 client，
+            // 重试若用缓存的旧引用会拿到已 dispose 的死引用
+            var client = attempt == 1 ? _artifactDownloadAlt : _artifactDownload;
+            var routeUrl = attempt is 2 or 3 ? AssetMirrorPrefixes[attempt - 2] + url : url;
+            var routeName = attempt switch
+            {
+                0 => "直连",
+                1 => "代理",
+                2 => "镜像 ghfast.top",
+                3 => "镜像 gh-proxy.com",
+                _ => "直连重试",
+            };
+            try
+            {
+                // 每条线路 180 秒硬上限：流式下载的 ReadAsync 没有读超时，慢速滴漏/挂死
+                // 的连接（镜像限速、TCP 半开）会永远等下去（实证：02:50 挂死 10+ 分钟零进展）
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(180));
+                await DownloadAssetOnceAsync(client, routeUrl, tmp, dest, progress, attemptCts.Token);
+                if (sha256 is not null && !await VerifySha256Async(dest, sha256, ct))
+                {
+                    try { File.Delete(dest); } catch { }
+                    throw new RouteFailureException("下载内容与官方 digest 不符（疑似镜像篡改或传输损坏）");
+                }
+                log?.Invoke($"[+] 资产下载完成（{routeName}）{(sha256 is not null ? "，SHA256 校验通过" : "")}");
+                return;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // 本线路 180 秒超时（外层令牌未取消）：按线路失败换下一条
+                last = new RouteFailureException("线路超时（180 秒）");
+                log?.Invoke($"[!] 线路 {routeName} 失败：超时");
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (RouteFailureException ex) { last = ex; log?.Invoke($"[!] 线路 {routeName} 失败：{ex.Message}"); }
+            catch (HttpRequestException ex) { last = ex; log?.Invoke($"[!] 线路 {routeName} 失败：{ex.Message}"); }
+            catch (IOException ex) { last = ex; log?.Invoke($"[!] 线路 {routeName} 失败：{ex.Message}"); }
+            catch (ObjectDisposedException ex) { last = ex; } // 重配恰好 dispose 了在用 client：换重建后的新 client 重试
+        }
+        throw last ?? new Exception("资产下载失败");
+    }
+
+    /// <summary>校验文件 SHA256 与期望一致。期望值形如 "sha256:HEX" 或裸 HEX。</summary>
+    private static async Task<bool> VerifySha256Async(string file, string expected, CancellationToken ct)
+    {
+        var hex = expected.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ? expected[7..] : expected;
+        await using var fs = File.OpenRead(file);
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        var actual = Convert.ToHexString(sha.ComputeHash(fs));
+        return string.Equals(actual, hex, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task DownloadAssetOnceAsync(HttpClient client, string url,
+        string tmp, string dest, IProgress<(long Got, long Total)>? progress, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                var code = (int)resp.StatusCode;
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                var msg = $"资产下载失败 HTTP {code}{(body.Length <= 200 ? ": " + body : "")}";
+                if (IsRouteFailure(code)) throw new RouteFailureException(msg);
+                throw new Exception(msg); // 业务性失败（404 等）：换线路也没用，直接冒泡
+            }
+            var total = resp.Content.Headers.ContentLength ?? 0L;
+            await using (var fs = File.Create(tmp))
+            await using (var ns = await resp.Content.ReadAsStreamAsync(ct))
+            {
+                var buf = new byte[1 << 20];
+                long got = 0;
+                int n;
+                while ((n = await ns.ReadAsync(buf, ct)) > 0)
+                {
+                    await fs.WriteAsync(buf.AsMemory(0, n), ct);
+                    got += n;
+                    progress?.Report((got, total));
+                }
+            }
+            IncompleteFileMove(tmp, dest);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
+
     /// <summary>检查自己的 fork 是否存在。true=存在，false=未 fork。</summary>
     public static async Task<bool> ForkExistsAsync(HttpClient c, string login, CancellationToken ct)
     {
         using var request = CreateApiRequest($"/repos/{login}/{UpstreamRepo}");
-        using var resp = await c.SendAsync(request, ct);
+        using var resp = await SendRoutedAsync(request, HttpCompletionOption.ResponseContentRead, true, ct);
         if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return false;
         resp.EnsureSuccessStatusCode();
         return true;
     }
 
-    /// <summary>创建 fork（GitHub 异步执行，可能需要几分钟）。</summary>
+    /// <summary>创建 fork（GitHub 异步执行，可能需要几分钟）。
+    /// allowRetry=false：fork 是写操作，线路抖动自动重发可能创建出两个 fork。</summary>
     public static async Task ForkAsync(HttpClient c, CancellationToken ct)
     {
         using var req = CreateApiRequest($"/repos/{UpstreamOwner}/{UpstreamRepo}/forks", HttpMethod.Post);
-        using var resp = await c.SendAsync(req, ct);
+        using var resp = await SendRoutedAsync(req, HttpCompletionOption.ResponseContentRead, false, ct);
         resp.EnsureSuccessStatusCode();
     }
 
-    /// <summary>把上游 dev 分支合并进自己的 fork。</summary>
+    /// <summary>把上游 dev 分支合并进自己的 fork。
+    /// allowRetry=false：merge-upstream 是写操作，重发可能触发两次合并。</summary>
     public static async Task<(int status, string body)> SyncUpstreamAsync(HttpClient c, string login, CancellationToken ct)
     {
         using var req = CreateApiRequest($"/repos/{login}/{UpstreamRepo}/merge-upstream", HttpMethod.Post);
         req.Content = new StringContent("{\"branch\":\"" + DefaultBranch + "\"}", Encoding.UTF8, "application/json");
-        using var resp = await c.SendAsync(req, ct);
+        using var resp = await SendRoutedAsync(req, HttpCompletionOption.ResponseContentRead, false, ct);
         var body = await resp.Content.ReadAsStringAsync(ct);
         return ((int)resp.StatusCode, body);
     }
@@ -345,7 +821,7 @@ public static class GitHubService
         {
             var url = $"/repos/{login}/{UpstreamRepo}/compare/{UpstreamOwner}:{DefaultBranch}...{DefaultBranch}";
             using var request = CreateApiRequest(url);
-            using var resp = await c.SendAsync(request, ct);
+            using var resp = await SendRoutedAsync(request, HttpCompletionOption.ResponseContentRead, true, ct);
             resp.EnsureSuccessStatusCode();
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
@@ -359,7 +835,8 @@ public static class GitHubService
         }
     }
 
-    /// <summary>触发 kernel-custom 工作流。inputs 值全部转字符串（GitHub 要求）。</summary>
+    /// <summary>触发 kernel-custom 工作流。inputs 值全部转字符串（GitHub 要求）。
+    /// allowRetry=false：触发类请求即使线路抖动也不自动重发，避免重复排队构建。</summary>
     public static async Task DispatchBuildAsync(HttpClient c, string login,
         Dictionary<string, string> inputs, CancellationToken ct, string? workflowFile = null)
     {
@@ -371,8 +848,33 @@ public static class GitHubService
         };
         using var req = CreateApiRequest($"/repos/{login}/{UpstreamRepo}/actions/workflows/{wf}/dispatches", HttpMethod.Post);
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-        using var resp = await c.SendAsync(req, ct);
+        using var resp = await SendRoutedAsync(req, HttpCompletionOption.ResponseContentRead, false, ct);
         resp.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>查询 workflow 文件是否真实存在，用于「提交前先确认上游有没有这个工作流」。
+    /// exists=false 只在 GitHub 明确返回 404 时成立；网络失败一律当作存在，不误导用户。</summary>
+    public static async Task<(long Id, bool Exists)> CheckWorkflowAsync(HttpClient c, string login, string workflowFile, CancellationToken ct)
+    {
+        try
+        {
+            using var request = CreateApiRequest($"/repos/{login}/{UpstreamRepo}/actions/workflows/{workflowFile}");
+            using var resp = await SendRoutedAsync(request, HttpCompletionOption.ResponseContentRead, true, ct);
+            if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return (0, false);
+            if (!resp.IsSuccessStatusCode) return (0, true);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            if (doc.RootElement.TryGetProperty("id", out var id))
+            {
+                var wfId = id.GetInt64();
+                lock (_workflowIds) _workflowIds[workflowFile] = wfId;
+                return (wfId, true);
+            }
+            return (0, true);
+        }
+        catch
+        {
+            return (0, true);
+        }
     }
 
     private static readonly Dictionary<string, long> _workflowIds = new();
@@ -380,7 +882,10 @@ public static class GitHubService
     /// <summary>解析指定 workflow 文件的工作流 ID（改名/改路径也稳定），失败返回 0（退回按文件名过滤）。</summary>
     public static async Task<long> ResolveWorkflowIdAsync(HttpClient c, string login, string workflowFile, CancellationToken ct)
     {
-        if (_workflowIds.TryGetValue(workflowFile, out var cached) && cached > 0) return cached;
+        lock (_workflowIds)
+        {
+            if (_workflowIds.TryGetValue(workflowFile, out var cached) && cached > 0) return cached;
+        }
         try
         {
             using var request = CreateApiRequest($"/repos/{login}/{UpstreamRepo}/actions/workflows/{workflowFile}");
@@ -390,7 +895,7 @@ public static class GitHubService
             if (doc.RootElement.TryGetProperty("id", out var id))
             {
                 var wfId = id.GetInt64();
-                _workflowIds[workflowFile] = wfId;
+                lock (_workflowIds) _workflowIds[workflowFile] = wfId;
                 return wfId;
             }
         }
@@ -429,6 +934,11 @@ public static class GitHubService
                 }
             }
             if (count < perPage) break;
+            if (page == 4)
+            {
+                // 达到分页上限且最后一页仍满：更早的运行被静默截断，至少留痕可查
+                try { EncryptedLogger.Log("WARN", "GitHub", $"runs 分页达上限（4×{perPage}），更早的构建记录未列出"); } catch { }
+            }
             page++;
         }
         return runs;
@@ -546,7 +1056,7 @@ public static class GitHubService
         {
             using var request = CreateApiRequest(
                 $"/repos/{login}/{UpstreamRepo}/actions/runs/{runId}/artifacts?per_page=100&page={page}");
-            using var resp = await c.SendAsync(request, ct);
+            using var resp = await SendRoutedAsync(request, HttpCompletionOption.ResponseContentRead, true, ct);
             resp.EnsureSuccessStatusCode();
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var count = 0;
@@ -563,6 +1073,10 @@ public static class GitHubService
                 }
             }
             if (count < 100) break;
+            if (page == 3)
+            {
+                try { EncryptedLogger.Log("WARN", "GitHub", $"artifacts 分页达上限（3×100），更多产物未列出: run {runId}"); } catch { }
+            }
             page++;
         }
         return arts;
@@ -580,7 +1094,7 @@ public static class GitHubService
         {
             long releaseId = 0;
             using (var request = CreateApiRequest($"/repos/{login}/{UpstreamRepo}/releases/tags/{ForkSigningReleaseTag}"))
-            using (var resp = await c.SendAsync(request, ct))
+            using (var resp = await SendRoutedAsync(request, HttpCompletionOption.ResponseContentRead, true, ct))
             {
                 if (!resp.IsSuccessStatusCode) return null;
                 using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
@@ -590,7 +1104,7 @@ public static class GitHubService
 
             string assetUrl = "";
             using (var request = CreateApiRequest($"/repos/{login}/{UpstreamRepo}/releases/{releaseId}/assets?per_page=100"))
-            using (var resp = await c.SendAsync(request, ct))
+            using (var resp = await SendRoutedAsync(request, HttpCompletionOption.ResponseContentRead, true, ct))
             {
                 resp.EnsureSuccessStatusCode();
                 using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
@@ -613,7 +1127,7 @@ public static class GitHubService
             using var req = new HttpRequestMessage(HttpMethod.Get, assetUrl);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _currentToken);
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
-            using var resp2 = await c.SendAsync(req, ct);
+            using var resp2 = await SendRoutedAsync(req, HttpCompletionOption.ResponseContentRead, true, ct);
             resp2.EnsureSuccessStatusCode();
             var text = await resp2.Content.ReadAsStringAsync(ct);
             return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
@@ -752,7 +1266,7 @@ public static class GitHubService
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.UserAgent.ParseAdd("RomExtractor-ABK");
-                using var resp = await _http.SendAsync(request, ct);
+                using var resp = await SendRoutedAsync(request, HttpCompletionOption.ResponseContentRead, true, ct);
                 if (!resp.IsSuccessStatusCode) continue;
                 var json = await resp.Content.ReadAsStringAsync(ct);
                 var catalog = JsonSerializer.Deserialize<GhModuleCatalog>(json, JsonOpts);
@@ -802,7 +1316,7 @@ public static class GitHubService
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.UserAgent.ParseAdd("RomExtractor-ABK");
-                using var resp = await _http.SendAsync(request, ct);
+                using var resp = await SendRoutedAsync(request, HttpCompletionOption.ResponseContentRead, true, ct);
                 if (!resp.IsSuccessStatusCode) continue;
                 var body = await resp.Content.ReadAsStringAsync(ct);
                 try
@@ -998,8 +1512,7 @@ public static class GitHubService
     /// <summary>解析 GitHub 产物 archive_download_url 的 302 重定向，返回实际下载地址（Azure Blob）。</summary>
     public static async Task<string> ResolveArtifactRedirectUrlAsync(HttpClient c, string url, CancellationToken ct)
     {
-        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
-        using var ghClient = new HttpClient(handler);
+        var ghClient = _artifactProbe;
         using var ghReq = new HttpRequestMessage(HttpMethod.Get, url);
         ghReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _currentToken);
         ghReq.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
@@ -1022,80 +1535,101 @@ public static class GitHubService
     public static async Task DownloadFileAsync(HttpClient c, string url, string dest,
         IProgress<(long Got, long Total)>? progress, CancellationToken ct)
     {
-        // === 第一步：带 auth + 禁用重定向，拿到 GitHub 的 Location URL ===
-        string? redirectUrl = null;
+        // 统一写到 .part 临时文件、完成后原子改名：中断不会留下与完整文件无法区分的残缺包
+        var tmp = dest + ".part";
+        try
         {
-            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
-            using var ghClient = new HttpClient(handler);
-            using var ghReq = new HttpRequestMessage(HttpMethod.Get, url);
-            ghReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _currentToken);
-            ghReq.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-            ghReq.Headers.UserAgent.ParseAdd("RomExtractor-ABK");
-
-            using var ghResp = await ghClient.SendAsync(ghReq, HttpCompletionOption.ResponseHeadersRead, ct);
-            var ghStatus = ghResp.StatusCode;
-            redirectUrl = ghResp.Headers.Location?.ToString();
-            var ghBody = await ghResp.Content.ReadAsStringAsync(ct);
-
-            if (ghStatus == System.Net.HttpStatusCode.OK)
+            // === 第一步：带 auth + 禁用重定向，拿到 GitHub 的 Location URL ===
+            string? redirectUrl = null;
             {
-                // 直接200返回 — 直接读取当前响应流（已带 auth，无需重新请求）
-                var total = ghResp.Content.Headers.ContentLength ?? 0;
-                await using var fs = File.Create(dest);
-                await using var ns = await ghResp.Content.ReadAsStreamAsync(ct);
-                var buf2 = new byte[1 << 20];
-                long got2 = 0;
-                int n2;
-                while ((n2 = await ns.ReadAsync(buf2, ct)) > 0)
+                var ghClient = _artifactProbe;
+                using var ghReq = new HttpRequestMessage(HttpMethod.Get, url);
+                ghReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _currentToken);
+                ghReq.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+                ghReq.Headers.UserAgent.ParseAdd("RomExtractor-ABK");
+
+                using var ghResp = await ghClient.SendAsync(ghReq, HttpCompletionOption.ResponseHeadersRead, ct);
+                var ghStatus = ghResp.StatusCode;
+                redirectUrl = ghResp.Headers.Location?.ToString();
+                var ghBody = await ghResp.Content.ReadAsStringAsync(ct);
+
+                if (ghStatus == System.Net.HttpStatusCode.OK)
                 {
-                    await fs.WriteAsync(buf2.AsMemory(0, n2), ct);
-                    got2 += n2;
-                    progress?.Report((got2, total));
+                    // 直接200返回 — 直接读取当前响应流（已带 auth，无需重新请求）
+                    var total = ghResp.Content.Headers.ContentLength ?? 0;
+                    await using (var fs = File.Create(tmp))
+                    await using (var ns = await ghResp.Content.ReadAsStreamAsync(ct))
+                    {
+                        var buf2 = new byte[1 << 20];
+                        long got2 = 0;
+                        int n2;
+                        while ((n2 = await ns.ReadAsync(buf2, ct)) > 0)
+                        {
+                            await fs.WriteAsync(buf2.AsMemory(0, n2), ct);
+                            got2 += n2;
+                            progress?.Report((got2, total));
+                        }
+                    }
+                    IncompleteFileMove(tmp, dest);
+                    return;
                 }
-                return;
+                if (ghStatus == System.Net.HttpStatusCode.Forbidden)
+                {
+                    throw new Exception($"GitHub 返回 403: {ghBody}");
+                }
+                if (ghStatus == System.Net.HttpStatusCode.Unauthorized)
+                {
+                    throw new Exception($"GitHub 返回 401: {ghBody}");
+                }
+                if (ghStatus != System.Net.HttpStatusCode.Redirect
+                    && ghStatus != System.Net.HttpStatusCode.MovedPermanently)
+                {
+                    throw new Exception($"GitHub 返回非预期状态码 {(int)ghStatus}: {ghBody}");
+                }
             }
-            if (ghStatus == System.Net.HttpStatusCode.Forbidden)
+
+            if (string.IsNullOrEmpty(redirectUrl))
             {
-                throw new Exception($"GitHub 返回 403: {ghBody}");
+                throw new Exception("GitHub 返回重定向但未提供 Location URL");
             }
-            if (ghStatus == System.Net.HttpStatusCode.Unauthorized)
+
+            // === 第二步：用干净的 client（无 auth，允许自动重定向）下载文件 ===
+            // （创建时已设 Timeout=无限，产物动辄几百 MB，超时会把读到一半的响应流掐断）
+            var dlClient = _artifactDownload;
+            using var dlResp = await dlClient.GetAsync(redirectUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+
+            if (!dlResp.IsSuccessStatusCode)
             {
-                throw new Exception($"GitHub 返回 401: {ghBody}");
+                var errBody = await dlResp.Content.ReadAsStringAsync(ct);
+                throw new Exception($"下载失败 HTTP {(int)dlResp.StatusCode}: {errBody}");
             }
-            if (ghStatus != System.Net.HttpStatusCode.Redirect
-                && ghStatus != System.Net.HttpStatusCode.MovedPermanently)
+
+            var dlTotal = dlResp.Content.Headers.ContentLength ?? 0L;
+            await using (var dlFs = File.Create(tmp))
+            await using (var dlStream = await dlResp.Content.ReadAsStreamAsync(ct))
             {
-                throw new Exception($"GitHub 返回非预期状态码 {(int)ghStatus}: {ghBody}");
+                var buf = new byte[1 << 20];
+                long got = 0;
+                int n;
+                while ((n = await dlStream.ReadAsync(buf, ct)) > 0)
+                {
+                    await dlFs.WriteAsync(buf.AsMemory(0, n), ct);
+                    got += n;
+                    progress?.Report((got, dlTotal));
+                }
             }
+            IncompleteFileMove(tmp, dest);
         }
-
-        if (string.IsNullOrEmpty(redirectUrl))
+        catch
         {
-            throw new Exception("GitHub 返回重定向但未提供 Location URL");
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
         }
+    }
 
-        // === 第二步：用干净的 client（无 auth，允许自动重定向）下载文件 ===
-        using var dlClient = new HttpClient(new HttpClientHandler { UseProxy = false });
-        dlClient.DefaultRequestHeaders.UserAgent.ParseAdd("RomExtractor/1.0");
-        using var dlResp = await dlClient.GetAsync(redirectUrl, HttpCompletionOption.ResponseHeadersRead, ct);
-
-        if (!dlResp.IsSuccessStatusCode)
-        {
-            var errBody = await dlResp.Content.ReadAsStringAsync(ct);
-            throw new Exception($"下载失败 HTTP {(int)dlResp.StatusCode}: {errBody}");
-        }
-
-        var dlTotal = dlResp.Content.Headers.ContentLength ?? 0L;
-        await using var dlFs = File.Create(dest);
-        await using var dlStream = await dlResp.Content.ReadAsStreamAsync(ct);
-        var buf = new byte[1 << 20];
-        long got = 0;
-        int n;
-        while ((n = await dlStream.ReadAsync(buf, ct)) > 0)
-        {
-            await dlFs.WriteAsync(buf.AsMemory(0, n), ct);
-            got += n;
-            progress?.Report((got, dlTotal));
-        }
+    /// <summary>下载产物落盘收尾：.part 临时文件原子改名成最终文件（overwrite 走 MoveFileEx 原子替换）。</summary>
+    private static void IncompleteFileMove(string tmp, string dest)
+    {
+        File.Move(tmp, dest, overwrite: true);
     }
 }

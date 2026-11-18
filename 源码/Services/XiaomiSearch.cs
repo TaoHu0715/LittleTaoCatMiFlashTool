@@ -50,6 +50,9 @@ public static class XiaomiSearch
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RomExtractor", "rom_search");
     private static readonly string CacheFile = Path.Combine(CacheDir, "sitemap_slugs.txt");
 
+    /// <summary>机型索引缓存是否存在（false = 下一次搜索要先抓整个 sitemap 建索引，明显更慢）。</summary>
+    public static bool HasIndexCache => File.Exists(CacheFile);
+
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     // 地区 token（出现在 URL 与下载锚点中）
@@ -57,6 +60,11 @@ public static class XiaomiSearch
     {
         "china", "global", "europe", "india", "indonesia", "russia", "taiwan", "turkey", "japan", "korea"
     };
+
+    // 共享客户端：搜索页一次会话要抓几十个页面，每请求 new HttpClient 会造成 socket/TIME_WAIT 堆积。
+    // 直连/代理各留一条长驻实例（handler 的 UseProxy 不同没法合并）。
+    private static readonly HttpClient SysProxyClient = MakeClient(useProxy: true);
+    private static readonly HttpClient DirectClient = MakeClient(useProxy: false);
 
     private static HttpClient MakeClient(bool useProxy)
     {
@@ -75,7 +83,7 @@ public static class XiaomiSearch
 
     private static async Task<string> FetchAsync(string url, bool useProxy, CancellationToken ct)
     {
-        using var http = MakeClient(useProxy);
+        var http = useProxy ? SysProxyClient : DirectClient;
         using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadAsStringAsync(ct);

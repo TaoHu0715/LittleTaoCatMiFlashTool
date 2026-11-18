@@ -3,8 +3,33 @@
 **/obj/
 app/
 
+# ---- Obfuscar 混淆产物与中间输入（Mapping.txt 是反混淆映射表，泄露等于混淆白做）----
+源码/obf-in/
+源码/obf-out/
+
+# ---- 历史备份与开发缓存 ----
+UI备份_*/
+.zcode/
+.mimocode/
+源码/*.dll
+源码_backup_*/
+
+# ---- 部署产物（发布流水线输出，可随时重建）----
+发布/
+发布_test/
+发布_test_obf/
+rc_it2/
+
+# ---- 截图验收残渣（仅根目录，不影响 源码/Assets）----
+/*.png
+/app_init.txt
+/dwm_log.txt
+
+# ---- 解锁码生成器（含 ECDSA 私钥与工具，绝不入库）----
+解锁码生成器/
+
 # ---- 安装包（体积大，不入库）----
-安装包/*.exe
+安装包/
 
 # ---- IDE / 用户配置 ----
 .vs/
@@ -21,3 +46,10 @@ app/
 Thumbs.db
 desktop.ini
 .DS_Store
+# ---- 证书（私钥绝不能进仓库）----
+证书/
+*.pfx
+*.cer
+
+# ---- 原型构建产物 ----
+UI_LiquidGlass_Prototype/*.exe

@@ -114,6 +114,9 @@ public static class PayloadFormat
         return true;
     }
 
+    /// <summary>manifest 解压输出上限：恶意 manifest（128MB 压缩）可能膨胀到数 GB，无上限会直接 OOM。</summary>
+    private const long MaxInflatedManifestSize = 512L * 1024 * 1024;
+
     private static byte[]? TryBrotli(byte[] data)
     {
         try
@@ -121,7 +124,16 @@ public static class PayloadFormat
             using var input = new MemoryStream(data);
             using var brotli = new BrotliStream(input, CompressionMode.Decompress);
             using var output = new MemoryStream();
-            brotli.CopyTo(output);
+            // 限量拷贝：超过上限立即中止（返回 null = 解析失败），不做无限解压
+            var buf = new byte[1 << 16];
+            long total = 0;
+            int n;
+            while ((n = brotli.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += n;
+                if (total > MaxInflatedManifestSize) return null;
+                output.Write(buf, 0, n);
+            }
             return output.Length > 0 ? output.ToArray() : null;
         }
         catch { return null; }

@@ -90,8 +90,10 @@ public static class WebUiBridge
     /// <summary>以 root 执行一条设备 shell 命令，返回退出码 / stdout / stderr。</summary>
     public static async Task<ExecResult> ExecRootAsync(string adb, string serial, string command)
     {
-        // 远程命令作为单个参数传给 adb shell：su 0 sh -c '<command>'
-        var quoted = "su 0 sh -c '" + command.Replace("'", "'\\''") + "'";
+        // 远程命令作为单个参数传给 adb shell（su 风格按设备检测：su 0 / su -c 自适应）
+        var spfx = $"-s {serial} ";
+        var su = await AndroidTools.DetectSuPrefix(adb, spfx);
+        var quoted = AndroidTools.SuShell(su, command);
         var psi = new ProcessStartInfo
         {
             FileName = adb,
@@ -113,7 +115,21 @@ public static class WebUiBridge
             if (proc is null) return new ExecResult(-1, "", "failed to start adb");
             var outTask = proc.StandardOutput.ReadToEndAsync();
             var errTask = proc.StandardError.ReadToEndAsync();
-            try { await proc.WaitForExitAsync(); } catch { }
+            // 超时保护：设备端命令挂死（如 cat 一个管道）时不能让 adb 进程与 JS Promise 永久悬着
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            try
+            {
+                await proc.WaitForExitAsync(timeoutCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return new ExecResult(-1, "", "command timed out (60s)");
+            }
+            catch
+            {
+                // 进程已退出等竞态，走正常读取路径
+            }
             var so = await outTask;
             var se = await errTask;
             return new ExecResult(proc.ExitCode, so, se);

@@ -1,3 +1,10 @@
+// ------------------------------------------------------------------
+// Ported from AB Download Manager (https://github.com/amir1376/ab-download-manager)
+// Copyright (c) amir1376. Licensed under the Apache License, Version 2.0.
+// Modified: ported from Kotlin to C# and adapted for RomExtractor.
+// See THIRD-PARTY-NOTICES.md and Services/AbDownload/NOTICE.md.
+// ------------------------------------------------------------------
+
 namespace RomExtractor.AbDownload.Part;
 
 /// <summary>
@@ -12,8 +19,13 @@ public sealed class PartSplitSupport
     /// <summary>安全区上界。</summary>
     public long SafeZone { get; set; }
 
-    /// <summary>安全区扩展步长（1MB）。</summary>
-    public const long SAFE_ZONE_SIZE = 128 * 8192;
+    /// <summary>安全区扩展步长（读缓冲前瞻，128KB）：≥80KB 读块即可周转；
+    /// 若沿用 1MB，小段（&lt;1MB+缓冲）第一次扩展就被安全区吞到 To，永远拆不出去。</summary>
+    public const long SAFE_ZONE_SIZE = 128 * 1024;
+
+    /// <summary>可拆分的最小外侧余量（64KB）：更小的余量拆出来的新段也能并行，
+    /// 慢源尾段才能持续被空闲线程分走；段数由 4×线程数上限兜底。</summary>
+    public const long MIN_SPLIT_DELTA = 64 * 1024;
 
     public PartSplitSupport(RangedPart part, object? partEndLock = null)
     {
@@ -81,12 +93,12 @@ public sealed class PartSplitSupport
         }
     }
 
-    /// <summary>仅当安全区外剩余 >= SAFE_ZONE_SIZE 时才值得拆。</summary>
+    /// <summary>仅当安全区外剩余 >= MIN_SPLIT_DELTA 时才值得拆（防止拆出比初始段还小的碎段）。</summary>
     public bool CanSplit()
     {
         if (Part.To is null) return false;
         var delta = Part.To!.Value - SafeZone;
-        return delta >= SAFE_ZONE_SIZE;
+        return delta >= MIN_SPLIT_DELTA;
     }
 
     public override string ToString() =>

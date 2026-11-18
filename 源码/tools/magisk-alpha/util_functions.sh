@@ -2,8 +2,8 @@
 # Magisk General Utility Functions
 ############################################
 
-MAGISK_VER='96221b69-alpha'
-MAGISK_VER_CODE=31000
+MAGISK_VER='0972f67d-alpha'
+MAGISK_VER_CODE=31100
 
 ###################
 # Global Variables
@@ -450,18 +450,6 @@ install_magisk() {
   rm -f new-boot.img
 
   run_migrations
-}
-
-sign_chromeos() {
-  ui_print "- Signing ChromeOS boot image"
-
-  echo > empty
-  ./chromeos/futility vbutil_kernel --pack new-boot.img.signed \
-  --keyblock ./chromeos/kernel.keyblock --signprivate ./chromeos/kernel_data_key.vbprivk \
-  --version 1 --vmlinuz new-boot.img --config empty --arch arm --bootloader empty --flags 0x1
-
-  rm -f empty new-boot.img
-  mv new-boot.img.signed new-boot.img
 }
 
 remove_system_su() {

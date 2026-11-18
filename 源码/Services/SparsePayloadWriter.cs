@@ -39,7 +39,11 @@ public sealed class RangeMap
         try
         {
             Normalize();
-            File.WriteAllText(path, JsonSerializer.Serialize(this));
+            // 原子写：先写临时文件再替换，崩溃/断电不会留下半写的区间记录
+            //（半写的记录声称数据已落盘而实际丢失，后续提取会产出损坏的 payload）
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this));
+            File.Move(tmp, path, overwrite: true);
         }
         catch { }
     }
@@ -160,7 +164,6 @@ public static class SparsePayloadWriter
             var jobs = new List<Task>();
             foreach (var (s, e) in missing)
             {
-                ct.ThrowIfCancellationRequested();
                 var segStart = s;
                 var segEnd = e;
                 jobs.Add(Task.Run(async () =>
@@ -179,10 +182,11 @@ public static class SparsePayloadWriter
                                 writtenNow = written;
                                 doneBytes += delta;
 
-                                // 每 4MB（或区间结束）先落盘再记账，保证记录不会超过真实数据
+                                // 每 4MB（或区间结束）先落盘再记账，保证记录不会超过真实数据；
+                                // Flush(true) 强制写到物理盘，掉电后已记录的区间才真的在盘上
                                 if (written - flushed >= 4 << 20 || written == segEnd - segStart)
                                 {
-                                    fs.Flush();
+                                    fs.Flush(true);
                                     map.Add(segStart + flushed, segStart + written);
                                     map.Save(rangesPath);
                                     flushed = written;
@@ -202,7 +206,7 @@ public static class SparsePayloadWriter
 
                         lock (gate)
                         {
-                            fs.Flush();
+                            fs.Flush(true);
                             map.Add(segStart, segEnd);
                             map.Save(rangesPath);
                         }
@@ -210,20 +214,24 @@ public static class SparsePayloadWriter
                     finally { sem.Release(); }
                 }, ct));
             }
+            // 取消检查必须在收完全部 job 之后：放在调度循环里会在最多 8 个 job 在途时抛出，
+            // using fs 提前 dispose 让在途 job 的 RandomAccess/Flush 以 ObjectDisposedException 故障
             await Task.WhenAll(jobs);
-            fs.Flush();
+            ct.ThrowIfCancellationRequested();
+            fs.Flush(true);
             progress?.Invoke(100);
             log($"[+] 远端 payload 数据已按需取回（{PayloadFormat.FormatSize(doneBytes)} / {sw.Elapsed.TotalSeconds:0.0}s）");
             return true;
         }
         catch (OperationCanceledException)
         {
-            map.Save(rangesPath);
+            // Save 写共享的 path+".tmp" 再 move，必须持 gate 与在途 job 回调里的 Save 串行
+            lock (gate) map.Save(rangesPath);
             throw;
         }
         catch (Exception ex)
         {
-            map.Save(rangesPath);
+            lock (gate) map.Save(rangesPath);
             log($"[-] 取回远端 payload 数据失败: {ex.Message}");
             return false;
         }
