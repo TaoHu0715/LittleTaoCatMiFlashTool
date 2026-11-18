@@ -261,7 +261,7 @@ public sealed partial class MainWindow : Window
                 }
                 else
                 {
-                    ApplyTint(dark: true);
+                    ApplyTint(dark: true); // 拿不到根元素主题时的兜底（SyncTheme 在拿到 fe 后会覆盖）
                 }
             }
             _controller.AddSystemBackdropTarget(connectedTarget);
@@ -270,15 +270,14 @@ public sealed partial class MainWindow : Window
 
         private void SyncTheme(Microsoft.UI.Xaml.FrameworkElement fe)
         {
-            // 必须设置 Theme 让系统知道当前主题，但要在 SetSystemBackdropConfiguration 之后
-            // 重新确认 tint，防止被系统默认值覆盖。
-            // 整体 try/catch：框架回调可能抛 E_INVALIDARG（crash.log 实证），绝不让异常逃进
+            // ⚠️ 材质配方恒为深色（SystemBackdropTheme.Dark）：浅色配方的白亮度层是"奶白死灰"
+            // 元凶（2026-11-19 复现实证——Theme=Light 时 TintOpacity 压到 0.08 窗口仍是一块
+            // 不透的死灰），深色配方的亮度层弱、壁纸真透；浅色主题只影响 XAML 内容层
+            // （卡片由 ApplyBackdrop 注入加白）。整体 try/catch：绝不让异常逃进
             // ActualThemeChanged 事件链——一旦炸断，MainWindow 的切换处理器就不执行，主题永远切不动
             try
             {
-                _configuration.Theme = fe.ActualTheme == ElementTheme.Dark
-                    ? Microsoft.UI.Composition.SystemBackdrops.SystemBackdropTheme.Dark
-                    : Microsoft.UI.Composition.SystemBackdrops.SystemBackdropTheme.Light;
+                _configuration.Theme = Microsoft.UI.Composition.SystemBackdrops.SystemBackdropTheme.Dark;
                 ApplyTint(fe.ActualTheme == ElementTheme.Dark);
             }
             catch { }
@@ -294,18 +293,27 @@ public sealed partial class MainWindow : Window
             try { _configuration.IsInputActive = true; } catch { }
         }
 
-        /// <summary>统一液态玻璃配方：两种主题都用深色材质（亮度层弱，壁纸真透——浅色 Base/Thin
-        /// 材质的白亮度层是"奶白"元凶，实证压不下去）。浅色主题的可读性由卡片加白承担（见
-        /// ApplyBackdrop 的 Liquid* 注入），文字仍是浅色主题的深字。</summary>
+        /// <summary>液态玻璃材质：恒为 Thin 配方 + 深色材质主题（浅色配方的白亮度层会奶白），
+        /// 两种主题只有 tint 色不同——浅色白霜（磨砂玻璃感），深色近黑（烟熏玻璃感）。
+        /// 实证：窗口悬在深色窗口上时近黑 tint = 死灰板，白霜 tint 才有玻璃质感。</summary>
         private void ApplyTint(bool dark)
         {
             if (_controller is null) return;
             try
             {
-                _controller.Kind = Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicKind.Base;
-                _controller.TintColor = Windows.UI.Color.FromArgb(255, 13, 16, 23);
-                _controller.TintOpacity = 0.08f;
-                _controller.FallbackColor = Windows.UI.Color.FromArgb(180, 13, 16, 23);
+                _controller.Kind = Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicKind.Thin;
+                if (dark)
+                {
+                    _controller.TintColor = Windows.UI.Color.FromArgb(255, 13, 16, 23);
+                    _controller.TintOpacity = 0.08f;
+                    _controller.FallbackColor = Windows.UI.Color.FromArgb(180, 13, 16, 23);
+                }
+                else
+                {
+                    _controller.TintColor = Windows.UI.Color.FromArgb(255, 250, 250, 252);
+                    _controller.TintOpacity = 0.12f;
+                    _controller.FallbackColor = Windows.UI.Color.FromArgb(140, 250, 250, 252);
+                }
             }
             catch { }
         }
@@ -314,7 +322,7 @@ public sealed partial class MainWindow : Window
         /// 不同步的话深色配置会留在浅色应用上，整窗泛灰）。</summary>
         public void ApplyTheme(bool dark)
         {
-            ApplyTint(dark);
+            ApplyTint(dark); // 主题只换 tint 色（白霜/近黑），材质配方恒为 Thin 深色主题
         }
 
         protected override void OnTargetDisconnected(Microsoft.UI.Composition.ICompositionSupportsSystemBackdrop disconnectedTarget)
