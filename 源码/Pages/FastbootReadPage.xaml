@@ -2,6 +2,7 @@
     x:Class="RomExtractor.Pages.FastbootReadPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctl="using:RomExtractor.Controls"
     NavigationCacheMode="Required">
 
     <Grid RowSpacing="0">
@@ -52,7 +53,8 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" Text="分区列表" Style="{StaticResource ListHeaderTextStyle}"/>
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                                  Padding="{StaticResource PageScrollViewerGutter}">
                         <Grid x:Name="ReadPartGrid" Margin="4" ColumnSpacing="28"/>
                     </ScrollViewer>
                 </Grid>
@@ -60,9 +62,11 @@
 
             <Border Grid.Row="2" Style="{StaticResource SectionCardStyle}" HorizontalAlignment="Stretch">
                 <StackPanel Spacing="8">
-                    <StackPanel Orientation="Horizontal" Spacing="10">
+                    <ctl:WrapPanel ItemSpacing="10" LineSpacing="8">
                         <Button x:Name="ReadActionBtn" Content="刷入勾选分区" Style="{StaticResource AccentButtonStyle}"/>
                         <Button x:Name="ReadBackBatchBtn" Content="回读勾选分区"/>
+                        <Button x:Name="ReadEraseBatchBtn" Content="擦除勾选分区" IsEnabled="False"
+                                ToolTipService.ToolTip="仅 Fastboot/Fastbootd 模式可用；右键分区可单项擦除。擦除不可撤销。"/>
                         <Button x:Name="ReadInfoHintBtn" VerticalAlignment="Center" Padding="0"
                                 Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="操作说明">
                             <FontIcon Glyph="&#xE946;" FontSize="14" FontWeight="Bold"
@@ -71,7 +75,7 @@
                                 <Flyout Placement="Top">
                                     <TextBlock x:Name="ReadActionHintText" FontSize="12" MaxWidth="340" TextWrapping="Wrap"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               Text="刷写：为勾选的分区选择镜像文件后刷入&#x0a;回读：将分区镜像导出到电脑（默认 下载/TaoCat/分区回读/）"/>
+                                               Text="刷写：为勾选的分区选择镜像文件后刷入&#x0a;回读：将分区镜像导出到电脑（默认 下载/TaoCat/分区回读/）&#x0a;擦除：仅 Fastboot/Fastbootd 模式；勾选后批量擦除，或右键分区单项擦除，操作不可撤销。"/>
                                 </Flyout>
                             </Button.Flyout>
                         </Button>
@@ -86,7 +90,7 @@
                         <Button x:Name="ReadRebootBtn" Content="执行重启" FontSize="12" VerticalAlignment="Center"/>
                         <Button x:Name="ReadOpenBtn" Content="打开回读目录" FontSize="12" VerticalAlignment="Center"
                                 Visibility="Collapsed" Click="OnReadOpenOut"/>
-                    </StackPanel>
+                    </ctl:WrapPanel>
                     <!-- fastboot 刷写实时进度（推送/写入）+ 状态文字，放在操作按钮旁边；刷写结束由 SetBusy(false) 收起进度条 -->
                     <ProgressBar x:Name="ReadFlashBar" Style="{StaticResource SlimProgressStyle}"
                                  Minimum="0" Maximum="100" Value="0" Visibility="Collapsed"

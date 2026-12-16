@@ -35,7 +35,8 @@ public static class CastSessionManager
         public bool Cancelled { get; set; }
         public DateTime Started { get; set; }
         public Process? Proc { get; set; }
-        public volatile bool WindowSeen; // 摆位任务发现过窗口；false + 进程退出 = 卡死（会占"已在投屏"坑）
+        public volatile bool WindowSeen;
+        public volatile bool WindowTimedOut; // 看护确认超时后才按卡死重试。
     }
 
     /// <summary>会话数变化（启动/退出/重连/停止）时触发；可能在任意线程触发，订阅方自行调度回 UI 线程。</summary>
@@ -60,14 +61,7 @@ public static class CastSessionManager
     /// 退出尾部是否属于瞬态连接类失败（USB 抖动/设备掉线）——这类才值得自动重连。
     /// ScrcpyPage 主投屏退出判定也复用此方法。
     /// </summary>
-    public static bool IsTransientExit(string tail) =>
-        tail.Contains("Server connection failed") ||
-        tail.Contains("Device disconnected") ||
-        tail.Contains("error: device") ||
-        tail.Contains("Connection reset") ||
-        tail.Contains("Broken pipe") ||
-        tail.Contains("Unknown device message type") || // Android 17 设备消息不兼容（实测 type 50）
-        tail.Contains("Controller error");
+    public static bool IsTransientExit(string tail) => ScrcpyRetryPolicy.IsTransientExit(tail);
 
     /// <summary>
     /// 等待设备进入可用态（adb state=device）。offline/unauthorized/拔线都算未就绪——
@@ -183,26 +177,17 @@ public static class CastSessionManager
     {
         error = "";
         if (s.Cancelled) { error = "已停止"; return false; }
-        var args = $"-s {s.Serial} --new-display --start-app={s.Pkg} --window-title=\"{s.Title}\" --window-x={s.Wx} --window-y={s.Wy}";
+        var args = $"-s {AndroidTools.OneArg(s.Serial)} --new-display --start-app={s.Pkg} --window-title=\"{s.Title}\" --window-x={s.Wx} --window-y={s.Wy}";
         if (s.NoAudio) args += " --no-audio";
 
         try
         {
-            // 覆盖目录可能被早期清单换入成残缺版（exe 在、DLL 缺），启动前先自愈补齐
-            ToolsUpdateService.EnsureDirComplete("platform-tools");
             // 不重定向 stdout（scrcpy 默认不往 stdout 写，视频走内部通道）；
             // 重定向 stderr：scrcpy 所有日志/错误走 stderr，出问题要能看见
-            var psi = new ProcessStartInfo
-            {
-                FileName = s.ScrcpyPath,
-                Arguments = args,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardError = true
-            };
-            // scrcpy 独立目录（tools\scrcpy\），不在 platform-tools 里——靠 ADB 环境变量定位 adb
             var adbPath = AndroidTools.ToolPath("adb.exe");
-            if (!string.IsNullOrEmpty(adbPath)) psi.Environment["ADB"] = adbPath;
+            var psi = AndroidToolchain.CreateScrcpyStartInfo(s.ScrcpyPath, args, adbPath);
+            psi.RedirectStandardOutput = false;
+            psi.StandardOutputEncoding = null;
             var proc = Process.Start(psi);
             if (proc is null) { error = "Process.Start 返回 null"; return false; }
 
@@ -210,6 +195,7 @@ public static class CastSessionManager
             s.Pid = proc.Id;
             s.Started = DateTime.UtcNow;
             s.WindowSeen = false; // 重连复用同一 Session：清掉上一轮的窗口标志
+            s.WindowTimedOut = false;
 
             var myPid = proc.Id; // 捕获本次 pid：重连后 Exited 回调不得按新 pid 误删新会话
             proc.EnableRaisingEvents = true;
@@ -266,14 +252,16 @@ public static class CastSessionManager
         }
 
         try { EncryptedLogger.Log("ERROR", "投屏-多开退出", $"pkg={s.Pkg}, code={exitCode}, retry={s.Retry}, seen={s.WindowSeen}, stderr=[{tailStr}]"); } catch { }
+        if (s.Cancelled) return;
+        var detail = string.IsNullOrWhiteSpace(tailStr) ? "未返回错误详情" : tailStr;
+        try { MainWindow.GlobalLogs?.Log("err", $"[-] {s.AppName} 投屏失败（代码 {exitCode}）: {detail}"); } catch { }
 
         // 两类值得自动重连：
         // 1) 瞬态连接类失败（USB 抖动/设备掉线/协议抖动）
-        // 2) 卡死（窗口从未创建就退了——并发启动卡在建窗前，杀掉重开）
+        // 2) 看护任务确认 60 秒未建窗并终止进程。
         // 存活超过 20 秒才死说明是中途抖动，重置连击计数，慢性掉线可以一直陪跑
-        var stuck = !s.WindowSeen;
-        if (s.Cancelled) return;
-        if (!IsTransientExit(tailStr) && !stuck) return;
+        var stuck = s.WindowTimedOut;
+        if (!ScrcpyRetryPolicy.ShouldRetry(exitCode, s.Cancelled, stuck, tailStr)) return;
         // 卡死路径必须消耗预算（60 秒才触发，必然 >20s，若重置就永远杀不完 → 死循环）
         if (!stuck && DateTime.UtcNow - s.Started > TimeSpan.FromSeconds(20)) s.Retry = 0;
         if (s.Retry >= MaxRetry)
@@ -409,6 +397,7 @@ public static class CastSessionManager
             // 杀掉释放坑位，退出回调按 stuck 走就绪重连
             try { EncryptedLogger.Log("WARN", "投屏-多开", $"pkg={s.Pkg} 60 秒无窗口，判定卡死 pid={pid}，已清理并转重连"); } catch { }
             try { MainWindow.GlobalLogs?.Log("warn", $"[!] {s.AppName} 窗口创建卡死，自动清理并重连…"); } catch { }
+            s.WindowTimedOut = true;
             try { if (s.Proc is { HasExited: false }) s.Proc.Kill(entireProcessTree: true); } catch { }
         }
         catch { }

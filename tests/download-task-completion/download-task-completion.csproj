@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Models/DownloadTask.cs" Link="DownloadTask.cs" />
+  </ItemGroup>
+</Project>

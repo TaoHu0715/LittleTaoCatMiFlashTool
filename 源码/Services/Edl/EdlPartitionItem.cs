@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Dispatching;
 
@@ -34,6 +35,10 @@ public sealed class EdlPartitionItem : INotifyPropertyChanged
 
     /// <summary>刷写用的起始扇区（XML 来源为厂商精确值；GPT 来源按扇区大小换算）。</summary>
     public long StartSector { get; init; }
+    /// <summary>rawprogram 中的末尾相对地址原样交给写入工具。</summary>
+    public string? StartSectorExpression { get; init; }
+    public string StartSectorArgument => StartSectorExpression ?? StartSector.ToString(CultureInfo.InvariantCulture);
+    public long FileSectorOffset { get; init; }
     /// <summary>刷写用的扇区数。</summary>
     public long NumSectors { get; init; }
     /// <summary>刷写用的扇区大小。</summary>

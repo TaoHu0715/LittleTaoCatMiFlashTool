@@ -1,0 +1,167 @@
+param([Parameter(Mandatory=$true)][string]$Workspace, [switch]$UniversalInstaller, [switch]$HideEdlFlashing, [string]$DotNetPath)
+$ErrorActionPreference = 'Stop'
+$Workspace = (Resolve-Path -LiteralPath $Workspace).Path
+$sourceRoot = Join-Path $Workspace ([string][char]0x6E90 + [char]0x7801)
+. (Join-Path $PSScriptRoot 'scripts\Resolve-DotNetSdk.ps1')
+$dotnet = Resolve-TaoCatDotNetSdk -RepositoryRoot $Workspace -DotNetPath $DotNetPath
+$iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+if (-not (Test-Path -LiteralPath $iscc)) { throw ('Required build tool missing: ' + $iscc) }
+$cert = Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq '2CF5DF9D6700EC9E0676F82E25560F4157946FDF' -and $_.HasPrivateKey } | Select-Object -First 1
+if (-not $cert) { throw 'Existing release signing certificate unavailable.' }
+$projectPath = Join-Path $sourceRoot 'RomExtractor.csproj'
+[xml]$project = Get-Content -LiteralPath $projectPath -Raw -Encoding UTF8
+$iss = Get-Content -LiteralPath (Join-Path $sourceRoot 'setup.iss') -Raw -Encoding UTF8
+$versionMatch = [regex]::Match($iss, '(?m)^AppVersion=([0-9A-Za-z.-]+)\r?$')
+$version = $versionMatch.Groups[1].Value
+if (-not $versionMatch.Success -or $version -ne $project.SelectSingleNode('/Project/PropertyGroup/InformationalVersion').InnerText) {
+    throw 'AppVersion and InformationalVersion must match.'
+}
+$installerBase = 'LittleTaoCatMiFlashTool_Setup_v' + $version
+if (-not $iss.Contains('OutputBaseFilename=' + $installerBase + '_x64_ARM64')) {
+    throw 'Installer filename version does not match AppVersion.'
+}
+if ($HideEdlFlashing) {
+    $normalInstallerBase = $installerBase
+    $installerBase = 'LittleTaoCatMiFlashTool_NoEDL_Setup_v' + $version
+    $iss = $iss.Replace('AppName=Little Tao Cat Mi Flash Tool', 'AppName=Little Tao Cat Mi Flash Tool (隐藏9008版)')
+    $iss = $iss.Replace('AppVersion=' + $version, ('AppId={{D4F08C4A-4E1B-42A2-8A45-3D5BB9D7E0A6}}' + "`r`n" + 'AppVersion=' + $version))
+    $iss = $iss.Replace('DefaultDirName={localappdata}\LittleTaoCatMiFlashTool', 'DefaultDirName={localappdata}\LittleTaoCatMiFlashTool_NoEDL')
+    $iss = $iss.Replace('OutputBaseFilename=' + $normalInstallerBase + '_x64_ARM64', 'OutputBaseFilename=' + $installerBase + '_x64_ARM64')
+    $iss = $iss.Replace('Name: "{autoprograms}\Little Tao Cat Mi Flash Tool";', 'Name: "{autoprograms}\Little Tao Cat Mi Flash Tool (隐藏9008版)";')
+    $iss = $iss.Replace('Name: "{autodesktop}\Little Tao Cat Mi Flash Tool";', 'Name: "{autodesktop}\Little Tao Cat Mi Flash Tool (隐藏9008版)";')
+    $iss = $iss.Replace('Description: "运行 LittleTaoCatMiFlashTool";', 'Description: "运行 LittleTaoCatMiFlashTool（隐藏9008版）";')
+}
+
+function Invoke-BuildDotNet([string[]]$Arguments) {
+    Push-Location -LiteralPath $Workspace
+    try {
+        & $dotnet @Arguments | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw ('dotnet failed: ' + ($Arguments -join ' ')) }
+    } finally {
+        Pop-Location
+    }
+}
+
+Invoke-BuildDotNet @('tool', 'restore')
+$stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+$releasePrefix = if ($HideEdlFlashing) { 'release_winui3_noedl_' } else { 'release_winui3_' }
+$releaseRoot = Join-Path $Workspace ($releasePrefix + $stamp)
+if (Test-Path -LiteralPath $releaseRoot) { throw 'Release path already exists.' }
+New-Item -ItemType Directory -Path $releaseRoot | Out-Null
+
+function Get-PayloadManifest([string]$Directory) {
+    $manifest = @{}
+    foreach ($file in Get-ChildItem -LiteralPath $Directory -File -Recurse) {
+        $relative = $file.FullName.Substring($Directory.Length + 1)
+        $manifest[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    }
+    return $manifest
+}
+
+function Publish-Architecture([string]$Architecture, [string]$Platform, [string]$PayloadName) {
+    $rid = 'win-' + $Architecture
+    $publish = Join-Path $releaseRoot ('publish\' + $Architecture)
+    $buildOutput = (Join-Path $releaseRoot ('build\' + $Architecture)) + '\'
+    $payload = Join-Path $releaseRoot $PayloadName
+    $obfuscated = Join-Path $releaseRoot ('obfuscated\' + $Architecture)
+    Write-Host ('Publishing ' + $rid)
+    $publishArguments = @('publish', $projectPath, '-c', 'Release', '-r', $rid, '--self-contained', 'true',
+        ('-p:Platform=' + $Platform), ('-p:OutputPath=' + $buildOutput))
+    if ($HideEdlFlashing) { $publishArguments += '-p:HideEdlFlashing=true' }
+    $publishArguments += @('--output', $publish)
+    Invoke-BuildDotNet $publishArguments
+    New-Item -ItemType Directory -Path $payload | Out-Null
+    Copy-Item -Path (Join-Path $publish '*') -Destination $payload -Recurse -Force
+    foreach ($file in Get-ChildItem -LiteralPath $payload -File -Recurse -Filter '*.pdb') { Remove-Item -LiteralPath $file.FullName -Force }
+    [xml]$config = Get-Content -LiteralPath (Join-Path $sourceRoot 'obfuscar.xml') -Raw
+    $config.Obfuscator.SelectSingleNode('Var[@name="InPath"]').SetAttribute('value', [string]$publish)
+    $config.Obfuscator.SelectSingleNode('Var[@name="OutPath"]').SetAttribute('value', [string]$obfuscated)
+    $config.Obfuscator.Module.SetAttribute('file', [string](Join-Path $publish 'RomExtractor.dll'))
+    $configPath = Join-Path $releaseRoot ('obfuscar-' + $Architecture + '.xml')
+    $config.Save($configPath)
+    Invoke-BuildDotNet @('tool', 'run', 'obfuscar.console', '--', $configPath)
+    $obfDll = Join-Path $obfuscated 'RomExtractor.dll'
+    if (-not (Test-Path -LiteralPath $obfDll)) { throw ('Obfuscated DLL missing: ' + $rid) }
+    Copy-Item -LiteralPath $obfDll -Destination (Join-Path $payload 'RomExtractor.dll') -Force
+    $published = Get-PayloadManifest $publish
+    $shipped = Get-PayloadManifest $payload
+    $expected = @($published.Keys | Where-Object { [IO.Path]::GetExtension($_) -ne '.pdb' })
+    if ($expected.Count -ne $shipped.Count) { throw ('Recursive copy count mismatch: ' + $rid) }
+    foreach ($relative in $expected) {
+        if (-not $shipped.ContainsKey($relative)) { throw ('Payload file missing: ' + $relative) }
+        if ($relative -ne 'RomExtractor.dll' -and $published[$relative] -ne $shipped[$relative]) { throw ('Copy mismatch: ' + $relative) }
+    }
+    if (@($shipped.Keys | Where-Object { $_ -match '(?i)(\.pdb$|(^|\\)Mapping\.txt$)' }).Count -ne 0) { throw 'Debug symbols or obfuscation mapping remain in payload.' }
+    $lines = @($shipped.Keys | Sort-Object | ForEach-Object { $shipped[$_] + '  ' + $PayloadName + '/' + $_.Replace('\','/') })
+    [IO.File]::WriteAllLines((Join-Path $releaseRoot ($PayloadName + '-sha256.txt')), [string[]]$lines, [Text.UTF8Encoding]::new($false))
+    return [pscustomobject]@{ Architecture = $Architecture; Directory = $payload; Manifest = $shipped }
+}
+
+# Separate WinUI builds and obfuscation outputs; never overlay ARM64 onto x64.
+$x64 = Publish-Architecture 'x64' 'x64' 'app'
+$arm64 = Publish-Architecture 'arm64' 'ARM64' 'app-arm64'
+$installerPayload = Join-Path $releaseRoot 'installer-payload'
+foreach ($name in @('common', 'x64', 'arm64')) { New-Item -ItemType Directory -Path (Join-Path $installerPayload $name) -Force | Out-Null }
+function Copy-InstallerFile([string]$Source, [string]$Group, [string]$Relative) {
+    $destination = Join-Path (Join-Path $installerPayload $Group) $Relative
+    New-Item -ItemType Directory -Path (Split-Path $destination) -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $Source $Relative) -Destination $destination
+}
+$commonCount = 0
+foreach ($relative in $x64.Manifest.Keys) {
+    if ($arm64.Manifest.ContainsKey($relative) -and $x64.Manifest[$relative] -eq $arm64.Manifest[$relative]) {
+        Copy-InstallerFile $x64.Directory 'common' $relative
+        $commonCount++
+    } else {
+        Copy-InstallerFile $x64.Directory 'x64' $relative
+    }
+}
+foreach ($relative in $arm64.Manifest.Keys) {
+    if (-not $x64.Manifest.ContainsKey($relative) -or $x64.Manifest[$relative] -ne $arm64.Manifest[$relative]) { Copy-InstallerFile $arm64.Directory 'arm64' $relative }
+}
+
+$iss = $iss.Replace('SetupIconFile=Assets\icon.ico', ('SetupIconFile=' + (Join-Path $sourceRoot 'Assets\icon.ico')))
+$iss = $iss.Replace('OutputDir=..\' + [char]0x5B89 + [char]0x88C5 + [char]0x5305, ('OutputDir=' + $releaseRoot))
+$iss = $iss.Replace('Source: "installer-payload\', ('Source: "' + $installerPayload + '\'))
+$issPath = Join-Path $releaseRoot 'setup.iss'
+[IO.File]::WriteAllText($issPath, $iss, [Text.UTF8Encoding]::new($true))
+
+# Default to separate installers; retain universal packaging only as an explicit option.
+if ($UniversalInstaller) {
+    & (Join-Path $Workspace 'scripts\Test-ArchitecturePackage.ps1') -ReleaseDirectory $releaseRoot -ExpectedDotNetMajor 10
+    & $iscc $issPath
+    if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+    $installer = Join-Path $releaseRoot ($installerBase + '_x64_ARM64.exe')
+    if (-not (Test-Path -LiteralPath $installer)) { throw 'Installer missing.' }
+    $signed = Set-AuthenticodeSignature -LiteralPath $installer -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' -ErrorAction SilentlyContinue
+    if ($signed.Status -ne 'Valid') { $signed = Set-AuthenticodeSignature -LiteralPath $installer -Certificate $cert -HashAlgorithm SHA256 }
+    if ($signed.Status -ne 'Valid') { throw ('Installer signature not valid: ' + $signed.Status + ' ' + $signed.StatusMessage) }
+    $installers = @($installer)
+} else {
+    & (Join-Path $Workspace 'scripts\Package-ArchitectureInstallers.ps1') -ReleaseDirectory $releaseRoot -OutputDirectory $releaseRoot -ExpectedDotNetMajor 10
+    $installers = @('x64', 'arm64') | ForEach-Object { Join-Path $releaseRoot ($installerBase + '_' + $_ + '.exe') }
+}
+$publicCert = Join-Path $Workspace 'signing\cert.cer'
+if (Test-Path -LiteralPath $publicCert) { Copy-Item -LiteralPath $publicCert -Destination (Join-Path $releaseRoot 'cert.cer') }
+$notice = Join-Path $Workspace 'INSTALL_RISK_NOTICE.md'
+if (Test-Path -LiteralPath $notice) { Copy-Item -LiteralPath $notice -Destination $releaseRoot }
+$architectureNotice = Join-Path $Workspace 'docs\WINDOWS-ARCHITECTURES.md'
+Copy-Item -LiteralPath $architectureNotice -Destination $releaseRoot
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archives = @()
+foreach ($info in @($x64, $arm64)) {
+    $portableVariant = if ($HideEdlFlashing) { '_NoEDL' } else { '' }
+    $zip = Join-Path $releaseRoot ('LittleTaoCatMiFlashTool' + $portableVariant + '_Portable_v' + $version + '_' + $info.Architecture + '.zip')
+    [IO.Compression.ZipFile]::CreateFromDirectory($info.Directory, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+    $archives += $zip
+}
+$checksums = @(@($installers) + $archives | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($_) })
+[IO.File]::WriteAllLines((Join-Path $releaseRoot 'SHA256SUMS.txt'), [string[]]$checksums, [Text.UTF8Encoding]::new($false))
+Write-Output ('RELEASE_ROOT=' + $releaseRoot)
+if ($HideEdlFlashing) { Write-Output 'VARIANT=9008 flashing page hidden and navigation disabled' }
+Write-Output ('X64_PAYLOAD_FILES=' + $x64.Manifest.Count)
+Write-Output ('ARM64_PAYLOAD_FILES=' + $arm64.Manifest.Count)
+Write-Output ('COMMON_FILES=' + $commonCount)
+foreach ($installer in $installers) { Write-Output ('SIGNATURE=' + [IO.Path]::GetFileName($installer) + ':' + (Get-AuthenticodeSignature -LiteralPath $installer).Status) }
+Get-Item -LiteralPath (@($installers) + $archives) | Select-Object FullName,Length | Format-List

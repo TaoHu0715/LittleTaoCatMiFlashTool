@@ -24,7 +24,7 @@
 
             <!-- ==================== Tab 0: 小米一键Root ==================== -->
             <PivotItem Header="小米一键Root" Margin="0">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="{StaticResource PageScrollViewerGutter}">
                     <StackPanel Margin="0,8,0,0">
 
                         <!-- 流程说明 -->
@@ -71,8 +71,8 @@
                                             <ComboBoxItem Content="Magisk Alpha" Tag="magisk-alpha"/>
                                             <ComboBoxItem Content="Magisk Delta / Kitsune" Tag="magisk-delta"/>
                                             <ComboBoxItem Content="KernelSU（官方）" Tag="kernelsu"/>
-                                            <ComboBoxItem Content="SukiSU" Tag="sukisu"/>
-                                            <ComboBoxItem Content="ReSukiSU" Tag="resukisu"/>
+                                            <ComboBoxItem Content="SukiSU Nova" Tag="sukisu"/>
+                                            <ComboBoxItem Content="BakaSU（原 ReSukiSU）" Tag="resukisu"/>
                                             <ComboBoxItem Content="APatch" Tag="apatch"/>
                                         </ComboBox>
                                     </StackPanel>
@@ -135,6 +135,8 @@
                                                 ToolTipService.ToolTip="选 Magisk 系 APK（官方/Alpha/Kitsune/fork 均可），修补材料从该 APK 解出；KernelSU 系/APatch 不适用"/>
                                         <Button Grid.Column="2" x:Name="RootMagiskApkClearBtn" Content="清除" Visibility="Collapsed" Click="OnClearRootMagiskApk"/>
                                     </Grid>
+                                    <TextBlock x:Name="RootMagiskApkError" Visibility="Collapsed" TextWrapping="Wrap"
+                                               Foreground="{ThemeResource SystemFillColorCriticalBrush}" FontSize="12"/>
                                 </StackPanel>
 
                                 <ProgressBar x:Name="RootProgress" Style="{StaticResource SlimProgressStyle}" Visibility="Collapsed" Margin="0,12,0,0"/>
@@ -175,7 +177,7 @@
 
             <!-- ==================== Tab 1: Root 修补 ==================== -->
             <PivotItem Header="Root 修补" Margin="0">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="{StaticResource PageScrollViewerGutter}">
                     <StackPanel Margin="0,8,0,0">
                         <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
                             <StackPanel>
@@ -285,6 +287,8 @@
                                                 ToolTipService.ToolTip="选 Magisk 系 APK（官方/Alpha/Kitsune/fork 均可），修补材料（magisk/magiskinit/boot_patch.sh）从该 APK 解出"/>
                                         <Button Grid.Column="2" x:Name="MagiskApkClearBtn" Content="清除" Visibility="Collapsed" Click="OnClearMagiskApk"/>
                                     </Grid>
+                                    <TextBlock x:Name="MagiskApkError" Visibility="Collapsed" TextWrapping="Wrap"
+                                               Foreground="{ThemeResource SystemFillColorCriticalBrush}" FontSize="12"/>
                                 </StackPanel>
 
                                 <Grid Margin="0,12,0,0">
@@ -378,7 +382,7 @@
 
             <!-- ==================== Tab 2: 模块管理 ==================== -->
             <PivotItem Header="模块管理" Margin="0">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="{StaticResource PageScrollViewerGutter}">
                     <StackPanel Margin="0,8,0,0">
                         <!-- Root 状态 + 模块安装 并排 -->
                         <Grid Margin="0,0,0,12" ColumnSpacing="12">
@@ -394,18 +398,26 @@
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
-                                    <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
                                         <FontIcon Glyph="&#xE730;" FontSize="22" VerticalAlignment="Center"/>
-                                        <StackPanel VerticalAlignment="Center">
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                             <TextBlock Text="Root 状态" Style="{StaticResource SectionHeaderTextStyle}"/>
                                             <TextBlock x:Name="ManagerInfoText" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                        TextWrapping="Wrap" Text="检测中…"/>
                                         </StackPanel>
-                                    </StackPanel>
+                                    </Grid>
                                     <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8"
                                                 HorizontalAlignment="Right" Margin="0,10,0,0">
                                         <Button x:Name="GetManagerApkBtn" Content="获取管理器APK" Click="OnGetManagerApk"
-                                                ToolTipService.ToolTip="从官方 GitHub Release 下载 Root 管理器安装包（可选 Magisk / KernelSU / APatch，默认跟随 root 方案），存到 Downloads 并装到已连接设备"/>
+                                                ToolTipService.ToolTip="管理器 APK 保存到 下载\TaoCat\RootManagers；有设备连接时会继续安装"/>
+                                        <Button Click="OnLocateManagerApk" ToolTipService.ToolTip="定位最近下载的管理器 APK"
+                                                AutomationProperties.Name="定位最近下载的管理器 APK" Padding="7,4">
+                                            <FontIcon Glyph="&#xE8B7;" FontSize="16"/>
+                                        </Button>
                                         <Button x:Name="RefreshModulesBtn" Content="刷新" MinWidth="60" Click="OnRefreshModules"/>
                                     </StackPanel>
                                 </Grid>
@@ -530,7 +542,7 @@
 
             <!-- ==================== Tab 3: SH 脚本 ==================== -->
             <PivotItem Header="SH 脚本" Margin="0">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="{StaticResource PageScrollViewerGutter}">
                     <StackPanel Margin="0,8,0,0">
                         <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
                             <StackPanel>

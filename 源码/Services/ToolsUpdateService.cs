@@ -37,6 +37,8 @@ public static class ToolsUpdateService
         public string? Inner { get; set; }
         /// <summary>true = 解出所有匹配项，各自落 basename（Out 仅在零匹配时用于报错名）。</summary>
         public bool All { get; set; }
+        /// <summary>可选伴随文件（如图标）；缺少时不影响完整运行时校验。</summary>
+        public bool Optional { get; set; }
         /// <summary>落地文件名；All 模式下填 "auto" = 用匹配项的自身文件名。</summary>
         public string Out { get; set; } = "";
     }
@@ -134,6 +136,9 @@ public static class ToolsUpdateService
     /// </summary>
     public static void EnsureDirComplete(string dir)
     {
+        // ADB is pinned to the imported bundle; scrcpy falls back as a complete runtime.
+        // Filling this shared directory file by file can mix incompatible client/server/DLLs.
+        if (dir.Equals("platform-tools", StringComparison.OrdinalIgnoreCase)) return;
         try
         {
             var ovr = Path.Combine(OverrideRoot, dir);
@@ -309,12 +314,19 @@ public static class ToolsUpdateService
                 err = "网络/接口失败：" + Short(msg);
             }
             state.Applied.TryGetValue(c.Id, out var ap);
+            var hasOverride = IsOverridden(c.Dir);
+            if (c.Id == "scrcpy" && hasOverride &&
+                !AndroidToolchain.IsCompleteScrcpyBundle(Path.Combine(OverrideRoot, c.Dir)))
+            {
+                ap = null; // Display the version actually used after a complete-bundle fallback.
+                err ??= "投屏覆盖文件不完整，当前使用内置版本；请重新更新组件。";
+            }
             var current = ap?.Version ?? c.BuiltinVersion;
             list.Add(new ComponentStatus(
                 c.Id, c.Name, c.Repo, c.Dir,
                 c.BuiltinVersion, ap?.Version, current,
                 latest, c.CheckOnly, c.CheckNote,
-                IsOverridden(c.Dir), err));
+                hasOverride, err));
         }
         return list;
     }
@@ -406,24 +418,32 @@ public static class ToolsUpdateService
             {
                 if (!got.TryGetValue(f.Asset, out var local))
                 {
-                    missing.Add(f.Out);
+                    if (!f.Optional) missing.Add(f.Out);
                     continue;
                 }
                 if (f.All)
                 {
                     // 解出全部匹配项，各落自身文件名（如 scrcpy 的 av*.dll，版本滚动文件名会变）
                     var outs = await ExtractAllMatching(f, local, stage, work, ct);
-                    if (outs.Count == 0) { missing.Add(f.Out); continue; }
+                    if (outs.Count == 0) { if (!f.Optional) missing.Add(f.Out); continue; }
                     foreach (var (outName, p) in outs) staged.Add((outName, p));
                     continue;
                 }
                 var dest = Path.Combine(stage, f.Out);
                 if (await ExtractAsync(f, local, dest, work, ct)) staged.Add((f.Out, dest));
-                else missing.Add(f.Out);
+                else if (!f.Optional) missing.Add(f.Out);
             }
             if (staged.Count == 0) throw new Exception("解包失败：没有任何文件就绪，未做任何改动");
             if (atomic && missing.Count > 0)
                 throw new Exception($"文件不完整（缺 {string.Join("、", missing.Take(5))}{(missing.Count > 5 ? "…" : "")}），已中止，现有文件不受影响");
+
+            if (comp.Id == "scrcpy")
+            {
+                AndroidToolchain.ValidateScrcpyBundle(stage);
+                // Upstream scrcpy archives also carry stock ADB DLLs. Keep the application's
+                // imported MeowArch set unchanged and shared by every connection entry point.
+                staged.RemoveAll(f => AndroidToolchain.IsSharedFile(f.Out));
+            }
 
             // 3) 基础校验：体积 + exe 的 MZ 头（防下到 HTML 错误页之类）
             foreach (var (outName, p) in staged)
@@ -476,7 +496,7 @@ public static class ToolsUpdateService
                 // （如 scrcpy 的 swresample-7.dll / scrcpy.png / adb 套件）。整目录换入若
                 // 只带清单文件，exe 的 DLL 依赖会在新目录缺货——Windows 加载器只在 exe
                 // 同目录找依赖，不会回落内置目录，缺一个就「找不到 xxx.dll」起不来
-                if (hadPrev && Directory.Exists(prev))
+                if (comp.Id != "scrcpy" && hadPrev && Directory.Exists(prev))
                 {
                     foreach (var old in Directory.EnumerateFiles(prev))
                     {
@@ -569,7 +589,7 @@ public static class ToolsUpdateService
             var re = new Regex(f0.AssetPattern, RegexOptions.IgnoreCase);
             var asset = release.Assets.FirstOrDefault(x => re.IsMatch(x.Name))
                 ?? throw new Exception($"Release 中没有匹配 {f0.AssetPattern} 的资产");
-            list.Add(new MfFile { Asset = asset.Name, Inner = f0.Inner, Out = f0.Out, All = f0.All });
+            list.Add(new MfFile { Asset = asset.Name, Inner = f0.Inner, Out = f0.Out, All = f0.All, Optional = f0.Optional });
         }
         return list;
     }

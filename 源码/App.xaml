@@ -13,6 +13,9 @@
             <converters:RunDateConverter x:Key="RunDateConverter"/>
             <converters:BoolToVisibilityConverter x:Key="BoolToVisibilityConverter"/>
 
+            <!-- 页面主滚动区为系统叠加滚动条留出右侧空隙，避免滚动条压在卡片边框上 -->
+            <Thickness x:Key="PageScrollViewerGutter">0,0,14,0</Thickness>
+
             <!-- ═══ 覆盖 WinUI 3 系统主题资源，强制所有 Button 无边框 ═══ -->
             <Thickness x:Key="ButtonBorderThemeThickness">0</Thickness>
             <Thickness x:Key="ButtonBorderThicknessPointerOver">0</Thickness>
@@ -115,14 +118,97 @@
                 <Setter Property="Padding" Value="10,6"/>
             </Style>
 
+            <!-- 玻璃按钮：整面柔光而非顶部亮条；模糊由现有窗口背板提供。 -->
+            <SolidColorBrush x:Key="LiquidButtonBg" Color="#18FFFFFF"/>
+            <SolidColorBrush x:Key="LiquidButtonHoverOverlay" Color="#18FFFFFF"/>
+            <SolidColorBrush x:Key="LiquidButtonPressedOverlay" Color="#18000000"/>
+            <LinearGradientBrush x:Key="LiquidButtonSheen" StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#30FFFFFF" Offset="0"/>
+                <GradientStop Color="#0CFFFFFF" Offset="0.42"/>
+                <GradientStop Color="#00FFFFFF" Offset="0.68"/>
+                <GradientStop Color="#10FFFFFF" Offset="1"/>
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="LiquidButtonDepth" StartPoint="0,0" EndPoint="0.2,1">
+                <GradientStop Color="#00000000" Offset="0.35"/>
+                <GradientStop Color="#0D000000" Offset="1"/>
+            </LinearGradientBrush>
+            <ControlTemplate x:Key="LiquidButtonTemplate" TargetType="Button">
+                <Grid x:Name="RootGrid" Background="Transparent">
+                    <VisualStateManager.VisualStateGroups>
+                        <VisualStateGroup x:Name="CommonStates">
+                            <VisualStateGroup.Transitions>
+                                <VisualTransition GeneratedDuration="0:0:0.12"/>
+                                <VisualTransition To="Pressed" GeneratedDuration="0:0:0.06"/>
+                                <VisualTransition To="Disabled" GeneratedDuration="0:0:0"/>
+                            </VisualStateGroup.Transitions>
+                            <VisualState x:Name="Normal"/>
+                            <VisualState x:Name="PointerOver">
+                                <VisualState.Setters>
+                                    <Setter Target="HoverLayer.Opacity" Value="1"/>
+                                    <Setter Target="Sheen.Opacity" Value="1"/>
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Pressed">
+                                <VisualState.Setters>
+                                    <Setter Target="PressedLayer.Opacity" Value="1"/>
+                                    <Setter Target="Sheen.Opacity" Value="0.25"/>
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Disabled">
+                                <VisualState.Setters>
+                                    <Setter Target="RootGrid.Opacity" Value="0.45"/>
+                                    <Setter Target="Sheen.Opacity" Value="0"/>
+                                </VisualState.Setters>
+                            </VisualState>
+                        </VisualStateGroup>
+                    </VisualStateManager.VisualStateGroups>
+                    <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}"/>
+                    <Border Background="{StaticResource LiquidButtonDepth}" CornerRadius="{TemplateBinding CornerRadius}"
+                            IsHitTestVisible="False"/>
+                    <Border x:Name="Sheen" Background="{StaticResource LiquidButtonSheen}" Opacity="0.6"
+                            CornerRadius="{TemplateBinding CornerRadius}" IsHitTestVisible="False"/>
+                    <Border x:Name="HoverLayer" Background="{ThemeResource LiquidButtonHoverOverlay}" Opacity="0"
+                            CornerRadius="{TemplateBinding CornerRadius}" IsHitTestVisible="False"/>
+                    <Border x:Name="PressedLayer" Background="{ThemeResource LiquidButtonPressedOverlay}" Opacity="0"
+                            CornerRadius="{TemplateBinding CornerRadius}" IsHitTestVisible="False"/>
+                    <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      ContentTransitions="{TemplateBinding ContentTransitions}"
+                                      HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      Margin="{TemplateBinding Padding}" Foreground="{TemplateBinding Foreground}"
+                                      FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}"
+                                      FontWeight="{TemplateBinding FontWeight}"/>
+                </Grid>
+            </ControlTemplate>
+            <Style x:Key="LiquidButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="{ThemeResource LiquidButtonBg}"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="CornerRadius" Value="12"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Padding" Value="12,6"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                <Setter Property="UseSystemFocusVisuals" Value="True"/>
+                <Setter Property="Template" Value="{StaticResource LiquidButtonTemplate}"/>
+            </Style>
+            <Style x:Key="AccentButtonStyle" TargetType="Button" BasedOn="{StaticResource LiquidButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+                <Setter Property="Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
+                <Setter Property="CornerRadius" Value="14"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Padding" Value="18,9"/>
+            </Style>
+            <Style TargetType="Button" BasedOn="{StaticResource LiquidButtonStyle}"/>
+
             <!-- 控件：紧凑按钮 / 细进度条 / 列表项卡片 / 卡中卡 -->
             <Style x:Key="CompactButtonStyle" TargetType="Button" BasedOn="{StaticResource LiquidButtonStyle}">
                 <Setter Property="MinHeight" Value="30"/>
                 <Setter Property="Padding" Value="11,4"/>
             </Style>
             <!-- 动作卡按钮：整块可点（图标+标题+说明），无线调试等操作入口用 -->
-            <Style x:Key="ActionTileButtonStyle" TargetType="Button">
-                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorSecondaryBrush}"/>
+            <Style x:Key="ActionTileButtonStyle" TargetType="Button" BasedOn="{StaticResource LiquidButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource LiquidToolBg}"/>
                 <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
                 <Setter Property="BorderThickness" Value="1"/>
                 <Setter Property="CornerRadius" Value="6"/>
@@ -188,114 +274,6 @@
                 <Setter Property="BorderThickness" Value="1"/>
                 <Setter Property="CornerRadius" Value="12"/>
                 <Setter Property="Padding" Value="12"/>
-            </Style>
-            <!-- ═══ 液态玻璃按钮体系 ═══ -->
-            <!-- 普通按钮：极淡半透白（毛玻璃模糊由窗口级亚克力提供，按钮只做一层薄霜；
-                 实证：窗口内 AcrylicBrush 采样不到系统背板，会渲染成实心白/黑，不可用） -->
-            <SolidColorBrush x:Key="LiquidButtonBg" Color="#12FFFFFF"/>
-            <SolidColorBrush x:Key="LiquidButtonBgHover" Color="#22FFFFFF"/>
-            <!-- 强化边缘光：渐变描边从微亮顶部到底部暗影 -->
-            <LinearGradientBrush x:Key="LiquidButtonBorder" StartPoint="0,0" EndPoint="0,1">
-                <GradientStop Color="#35FFFFFF" Offset="0"/>
-                <GradientStop Color="#18FFFFFF" Offset="0.5"/>
-                <GradientStop Color="#12000000" Offset="1"/>
-            </LinearGradientBrush>
-            <!-- ═══ 液态玻璃按钮基础样式 ═══ -->
-            <Style x:Key="LiquidButtonStyle" TargetType="Button">
-                <Setter Property="Background" Value="{ThemeResource LiquidButtonBg}"/>
-                <Setter Property="BorderThickness" Value="0"/>
-                <Setter Property="CornerRadius" Value="12"/>
-                <Setter Property="FontSize" Value="12"/>
-                <Setter Property="Padding" Value="12,6"/>
-                <Setter Property="UseSystemFocusVisuals" Value="False"/>
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="Button">
-                            <Grid x:Name="RootGrid">
-                                <Border x:Name="Bg"
-                                        Background="{TemplateBinding Background}"
-                                        CornerRadius="{TemplateBinding CornerRadius}"/>
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                  Margin="{TemplateBinding Padding}"/>
-                                <VisualStateManager.VisualStateGroups>
-                                    <VisualStateGroup x:Name="CommonStates">
-                                        <VisualState x:Name="Normal"/>
-                                        <VisualState x:Name="PointerOver">
-                                            <Storyboard>
-                                                <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="Background">
-                                                    <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource LiquidButtonBgHover}"/>
-                                                </ObjectAnimationUsingKeyFrames>
-                                            </Storyboard>
-                                        </VisualState>
-                                        <VisualState x:Name="Pressed">
-                                            <Storyboard>
-                                                <DoubleAnimation Storyboard.TargetName="RootGrid" Storyboard.TargetProperty="Opacity" To="0.85" Duration="0:0:0.05"/>
-                                            </Storyboard>
-                                        </VisualState>
-                                        <VisualState x:Name="Disabled">
-                                            <Storyboard>
-                                                <DoubleAnimation Storyboard.TargetName="RootGrid" Storyboard.TargetProperty="Opacity" To="0.45" Duration="0"/>
-                                            </Storyboard>
-                                        </VisualState>
-                                    </VisualStateGroup>
-                                </VisualStateManager.VisualStateGroups>
-                            </Grid>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
-            </Style>
-            <!-- 默认应用液态玻璃样式到所有 Button -->
-            <Style TargetType="Button" BasedOn="{StaticResource LiquidButtonStyle}"/>
-            <!-- ═══ 主按钮（强调色）：使用系统强调色 + 液态玻璃效果 ═══ -->
-            <Style x:Key="AccentButtonStyle" TargetType="Button">
-                <Setter Property="BorderThickness" Value="0"/>
-                <Setter Property="CornerRadius" Value="14"/>
-                <Setter Property="Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
-                <Setter Property="FontSize" Value="12"/>
-                <Setter Property="FontWeight" Value="SemiBold"/>
-                <Setter Property="Padding" Value="18,9"/>
-                <Setter Property="UseSystemFocusVisuals" Value="False"/>
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="Button">
-                            <Grid x:Name="RootGrid">
-                                <!-- 直接使用 ThemeResource，确保莫奈取色动态更新 -->
-                                <Border x:Name="Bg"
-                                        Background="{ThemeResource AccentFillColorDefaultBrush}"
-                                        CornerRadius="{TemplateBinding CornerRadius}"/>
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                  Margin="{TemplateBinding Padding}"
-                                                  Foreground="{TemplateBinding Foreground}"
-                                                  FontSize="{TemplateBinding FontSize}"
-                                                  FontWeight="{TemplateBinding FontWeight}"/>
-                                <VisualStateManager.VisualStateGroups>
-                                    <VisualStateGroup x:Name="CommonStates">
-                                        <VisualState x:Name="Normal"/>
-                                        <VisualState x:Name="PointerOver">
-                                            <Storyboard>
-                                                <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="Background">
-                                                    <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource AccentFillColorSecondaryBrush}"/>
-                                                </ObjectAnimationUsingKeyFrames>
-                                            </Storyboard>
-                                        </VisualState>
-                                        <VisualState x:Name="Pressed">
-                                            <Storyboard>
-                                                <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="Background">
-                                                    <DiscreteObjectKeyFrame KeyTime="0" Value="{ThemeResource AccentFillColorTertiaryBrush}"/>
-                                                </ObjectAnimationUsingKeyFrames>
-                                            </Storyboard>
-                                        </VisualState>
-                                        <VisualState x:Name="Disabled">
-                                            <Storyboard>
-                                                <DoubleAnimation Storyboard.TargetName="RootGrid" Storyboard.TargetProperty="Opacity" To="0.45" Duration="0"/>
-                                            </Storyboard>
-                                        </VisualState>
-                                    </VisualStateGroup>
-                                </VisualStateManager.VisualStateGroups>
-                            </Grid>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
             </Style>
         </ResourceDictionary>
     </Application.Resources>

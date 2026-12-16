@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);CS0067</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../源码/Services/DownloadManager.cs" Link="DownloadManager.cs" />
+    <Compile Include="../../源码/Services/DownloadTaskRecovery.cs" Link="DownloadTaskRecovery.cs" />
+    <Compile Include="../../源码/Models/DownloadTask.cs" Link="DownloadTask.cs" />
+    <Compile Include="../../源码/Services/AbDownload/Destination/IncompleteFileUtil.cs" Link="IncompleteFileUtil.cs" />
+  </ItemGroup>
+</Project>

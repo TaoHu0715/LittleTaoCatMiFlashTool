@@ -4,11 +4,19 @@
 *.cs    text eol=crlf
 *.xaml  text eol=crlf
 *.csproj text eol=crlf
+*.props text eol=crlf
+*.targets text eol=crlf
+*.sln   text eol=crlf
+*.ps1   text eol=crlf
 *.iss   text eol=crlf
 *.md    text eol=crlf
 
 # shell 脚本必须保持 LF（Linux 下执行）
 *.sh    text eol=lf
+
+# 保留内嵌 XML / JavaScript 多行字符串原有的 LF 内容
+源码/Services/NotificationManager.cs text eol=lf
+源码/Services/WebUiBridge.cs text eol=lf
 
 # 二进制文件不做换行转换
 *.exe   binary

@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
@@ -19,13 +19,12 @@ public sealed partial class DeviceInfoPage : Page
     private CancellationTokenSource? _cts;
     private readonly DispatcherQueue _queue;
     private int _detecting; // 0=空闲, 1=检测中
+    private int _refreshPending;
     private string _lastStatus = "";
     private string _currentMode = "";
     private string _currentSerial = "";
-    private string? _lastNavUsbSig;
     private string _lastWirelessIp = "";
     private string _lastWirelessPort = "";
-    private string? _lastSelectedSerial;
     private bool _pageActive;
     private bool _fullInfoLoaded;
     private string _cachedBrand = "-", _cachedModel = "-", _cachedCodename = "-";
@@ -63,9 +62,7 @@ public sealed partial class DeviceInfoPage : Page
         };
     }
 
-    // 页面缓存模式（NavigationCacheMode=Required）下 Loaded 只触发一次，
-    // 用导航事件管理轮询定时器。定时器常驻不停止：
-    // 即使切到其他页面，设备插拔仍要实时更新左下角侧边栏（侧边栏是全局的）。
+    // 导航回来时消费监控器最新快照；USB 树不变也可能已经授权、切换模式或改选设备。
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
@@ -75,54 +72,15 @@ public sealed partial class DeviceInfoPage : Page
         DeviceMonitor.DevicesChanged += OnDevicesChanged;
         SetInfoCopyHints(DeviceInfoGrid);
 
-        var sig = UsbPnp.GetUsbTreeSignature();
-        var selSerial = MainWindow.SelectedSerial;
-        if (sig == _lastNavUsbSig && selSerial == _lastSelectedSerial && !string.IsNullOrEmpty(_currentSerial))
-        {
-            RefreshSidebarFromShared();
-            return;
-        }
-
-        // 如果当前设备已经读过完整信息，只更新侧边栏不重新读取
-        if (!string.IsNullOrEmpty(_currentSerial) && _fullInfoLoaded && DeviceMonitor.Devices.Count > 0)
-        {
-            var device = DeviceMonitor.Devices.FirstOrDefault(d => d.Serial == _currentSerial);
-            if (!string.IsNullOrEmpty(device.Serial))
-            {
-                _lastNavUsbSig = sig;
-                _lastSelectedSerial = selSerial;
-                RefreshSidebarFromShared();
-                return;
-            }
-        }
-
-        // 如果 DeviceMonitor 已有设备，直接使用缓存（避免重复检测）
-        if (DeviceMonitor.Devices.Count > 0)
-        {
-            var device = DeviceMonitor.Devices[0];
-            _lastNavUsbSig = sig;
-            _lastSelectedSerial = selSerial;
-            _currentSerial = device.Serial;
-            _currentMode = device.Mode;
-            RefreshSidebarFromShared();
-            // 如果还没读过完整信息，才异步读取
-            if (!_fullInfoLoaded)
-            {
-                _ = LoadDeviceInfoSafe(device.Serial, CancellationToken.None);
-            }
-            return;
-        }
-
-        _lastNavUsbSig = sig;
-        _lastSelectedSerial = selSerial;
-        _lastStatus = "";
-        OnDetect(null!, null!);
+        RefreshSidebarFromShared();
+        _ = QuietDetectAsync();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
         _pageActive = false;
+        Interlocked.Exchange(ref _refreshPending, 0);
         DeviceMonitor.DevicesChanged -= OnDevicesChanged;
     }
 
@@ -135,7 +93,7 @@ public sealed partial class DeviceInfoPage : Page
         try
         {
             var dp = new Windows.ApplicationModel.DataTransfer.DataPackage
-                { RequestedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy };
+            { RequestedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy };
             dp.SetText(tb.Text);
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
         }
@@ -178,9 +136,6 @@ public sealed partial class DeviceInfoPage : Page
     private async void OnGlobalSerialChanged(string? serial)
     {
         if (!_pageActive) return;
-        _lastStatus = "";
-        _currentSerial = "";
-        _lastNavUsbSig = null;
         await QuietDetectAsync();
     }
 
@@ -208,6 +163,11 @@ public sealed partial class DeviceInfoPage : Page
                     RefreshSidebar(mode == "FastbootD" ? "FastbootD 已连接" : "Fastboot 已连接",
                         DeviceMonitor.Codename, DeviceMonitor.BlStatus, DeviceMonitor.AbSlot);
                 }
+                else if (mode is "9008" or "MTK")
+                {
+                    var hint = serial.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ? serial : "未装驱动";
+                    RefreshSidebar($"{mode} 已连接（{hint}）", "-", "-", "-");
+                }
                 else
                 {
                     RefreshSidebar("ADB 已连接", DeviceMonitor.Codename, DeviceMonitor.BlStatus, DeviceMonitor.AbSlot);
@@ -219,10 +179,15 @@ public sealed partial class DeviceInfoPage : Page
 
     private async Task QuietDetectAsync()
     {
-        if (Interlocked.CompareExchange(ref _detecting, 1, 0) != 0) return;
+        if (!_pageActive) return;
+        if (Interlocked.CompareExchange(ref _detecting, 1, 0) != 0)
+        {
+            Interlocked.Exchange(ref _refreshPending, 1);
+            return;
+        }
         try
         {
-            var devices = await ListAllDevicesAsync(CancellationToken.None);
+            var devices = DeviceMonitor.Devices.ToList();
 
             string? newStatus = null;
             string? serial = null;
@@ -257,21 +222,19 @@ public sealed partial class DeviceInfoPage : Page
             // 此处调用会导致 DevicesChanged → QuietDetectAsync 无限循环
 
             if (newStatus is null) newStatus = "未连接";
-            if (newStatus == _lastStatus) return;
+            if (newStatus == _lastStatus && (newMode != "ADB" || _fullInfoLoaded)) return;
             _lastStatus = newStatus;
             Logs.Log("info", $"[*] 设备状态: {newStatus}");
-            _currentMode = newMode ?? "";
-            _currentSerial = serial ?? "";
+            SetCurrentDevice(serial, newMode);
 
             // 设备状态变化时（插入/拔出/切换模式），完整刷新设备信息
             if (newMode == "ADB" && serial is not null)
             {
                 AdbStatusText.Text = "ADB";
                 Logs.Log("ok", $"[+] 检测到新设备 {serial}（ADB 模式）");
-                if (!_fullInfoLoaded || _currentSerial != serial)
+                if (!_fullInfoLoaded)
                 {
-                    await LoadDeviceInfo(serial, CancellationToken.None);
-                    _fullInfoLoaded = true;
+                    _fullInfoLoaded = await LoadDeviceInfo(serial, CancellationToken.None);
                 }
             }
             else if ((newMode is "Fastboot" or "FastbootD") && serial is not null)
@@ -292,12 +255,42 @@ public sealed partial class DeviceInfoPage : Page
                 // 未授权 / 离线 / Recovery / Sideload 等：显示状态、清空读不了的详情，
                 // 不再让页面停留在上一台设备的残影上
                 _fullInfoLoaded = false;
-                AdbStatusText.Text = newMode;
                 ClearDeviceInfo();
+                AdbStatusText.Text = newMode;
             }
         }
-        catch { }
-        finally { Interlocked.Exchange(ref _detecting, 0); }
+        catch { _lastStatus = ""; }
+        finally { CompleteDetection(); }
+    }
+
+    private void CompleteDetection()
+    {
+        Interlocked.Exchange(ref _detecting, 0);
+        if (Interlocked.Exchange(ref _refreshPending, 0) != 0 && _pageActive)
+            _queue.TryEnqueue(async () => await QuietDetectAsync());
+    }
+
+    private void ResetDeviceInfoCache()
+    {
+        _cachedBrand = _cachedModel = _cachedCodename = "-";
+        _cachedRomVersion = _cachedPatch = "-";
+        _cachedCpuAbi = _cachedCpuCodename = _cachedKernel = "-";
+        _cachedBuildId = _cachedSerial = _cachedHwRev = _cachedFlashType = _cachedStorage = "-";
+        _cachedBl = _cachedAbSlot = _cachedResolution = _cachedBattery = "-";
+    }
+
+    private void SetCurrentDevice(string? serial, string? mode)
+    {
+        var identityChanged = _currentSerial != (serial ?? "");
+        if (identityChanged || _currentMode != (mode ?? ""))
+            _fullInfoLoaded = false;
+        if (identityChanged)
+        {
+            ResetDeviceInfoCache();
+            ClearDeviceInfo();
+        }
+        _currentSerial = serial ?? "";
+        _currentMode = mode ?? "";
     }
 
     private void SetBusy(bool busy)
@@ -404,183 +397,177 @@ public sealed partial class DeviceInfoPage : Page
 
         try
         {
-        if (showRefreshState)
-        {
-            RefreshDevicesBtn.IsEnabled = false;
-            RefreshDevicesBtn.Content = "刷新中…";
-        }
-
-        _cts?.Cancel();
-        _cts?.Dispose();
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
-        StatusText.Text = "检测中…";
-        Logs.Log("info", "[*] 检测 adb / fastboot 设备…");
-        try
-        {
-            var devices = await ListAllDevicesAsync(ct);
-
-            // 选中的设备优先
-            var selected = SelectedSerial();
-            string? serial = null; string? state = null;
-            if (selected is not null)
-            {
-                var hit = devices.FirstOrDefault(d => d.Serial == selected);
-                if (hit.Serial is not null) { serial = hit.Serial; state = hit.Mode; }
-            }
-            // 否则取第一个 ADB 设备
-            if (serial is null)
-            {
-                var hit = devices.FirstOrDefault(d => d.Mode == "ADB");
-                if (hit.Serial is not null) { serial = hit.Serial; state = hit.Mode; }
-            }
-            // 再退到第一个任意设备
-            if (serial is null && devices.Count > 0) { serial = devices[0].Serial; state = devices[0].Mode; }
-
-            if (serial is null)
-            {
-                // 如果 DeviceMonitor 有缓存设备信息，使用缓存（避免重复检测失败）
-                if (!showRefreshState && !string.IsNullOrEmpty(DeviceMonitor.ActiveSerial))
-                {
-                    Logs.Log("info", "[*] 使用缓存设备信息");
-                    serial = DeviceMonitor.ActiveSerial;
-                    state = DeviceMonitor.ActiveMode;
-                    // 先用缓存信息更新页面和侧边栏
-                    _currentMode = state ?? "";
-                    _currentSerial = serial;
-                    AdbStatusText.Text = state ?? "ADB";
-                    // 9008/MTK 是串口设备（QDLoader/VCOM）：读不了品牌/代号，只显示连接状态，
-                    // 不进 LoadDeviceInfoSafe（拿 COM 口跑 adb getprop 只会失败刷错误日志）
-                    if (state is "9008" or "MTK")
-                    {
-                        var portHint = serial.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ? serial : "未装驱动";
-                        Logs.Log("ok", $"[+] 设备 {serial}，{state} 模式（串口设备）");
-                        RefreshSidebar($"{state} 已连接（{portHint}）", "-", "-", "-");
-                        ClearDeviceInfo();
-                        return;
-                    }
-                    var fbCache = DeviceMonitor.IsFastbootMode(state);
-                    RefreshSidebar(fbCache ? (state == "FastbootD" ? "FastbootD 已连接" : "Fastboot 已连接") : "ADB 已连接",
-                                   DeviceMonitor.Codename, DeviceMonitor.BlStatus, DeviceMonitor.AbSlot);
-                    // 然后尝试读取详细信息（模式感知：fastboot 走 fastboot，adb 走 adb）
-                    _ = LoadDeviceInfoSafe(serial, ct);
-                    return;
-                }
-                else
-                {
-                    Logs.Log("info", "[*] 未检测到设备");
-                    AdbStatusText.Text = "-";
-                    Logs.Log("warn", "[!] 未检测到设备（adb / fastboot）");
-                    ClearDeviceInfo();
-                    _currentMode = "";
-                    _currentSerial = "";
-                    // 无设备也同步清空全局下拉框，避免断开后残留旧设备
-                    DeviceMonitor.SetDetection(new List<(string, string)>(), null, null);
-                    // 记住上次无线设备 IP，断开后方便重连
-                    if (!string.IsNullOrEmpty(_lastWirelessIp))
-                    {
-                        WirelessIpBox.Text = _lastWirelessIp;
-                        WirelessPortBox.Text = _lastWirelessPort;
-                    }
-                    RefreshSidebar("未连接", "-", "-", "-");
-                    return;
-                }
-            }
-
-            _currentMode = state ?? "";
-            _currentSerial = serial;
-
-            // 同步到 DeviceMonitor：页面自己检测到的设备也要让全局下拉框可见。
-            // 不调会导致 DeviceMonitor.Devices 为空 → DevicesChanged 不触发 → 左下角设备选择器始终「未连接」。
-            // SetDetection 内部会触发 DevicesChanged，但 QuietDetectAsync 有 _detecting 守卫 + _lastStatus 去重，不会循环。
-            DeviceMonitor.SetDetection(devices, serial, state);
-
-            // 无线设备自动填入手动连接框，方便断开后重连
-            if (serial.Contains(':'))
-            {
-                var parts = serial.Split(':');
-                _lastWirelessIp = parts[0];
-                _lastWirelessPort = parts.Length > 1 ? parts[1] : "5555";
-                WirelessIpBox.Text = _lastWirelessIp;
-                WirelessPortBox.Text = _lastWirelessPort;
-            }
-
-            switch (state)
-            {
-                case "ADB":
-                    AdbStatusText.Text = "ADB";
-                    Logs.Log("ok", $"[+] 设备 {serial}，ADB 模式");
-                    try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=ADB"); } catch { }
-                    await LoadDeviceInfo(serial, ct);
-                    break;
-                case "Fastboot":
-                    AdbStatusText.Text = "Fastboot";
-                    Logs.Log("ok", $"[+] 设备 {serial}，Fastboot 模式");
-                    try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=Fastboot"); } catch { }
-                    await LoadFastbootInfo(serial, ct);
-                    break;
-                case "FastbootD":
-                    AdbStatusText.Text = "FastbootD";
-                    Logs.Log("ok", $"[+] 设备 {serial}，FastbootD（userspace）模式");
-                    try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=FastbootD"); } catch { }
-                    await LoadFastbootInfo(serial, ct);
-                    break;
-                // adb 状态经 ListAllDevicesAsync 映射为中文（未授权/Recovery/Sideload），
-                // case 必须写映射后的值，否则永远落到 default、专用提示不生效
-                case "未授权":
-                    AdbStatusText.Text = "未授权";
-                    Logs.Log("warn", $"[!] 设备 {serial} 未授权，请在手机上允许 USB 调试");
-                    try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=unauthorized"); } catch { }
-                    ClearDeviceInfo();
-                    break;
-                case "Recovery":
-                    AdbStatusText.Text = "Recovery";
-                    Logs.Log("ok", $"[+] 设备 {serial}，Recovery 模式");
-                    try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=recovery"); } catch { }
-                    ClearDeviceInfo();
-                    break;
-                case "Sideload":
-                    AdbStatusText.Text = "Sideload";
-                    Logs.Log("ok", $"[+] 设备 {serial}，Sideload 模式");
-                    try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=sideload"); } catch { }
-                    ClearDeviceInfo();
-                    break;
-                default:
-                    AdbStatusText.Text = state;
-                    Logs.Log("info", $"[*] 设备 {serial}，{state}");
-                    try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state={state}"); } catch { }
-                    ClearDeviceInfo();
-                    break;
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            StatusText.Text = "已取消";
-        }
-        catch (Exception ex)
-        {
-            StatusText.Text = "刷新失败";
-            Logs.Log("err", $"[-] 检测失败: {ex.Message}");
-            try { EncryptedLogger.Log("ERROR", "设备刷新", ex.ToString()); } catch { }
-        }
-        finally
-        {
             if (showRefreshState)
             {
-                RefreshDevicesBtn.Content = "刷新设备";
-                RefreshDevicesBtn.IsEnabled = true;
+                RefreshDevicesBtn.IsEnabled = false;
+                RefreshDevicesBtn.Content = "刷新中…";
             }
-            // 互斥标志全路径释放（入口对 Detect/Quiet 两类调用都加了 _detecting 互斥）
-            Interlocked.Exchange(ref _detecting, 0);
 
-            // 只清「检测中…」进行中标记：取消/失败分支刚写的状态文本要留给用户看，不能一帧未渲染就被清掉
-            if (StatusText.Text == "检测中…") StatusText.Text = "";
-        }
+            _cts?.Cancel();
+            _cts?.Dispose();
+            _cts = new CancellationTokenSource();
+            var ct = _cts.Token;
+            StatusText.Text = "检测中…";
+            Logs.Log("info", "[*] 检测 adb / fastboot 设备…");
+            try
+            {
+                var devices = await ListAllDevicesAsync(ct);
+
+                // 选中的设备优先
+                var selected = SelectedSerial();
+                string? serial = null; string? state = null;
+                if (selected is not null)
+                {
+                    var hit = devices.FirstOrDefault(d => d.Serial == selected);
+                    if (hit.Serial is not null) { serial = hit.Serial; state = hit.Mode; }
+                }
+                // 否则取第一个 ADB 设备
+                if (serial is null)
+                {
+                    var hit = devices.FirstOrDefault(d => d.Mode == "ADB");
+                    if (hit.Serial is not null) { serial = hit.Serial; state = hit.Mode; }
+                }
+                // 再退到第一个任意设备
+                if (serial is null && devices.Count > 0) { serial = devices[0].Serial; state = devices[0].Mode; }
+
+                if (serial is null)
+                {
+                    // 如果 DeviceMonitor 有缓存设备信息，使用缓存（避免重复检测失败）
+                    if (!showRefreshState && !string.IsNullOrEmpty(DeviceMonitor.ActiveSerial))
+                    {
+                        Logs.Log("info", "[*] 使用缓存设备信息");
+                        serial = DeviceMonitor.ActiveSerial;
+                        state = DeviceMonitor.ActiveMode;
+                        // 先用缓存信息更新页面和侧边栏
+                        SetCurrentDevice(serial, state);
+                        AdbStatusText.Text = state ?? "ADB";
+                        // 9008/MTK 是串口设备（QDLoader/VCOM）：读不了品牌/代号，只显示连接状态，
+                        // 不进 LoadDeviceInfoSafe（拿 COM 口跑 adb getprop 只会失败刷错误日志）
+                        if (state is "9008" or "MTK")
+                        {
+                            var portHint = serial.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ? serial : "未装驱动";
+                            Logs.Log("ok", $"[+] 设备 {serial}，{state} 模式（串口设备）");
+                            RefreshSidebar($"{state} 已连接（{portHint}）", "-", "-", "-");
+                            ClearDeviceInfo();
+                            return;
+                        }
+                        var fbCache = DeviceMonitor.IsFastbootMode(state);
+                        RefreshSidebar(fbCache ? (state == "FastbootD" ? "FastbootD 已连接" : "Fastboot 已连接") : "ADB 已连接",
+                                       DeviceMonitor.Codename, DeviceMonitor.BlStatus, DeviceMonitor.AbSlot);
+                        // 然后尝试读取详细信息（模式感知：fastboot 走 fastboot，adb 走 adb）
+                        await LoadDeviceInfoSafe(serial, ct);
+                        return;
+                    }
+                    else
+                    {
+                        Logs.Log("info", "[*] 未检测到设备");
+                        AdbStatusText.Text = "-";
+                        Logs.Log("warn", "[!] 未检测到设备（adb / fastboot）");
+                        ClearDeviceInfo();
+                        SetCurrentDevice(null, null);
+                        // 无设备也同步清空全局下拉框，避免断开后残留旧设备
+                        DeviceMonitor.SetDetection(new List<(string, string)>(), null, null);
+                        // 记住上次无线设备 IP，断开后方便重连
+                        if (!string.IsNullOrEmpty(_lastWirelessIp))
+                        {
+                            WirelessIpBox.Text = _lastWirelessIp;
+                            WirelessPortBox.Text = _lastWirelessPort;
+                        }
+                        RefreshSidebar("未连接", "-", "-", "-");
+                        return;
+                    }
+                }
+
+                SetCurrentDevice(serial, state);
+
+                // 同步到 DeviceMonitor：页面自己检测到的设备也要让全局下拉框可见。
+                // 不调会导致 DeviceMonitor.Devices 为空 → DevicesChanged 不触发 → 左下角设备选择器始终「未连接」。
+                // SetDetection 内部会触发 DevicesChanged，但 QuietDetectAsync 有 _detecting 守卫 + _lastStatus 去重，不会循环。
+                DeviceMonitor.SetDetection(devices, serial, state);
+
+                // 无线设备自动填入手动连接框，方便断开后重连
+                if (serial.Contains(':'))
+                {
+                    var parts = serial.Split(':');
+                    _lastWirelessIp = parts[0];
+                    _lastWirelessPort = parts.Length > 1 ? parts[1] : "5555";
+                    WirelessIpBox.Text = _lastWirelessIp;
+                    WirelessPortBox.Text = _lastWirelessPort;
+                }
+
+                switch (state)
+                {
+                    case "ADB":
+                        AdbStatusText.Text = "ADB";
+                        Logs.Log("ok", $"[+] 设备 {serial}，ADB 模式");
+                        try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=ADB"); } catch { }
+                        _fullInfoLoaded = await LoadDeviceInfo(serial, ct);
+                        break;
+                    case "Fastboot":
+                        AdbStatusText.Text = "Fastboot";
+                        Logs.Log("ok", $"[+] 设备 {serial}，Fastboot 模式");
+                        try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=Fastboot"); } catch { }
+                        await LoadFastbootInfo(serial, ct);
+                        break;
+                    case "FastbootD":
+                        AdbStatusText.Text = "FastbootD";
+                        Logs.Log("ok", $"[+] 设备 {serial}，FastbootD（userspace）模式");
+                        try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=FastbootD"); } catch { }
+                        await LoadFastbootInfo(serial, ct);
+                        break;
+                    // adb 状态经 ListAllDevicesAsync 映射为中文（未授权/Recovery/Sideload），
+                    // case 必须写映射后的值，否则永远落到 default、专用提示不生效
+                    case "未授权":
+                        AdbStatusText.Text = "未授权";
+                        Logs.Log("warn", $"[!] 设备 {serial} 未授权，请在手机上允许 USB 调试");
+                        try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=unauthorized"); } catch { }
+                        ClearDeviceInfo();
+                        break;
+                    case "Recovery":
+                        AdbStatusText.Text = "Recovery";
+                        Logs.Log("ok", $"[+] 设备 {serial}，Recovery 模式");
+                        try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=recovery"); } catch { }
+                        ClearDeviceInfo();
+                        break;
+                    case "Sideload":
+                        AdbStatusText.Text = "Sideload";
+                        Logs.Log("ok", $"[+] 设备 {serial}，Sideload 模式");
+                        try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state=sideload"); } catch { }
+                        ClearDeviceInfo();
+                        break;
+                    default:
+                        AdbStatusText.Text = state;
+                        Logs.Log("info", $"[*] 设备 {serial}，{state}");
+                        try { EncryptedLogger.Log("INFO", "设备检测", $"serial={serial}, state={state}"); } catch { }
+                        ClearDeviceInfo();
+                        break;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                StatusText.Text = "已取消";
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = "刷新失败";
+                Logs.Log("err", $"[-] 检测失败: {ex.Message}");
+                try { EncryptedLogger.Log("ERROR", "设备刷新", ex.ToString()); } catch { }
+            }
+            finally
+            {
+                if (showRefreshState)
+                {
+                    RefreshDevicesBtn.Content = "刷新设备";
+                    RefreshDevicesBtn.IsEnabled = true;
+                }
+                // 只清「检测中…」进行中标记：取消/失败分支刚写的状态文本要留给用户看，不能一帧未渲染就被清掉
+                if (StatusText.Text == "检测中…") StatusText.Text = "";
+            }
         }
         finally
         {
             // 外层兜底：内层 try 之前的准备步骤（cts 重建等）若抛异常，同样必须释放互斥
-            Interlocked.Exchange(ref _detecting, 0);
+            CompleteDetection();
         }
     }
 
@@ -619,11 +606,11 @@ public sealed partial class DeviceInfoPage : Page
         return false;
     }
 
-    private async Task LoadDeviceInfo(string serial, CancellationToken ct)
+    private async Task<bool> LoadDeviceInfo(string serial, CancellationToken ct)
     {
         Logs.Log("info", "[*] 读取设备详细信息…");
         var adb = AndroidTools.ToolPath("adb.exe");
-        if (adb is null) { Logs.Log("err", "[-] 未找到 adb.exe"); return; }
+        if (adb is null) { Logs.Log("err", "[-] 未找到 adb.exe"); return false; }
 
         var props = new (string Prop, string Label)[]
         {
@@ -662,7 +649,7 @@ public sealed partial class DeviceInfoPage : Page
         tasks.Add(ReadKernelAsync(adb, serial, ct));
         // 编译版本：ro.build.display.id
         tasks.Add(ReadBuildIdAsync(adb, serial, ct));
-            // 序列号：ro.serialno 优先（设备序列号），SoC serial_number 是芯片标识不是设备序列号，不再混用
+        // 序列号：ro.serialno 优先（设备序列号），SoC serial_number 是芯片标识不是设备序列号，不再混用
         tasks.Add(ReadSerialAsync(adb, serial, ct));
         // 主板ID：硬件版本号（hw-revision 经内核命令行进系统，ADB 模式读 ro.boot.hw-revision）
         tasks.Add(ReadHwRevAsync(adb, serial, ct));
@@ -725,16 +712,18 @@ public sealed partial class DeviceInfoPage : Page
             });
         }
         Logs.Log("ok", "[+] 设备信息读取完成");
-            // 只有至少一个属性读到有效值时才写 DeviceMonitor 缓存
-            // 全部都是 "-" 说明设备已断开，保留上一次有效值避免污染侧边栏
-            if (_cachedCodename != "-" || _cachedBl != "-" || _cachedAbSlot != "-")
+        // 只有至少一个属性读到有效值时才写 DeviceMonitor 缓存
+        // 全部都是 "-" 说明设备已断开，保留上一次有效值避免污染侧边栏
+        if (_cachedCodename != "-" || _cachedBl != "-" || _cachedAbSlot != "-")
+        {
+            _queue.TryEnqueue(() =>
             {
-                _queue.TryEnqueue(() =>
-                {
-                    DeviceMonitor.SetInfo(CodenameText.Text ?? "-", BlStatusText.Text ?? "-", AbSlotText.Text ?? "-");
-                    RefreshSidebar("ADB 已连接", CodenameText.Text ?? "", BlStatusText.Text ?? "", AbSlotText.Text ?? "");
-                });
-            }
+                DeviceMonitor.SetInfo(CodenameText.Text ?? "-", BlStatusText.Text ?? "-", AbSlotText.Text ?? "-");
+                RefreshSidebar("ADB 已连接", CodenameText.Text ?? "", BlStatusText.Text ?? "", AbSlotText.Text ?? "");
+            });
+        }
+        return results.Any(r => (r.Prop is "ro.product.brand" or "ro.product.model" or "ro.product.device")
+            && r.Val != "-");
     }
 
     private void RefreshSidebar(string status, string codename, string bl, string ab)
@@ -795,8 +784,7 @@ public sealed partial class DeviceInfoPage : Page
 
             // adb 准备好了，读取详细信息
             Logs.Log("info", "[*] 读取设备详细信息…");
-            await LoadDeviceInfo(serial, ct);
-            _fullInfoLoaded = true;
+            _fullInfoLoaded = await LoadDeviceInfo(serial, ct);
         }
         catch (OperationCanceledException) { }
         catch { }
@@ -1182,8 +1170,14 @@ public sealed partial class DeviceInfoPage : Page
             {
                 var h = health switch
                 {
-                    "1" => "未知", "2" => "良好", "3" => "过热", "4" => "已死亡",
-                    "5" => "过压", "6" => "未指定", "7" => "冷", _ => health
+                    "1" => "未知",
+                    "2" => "良好",
+                    "3" => "过热",
+                    "4" => "已死亡",
+                    "5" => "过压",
+                    "6" => "未指定",
+                    "7" => "冷",
+                    _ => health
                 };
                 bits.Add(h);
             }
@@ -1535,6 +1529,12 @@ public sealed partial class DeviceInfoPage : Page
 
     private async void OnInstallDriver(object sender, RoutedEventArgs e)
     {
+        if (System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64)
+        {
+            StatusText.Text = "ARM64 电脑请安装设备厂商提供的 ARM64 USB 驱动。";
+            Logs.Log("warn", "[!] 内置 OPLUS 驱动包未适配 ARM64；请安装厂商提供的签名 ARM64 驱动后重新连接设备。");
+            return;
+        }
         var driverPath = Path.Combine(AppContext.BaseDirectory, "tools", "drivers", "OPLUS_Driver_4.0.1.6.exe");
         if (!File.Exists(driverPath))
         {

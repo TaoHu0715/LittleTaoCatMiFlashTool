@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/Edl/EdlFirehoseCommand.cs" Link="EdlFirehoseCommand.cs" />
+    <Compile Include="../../源码/Services/Edl/EdlRawProgramXml.cs" Link="EdlRawProgramXml.cs" />
+    <Compile Include="../../源码/Services/Edl/EdlReadbackXml.cs" Link="EdlReadbackXml.cs" />
+    <None Update="fixtures/*.xml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

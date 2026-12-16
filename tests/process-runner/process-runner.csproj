@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/ProcessRunner.cs" Link="ProcessRunner.cs" />
+    <Compile Include="../../源码/Services/BootImageProbe.cs" Link="BootImageProbe.cs" />
+    <Compile Include="../../源码/Services/BootImageHeader.cs" Link="BootImageHeader.cs" />
+  </ItemGroup>
+</Project>

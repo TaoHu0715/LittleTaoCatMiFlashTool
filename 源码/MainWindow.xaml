@@ -61,7 +61,7 @@
                 <NavigationViewItem Content="小米线刷" Tag="flash">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Sync"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="9008 深度刷机" Tag="edl">
+                <NavigationViewItem x:Name="EdlNavigationItem" Content="9008 深度刷机" Tag="edl">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Repair"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="分区读取" Tag="fastboot_read">
@@ -76,7 +76,7 @@
                 </NavigationViewItem>
             </NavigationView.MenuItems>
 
-            <!-- 底部工具行（ADB CMD / 设置并排）放在 PaneFooter，见下方 StackPanel -->
+            <!-- 底部工具入口放在 PaneFooter，见下方 StackPanel -->
 
             <Grid>
                 <Grid.RowDefinitions>
@@ -93,7 +93,7 @@
 
             <NavigationView.PaneFooter>
                 <StackPanel x:Name="PaneFooterStack">
-                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    <Border x:Name="SidebarDeviceCard" Background="Transparent"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                             CornerRadius="8" Padding="12,10" Margin="8,0,8,8">
                         <StackPanel Spacing="6">
@@ -107,6 +107,13 @@
                                       FontSize="12" SelectedValuePath="Tag" SelectionChanged="OnGlobalDeviceChanged"/>
                             <TextBlock x:Name="GlobalDeviceStatus" FontSize="11"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="未连接"/>
+                            <Button x:Name="TemporarySuPathButton" Content="临时 su 路径…"
+                                    Click="OnTemporarySuPathClick" HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Left" FontSize="12" MinHeight="30"
+                                    AutomationProperties.Name="本次临时 Root / su 路径"/>
+                            <TextBlock x:Name="TemporarySuPathStatus" Text="自动 su"
+                                       FontSize="11" TextTrimming="CharacterEllipsis"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" Margin="0,2"/>
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
@@ -130,9 +137,10 @@
                             </Grid>
                         </StackPanel>
                     </Border>
-                    <!-- 底部工具行：设置 / ADB CMD / GitHub 登录紧凑并排（纯图标按钮，自定义按钮不参与 NavigationView 选中） -->
+                    <!-- 底部工具行：设置 / ADB CMD / GitHub 登录 / 设备管理器 -->
                     <Grid Margin="8,0,8,6" ColumnSpacing="6">
                         <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
@@ -143,7 +151,7 @@
                         </Button>
                         <Button Grid.Column="1" Click="OnSidebarAdbCmd" MinWidth="48" MinHeight="38"
                                 AutomationProperties.Name="ADB CMD"
-                                ToolTipService.ToolTip="ADB CMD（打开命令行，已 cd 到内置 platform-tools）">
+                                ToolTipService.ToolTip="ADB CMD（内置 MeowArch 工具终端）">
                             <FontIcon Glyph="&#xE756;" FontSize="16"/>
                         </Button>
                         <!-- 全局 GitHub 登录入口：更新检查 / 内核编译共用一份令牌。窄侧栏只放图标，
@@ -153,6 +161,11 @@
                                 AutomationProperties.Name="GitHub 登录"
                                 ToolTipService.ToolTip="GitHub 登录（全局一份令牌）：组件更新查询 60 → 5000 次/小时、内核编译工作流">
                                 <FontIcon x:Name="GithubAuthIcon" Glyph="&#xE77B;" FontSize="16"/>
+                        </Button>
+                        <Button Grid.Column="3" Click="OnSidebarDeviceManager" MinWidth="48" MinHeight="38"
+                                AutomationProperties.Name="打开设备管理器"
+                                ToolTipService.ToolTip="打开 Windows 设备管理器">
+                            <FontIcon Glyph="&#xE772;" FontSize="16"/>
                         </Button>
                     </Grid>
                 </StackPanel>

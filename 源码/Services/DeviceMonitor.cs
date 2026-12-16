@@ -1,9 +1,9 @@
-﻿using System.Management;
+using System.Management;
 using System.Text.RegularExpressions;
 
 namespace RomExtractor.Services;
 
-/// <summary>设备状态共享单例：通过 WMI 监听 USB 设备插拔事件触发检测，不再轮询。</summary>
+/// <summary>设备状态共享单例：USB 事件即时检测，带按接口类型门控的恢复复查。</summary>
 public static class DeviceMonitor
 {
     private static readonly object _lock = new();
@@ -20,6 +20,7 @@ public static class DeviceMonitor
 
     private static ManagementEventWatcher? _usbWatcher;
     private static ManagementEventWatcher? _usbRemoveWatcher;
+    private static bool _cmRegistered; // CM 内核通知已注册（false = 回落 WMI WITHIN 1 轮询）
     private static Timer? _debounceTimer;
     private static Timer? _confirmTimer;
     private static Timer? _heartbeatTimer;
@@ -27,8 +28,12 @@ public static class DeviceMonitor
     private static int _timeoutStreak; // 检测超时的已重试次数（限次）
     private static bool _pendingLogged; // PnpPending 等待态的日志只报一次
     private static string _lastSig = "\u0000init";
+    private static string _probeSnapshotSig = "\u0000init";
+    private static int _emptyProbeAttempts;
+    private static int _emptyPnpSnapshots;
+    private static DateTime _lastProtocolProbeUtc = DateTime.MinValue;
 
-    /// <summary>最近一次看到无线设备（serial 含 “:”）的时刻；10 分钟窗口期内心跳扫描保持
+    /// <summary>最近一次看到无线设备（IP:端口或 mDNS 序列号）的时刻；10 分钟窗口期内心跳扫描保持
     /// 无线感知（无线连断不产生 USB 事件），窗口外且空仓时零指令。</summary>
     private static DateTime _wirelessSeenUtc = DateTime.MinValue;
     private static readonly TimeSpan WirelessWindow = TimeSpan.FromMinutes(10);
@@ -119,17 +124,17 @@ public static class DeviceMonitor
         {
             var oldSig = string.Join("|", _devices.Select(d => $"{d.Serial}={d.Mode}"));
 
-            // 离线的无线条目（serial 含 “:”，adb server 的陈旧 TCP 残留）不是真实连接的设备：
+            // 离线的无线条目（adb server 的陈旧 TCP/mDNS 残留）不是真实连接的设备：
             // 过滤掉，否则选择器挂着一个永远连不上的「离线」项，心跳还会永远跟踪它
             devices = (devices ?? new List<(string, string)>())
-                .Where(d => !(d.Mode == "离线" && d.Serial.Contains(':')))
+                .Where(d => !(d.Mode == "离线" && DeviceProbePolicy.IsWirelessSerial(d.Serial)))
                 .ToList();
 
             _devices = devices;
             _lastDetect = DateTime.UtcNow;
 
-            // 无线设备（serial 形如 ip:port）在线 → 刷新心跳扫描窗口（无线连断不产生 USB 事件）
-            if (_devices.Any(d => d.Serial.Contains(':')))
+            // 无线设备在线 → 刷新心跳扫描窗口（无线连断不产生 USB 事件）
+            if (_devices.Any(d => DeviceProbePolicy.IsWirelessSerial(d.Serial)))
                 _wirelessSeenUtc = DateTime.UtcNow;
 
             var userSerial = MainWindow.SelectedSerial;
@@ -198,35 +203,43 @@ public static class DeviceMonitor
         return m.StartsWith("Fastboot", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>启动 USB 事件监听并立即检测一次；此后完全由插拔事件驱动，无常驻轮询。</summary>
+    /// <summary>启动 USB 事件监听并立即检测一次，同时以接口门控的复查补漏。</summary>
     public static void StartDeviceWatch()
     {
         lock (_watcherLock)
         {
-            if (_usbWatcher is not null) return;
+            if (_usbWatcher is not null || _cmRegistered) return;
 
-            try
+            // 首选 CfgMgr32 内核通知：插拔事件即时送达。WMI WITHIN 1 是内部 1 秒轮询，
+            // 事件最多迟 1 秒（2 的时候实测插线后要等 2-3 秒才刷出来）；注册失败回落 WMI，
+            // 感知路径不降级为零。两通道走同一条 OnUsbChange 管线，重复事件由 300ms 节流兜住
+            var cmStarted = false;
+            try { cmStarted = UsbCmNotify.TryRegister(OnUsbChange); } catch { cmStarted = false; }
+            _cmRegistered = cmStarted;
+            if (!cmStarted)
             {
-                // 监听 USB 设备插入/移除事件（WITHIN 1 = WMI 内部 1 秒轮询一次，事件送达最多迟 1 秒；
-                // 2 的时候实测插线后要等 2-3 秒才刷出来，是「设备检查不及时」的一半原因）
-                var insertQuery = new WqlEventQuery("SELECT * FROM __InstanceCreationEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_USBControllerDevice'");
-                var removeQuery = new WqlEventQuery("SELECT * FROM __InstanceDeletionEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_USBControllerDevice'");
+                try
+                {
+                    var insertQuery = new WqlEventQuery("SELECT * FROM __InstanceCreationEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_USBControllerDevice'");
+                    var removeQuery = new WqlEventQuery("SELECT * FROM __InstanceDeletionEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_USBControllerDevice'");
 
-                _usbWatcher = new ManagementEventWatcher(insertQuery);
-                _usbWatcher.EventArrived += (_, _) => OnUsbChange();
-                _usbWatcher.Start();
+                    _usbWatcher = new ManagementEventWatcher(insertQuery);
+                    _usbWatcher.EventArrived += (_, _) => OnUsbChange();
+                    _usbWatcher.Start();
 
-                // 必须保存引用：局部变量既停不掉也 Dispose 不了，还可能被 GC 提前回收
-                _usbRemoveWatcher = new ManagementEventWatcher(removeQuery);
-                _usbRemoveWatcher.EventArrived += (_, _) => OnUsbChange();
-                _usbRemoveWatcher.Start();
+                    // 必须保存引用：局部变量既停不掉也 Dispose 不了，还可能被 GC 提前回收
+                    _usbRemoveWatcher = new ManagementEventWatcher(removeQuery);
+                    _usbRemoveWatcher.EventArrived += (_, _) => OnUsbChange();
+                    _usbRemoveWatcher.Start();
+                }
+                catch
+                {
+                    // WMI 也不可用：失去插拔即时感知，只剩启动时这一次检测（罕见，重启应用可恢复）
+                    StopWatchers();
+                    _usbWatcher = null;
+                }
             }
-            catch
-            {
-                // WMI 不可用：失去插拔即时感知，只剩启动时这一次检测（罕见，重启应用可恢复）
-                StopWatchers();
-                _usbWatcher = null;
-            }
+            try { EncryptedLogger.Log("INFO", "Detect", cmStarted ? "插拔事件通道: CM 内核通知（即时）" : "插拔事件通道: WMI 1 秒轮询（CM 注册失败）"); } catch { }
 
             // 启动时先出 PnP 快照（设备管理器瞬时上屏），再跑一次 adb 权威检测补全状态。
             // PnP 空仓时允许扫一次 adb devices：发现开机前就已连上的无线设备（只此一次）
@@ -236,13 +249,13 @@ public static class DeviceMonitor
 
             // 低频兜底心跳：无线 ADB 的连断、adb 守护进程重启、偶尔错过的 WMI 事件——
             // 这些状态变化统统不产生 USB 事件，纯事件驱动对它们是永久失明的（实测设备检查
-            // 「有时不及时」的另一半根源）。10 秒一次复检成本可忽略：_detectBusy 单飞 +
-            // 签名无变化时不动 UI 不写日志，不是回到当年 3 秒盲轮询的老路
+            // 「有时不及时」的另一半根源）。3 秒一次复检，_detectBusy 保证单飞，
+            // 签名无变化时不动 UI；没有相关接口时不运行工具命令。
             _heartbeatTimer?.Dispose();
             _heartbeatTimer = new Timer(async _ =>
             {
                 try { await DetectAndNotifyAsync(); } catch { }
-            }, null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+            }, null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
         }
     }
 
@@ -260,16 +273,21 @@ public static class DeviceMonitor
     /// <summary>停止 USB 事件监听与待触发的复查定时器（退出时调用）。</summary>
     public static void StopDeviceWatch()
     {
-            lock (_watcherLock)
+        lock (_watcherLock)
+        {
+            if (_cmRegistered)
             {
-                StopWatchers();
-                try { _debounceTimer?.Dispose(); } catch { }
-                _debounceTimer = null;
-                try { _confirmTimer?.Dispose(); } catch { }
-                _confirmTimer = null;
-                try { _heartbeatTimer?.Dispose(); } catch { }
-                _heartbeatTimer = null;
+                try { UsbCmNotify.Unregister(); } catch { }
+                _cmRegistered = false;
             }
+            StopWatchers();
+            try { _debounceTimer?.Dispose(); } catch { }
+            _debounceTimer = null;
+            try { _confirmTimer?.Dispose(); } catch { }
+            _confirmTimer = null;
+            try { _heartbeatTimer?.Dispose(); } catch { }
+            _heartbeatTimer = null;
+        }
     }
 
     /// <summary>USB 变化回调（带防抖，避免插拔瞬间多次触发）。</summary>
@@ -285,7 +303,8 @@ public static class DeviceMonitor
     {
         try
         {
-            var pnp = DetectUsbDevices();
+            var pnp = DetectUsbDevices(out var snapshotSucceeded);
+            if (!snapshotSucceeded) return;
             var wasPending = PnpPending;
             // 仅 adb/fastboot 可枚举的模式才算「识别中」：9008/MTK 由 ③½ 直接发布，
             // 不进 pending（否则 EDL 手机插着侧边栏永远「识别中」）
@@ -303,8 +322,6 @@ public static class DeviceMonitor
     {
         lock (_watcherLock)
         {
-            // ① 即时 PnP 快照（设备管理器为准）：插入/拔出零命令瞬时反映到 UI。
-            //    复合接口成对插拔的事件风暴用 300ms 时间戳去重
             if ((DateTime.UtcNow - _lastPnpSnap).TotalMilliseconds >= 300)
             {
                 _lastPnpSnap = DateTime.UtcNow;
@@ -312,15 +329,20 @@ public static class DeviceMonitor
             }
 
             _debounceTimer?.Dispose();
-            // ② 200ms 防抖后 adb 权威复核（真实状态/正确大小写/无线设备），再延迟复查一次：
-            //    插线瞬间 ADB 接口常未就绪且就绪不会再产生 USB 事件（实测），只查一次会把
-            //    刚插上的设备漏报成「未连接」
+            _emptyProbeAttempts = 0;
+            _pendingLogged = false;
+            _authStreak = 0;
             _debounceTimer = new Timer(async _ =>
             {
-                try { await DetectAndNotifyAsync(); } catch { }
+                // 首轮拿到稳定设备（非空、无未授权/离线）时 +2.5s 复查是纯白跑：每个未就绪
+                // 场景（空结果/授权等待/超时）内部已有 3 秒限次复查兜底，无需固定二轮
+                bool firstPassStable;
+                try { firstPassStable = await DetectAndNotifyAsync(); }
+                catch { firstPassStable = false; }
+                if (!DeviceProbePolicy.ShouldRunFollowUpProbe(firstPassStable)) return;
                 try { await Task.Delay(2500); } catch { }
                 try { await DetectAndNotifyAsync(); } catch { }
-            }, null, TimeSpan.FromMilliseconds(200), Timeout.InfiniteTimeSpan);
+            }, null, TimeSpan.FromMilliseconds(100), Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -341,20 +363,37 @@ public static class DeviceMonitor
 
     /// <summary>检测设备并通知 UI（防重入；仅状态变化时写日志/动 UI）。
     /// 第一信号 = 设备管理器 PnP：PnP 没上报 Android 设备时，不跑任何 adb/fastboot 命令（用户要求：
-    /// 以设备管理器为准，命令只在有设备时才允许执行，直到能正常读取）。</summary>
-    private static async Task DetectAndNotifyAsync()
+    /// 以设备管理器为准，命令只在有设备时才允许执行，直到能正常读取）。
+    /// 返回 true = 本轮已得到稳定结果（有设备且无未授权/离线过渡态），插线防抖的
+    /// +2.5s 延迟复查可以跳过；false = 未稳定，防抖定时器会安排一次立即复查。</summary>
+    private static async Task<bool> DetectAndNotifyAsync()
     {
-        if (Interlocked.Exchange(ref _detectBusy, 1) == 1) return;
+        if (Interlocked.Exchange(ref _detectBusy, 1) == 1) return false;
         try
         {
             // ① 设备管理器快照为第一信号（零命令）
-            var pnp = DetectUsbDevices();
+            var pnp = DetectUsbDevices(out var snapshotSucceeded);
+            if (!snapshotSucceeded)
+            {
+                _emptyPnpSnapshots = 0;
+                return false;
+            }
+            _emptyPnpSnapshots = pnp.Count == 0 ? Math.Min(_emptyPnpSnapshots + 1, 2) : 0;
+            if (pnp.Count > 0) _startupScanPending = false;
+            var probeProtocols = pnp.Aggregate(DeviceProbeProtocols.None,
+                (current, device) => current | DeviceProbePolicy.ProtocolForMode(device.Mode));
+            var snapshotSig = DeviceProbePolicy.SnapshotSignature(pnp);
+            if (snapshotSig != _probeSnapshotSig)
+            {
+                _probeSnapshotSig = snapshotSig;
+                _emptyProbeAttempts = 0;
+                _authStreak = 0;
+                _pendingLogged = false;
+            }
 
             // ② PnP 无 Android 设备（WMI 查询成功）。空仓 → 零指令返回：设备管理器没设备
-            //    就不跑命令（用户要求，启动只扫一次例外）。缓存非空 → USB 可能刚拔出，但
-            //    无线设备（PnP 永远看不见）的存留只有 adb devices 能确认：跑一轮存留核查，
-            //    仍在线的保留（全无线时 UI 不动）、空了才清空。每次拔出事件/心跳只跑这一轮，
-            //    不进重试循环
+            //    就不跑命令（用户要求，启动只扫一次例外）。有线设备经过两次成功的空快照
+            //    确认断开；无线设备（PnP 永远看不见）继续用 adb devices 核查存留。
             if (pnp.Count == 0)
             {
                 PnpPending = false;
@@ -363,21 +402,19 @@ public static class DeviceMonitor
                 {
                     bool scan = _startupScanPending;
                     _startupScanPending = false;
-                    // 无线窗口期（10 分钟内见过无线设备）心跳扫一次：纯无线连接不产生 USB
-                    // 事件，掉线重连在窗口期内靠心跳补捉；窗口外零指令
                     if (!scan && DateTime.UtcNow - _wirelessSeenUtc < WirelessWindow)
                         scan = true;
                     if (scan)
                     {
-                        var wireless = await DetectDevicesAsync(logToUi: false);
+                        var wireless = await DetectDevicesAsync(logToUi: false, protocols: DeviceProbeProtocols.Adb);
                         if (wireless.Count > 0)
                         {
                             var wSig = string.Join("|", wireless.Select(d => $"{d.Serial}={d.Mode}"));
-                            if (wSig != _lastSig)
+                            var wirelessPublishedSig = string.Join("|", Devices.Select(d => $"{d.Serial}={d.Mode}"));
+                            if (wSig != _lastSig || wSig != wirelessPublishedSig)
                             {
                                 _lastSig = wSig;
                                 SetDetection(wireless, wireless[0].Serial, wireless[0].Mode);
-                                // 离线残留会被 SetDetection 过滤，日志按实际保留数说话
                                 var kept = DeviceMonitor.Devices.Count;
                                 try
                                 {
@@ -389,10 +426,23 @@ public static class DeviceMonitor
                             }
                         }
                     }
-                    return;
+                    return false;
                 }
 
-                var survivors = await DetectDevicesAsync(logToUi: false);
+                var cachedDevices = Devices;
+                var hasWireless = cachedDevices.Any(d => DeviceProbePolicy.IsWirelessSerial(d.Serial));
+                if (!hasWireless)
+                {
+                    // 两次成功的空快照确认断开，漏掉插拔事件时也能恢复，且无需运行设备命令。
+                    if (_emptyPnpSnapshots >= 2)
+                    {
+                        SetDetection(new List<(string Serial, string Mode)>(), null, null);
+                        _lastSig = "";
+                    }
+                    return false;
+                }
+
+                var survivors = await DetectDevicesAsync(logToUi: false, protocols: DeviceProbeProtocols.Adb);
                 var newSig = string.Join("|", survivors.Select(d => $"{d.Serial}={d.Mode}"));
                 var oldSig = string.Join("|", Devices.Select(d => $"{d.Serial}={d.Mode}"));
                 if (newSig != oldSig)
@@ -411,18 +461,19 @@ public static class DeviceMonitor
                     }
                     catch { }
                 }
-                return;
+                return false;
             }
 
-            // ③ PnP 有设备 → 跑权威命令复核（直到能正常读取设备）。
-            //    纯 9008/MTK 会话例外：串口设备 adb/fastboot 永远枚举不到，命令白跑
-            var needCmdProbe = pnp.Any(d => d.Mode is not ("9008" or "MTK"));
-            var devices = needCmdProbe
-                ? await DetectDevicesAsync(logToUi: true)
+            // ③ 按 PnP 接口类型复核：只调用该接口对应的协议；无线例外在空 PnP 分支只查 ADB。
+            var canProbeSnapshot = DeviceProbePolicy.ShouldProbe(probeProtocols, _emptyProbeAttempts,
+                _lastProtocolProbeUtc, DateTime.UtcNow);
+            if (probeProtocols != DeviceProbeProtocols.None && !canProbeSnapshot) return false;
+            if (canProbeSnapshot) _lastProtocolProbeUtc = DateTime.UtcNow;
+            var devices = canProbeSnapshot
+                ? await DetectDevicesAsync(logToUi: false, protocols: probeProtocols)
                 : new List<(string Serial, string Mode)>();
 
-            // ③½ 9008/MTK 不经过 adb/fastboot 协议——PnP 命中即并入发布列表，
-            //     EDL/VCOM 手机插着就能进左下角选择器，而不是永远「识别中」
+            // ③½ 9008/MTK 不经过 adb/fastboot 协议——PnP 命中即并入发布列表。
             foreach (var s in pnp)
             {
                 if (s.Mode != "9008" && s.Mode != "MTK") continue;
@@ -430,44 +481,62 @@ public static class DeviceMonitor
                     devices.Add(s);
             }
 
-            // ④ PnP 有设备但 adb devices 为空：驱动/接口未就绪，不是拔线——不清空选择，
-            //    进入 PnpPending 等待态持续重试（选择器保持无可选项，防 Windows 实例 ID 混入）。
-            //    持续等待的日志只报一次（进入等待态时），3 秒复查期间不刷屏
+            // 普通 USB 接口不进入协议等待态，也不会因心跳反复启动工具。
+            if (probeProtocols == DeviceProbeProtocols.None)
+            {
+                PnpPending = false;
+                _pendingLogged = false;
+                if (devices.Count > 0)
+                    SetDetection(devices, devices[0].Serial, devices[0].Mode);
+                else if (Devices.Count > 0)
+                    SetDetection(devices, null, null);
+                return false;
+            }
+
+            // 插入后先快速复查；次数耗尽后由心跳按恢复间隔继续，避免驱动晚就绪后永久漏报。
             if (devices.Count == 0)
             {
                 PnpPending = true;
-                // 等待态选择器必须清成无可选项：残留条目会让用户点到一台已不在 adb 里的设备。
-                // Devices.Count 守卫 = 只清一次，3 秒复查期间不反复刷 UI
+                if (canProbeSnapshot)
+                    _emptyProbeAttempts = Math.Min(_emptyProbeAttempts + 1, DeviceProbePolicy.MaxEmptyProbeAttempts);
                 if (Devices.Count > 0)
                     SetDetection(new List<(string Serial, string Mode)>(), null, null);
                 if (!_pendingLogged)
                 {
                     _pendingLogged = true;
-                    try { EncryptedLogger.Log("WARN", "Detect", "设备已接入但 adb/fastboot 未枚举到（驱动或接口未就绪），持续等待"); } catch { }
-                    MainWindow.GlobalLogs?.Log("warn", "[!] 设备已接入但 adb 未枚举到（驱动/接口未就绪？），持续等待…");
+                    try { EncryptedLogger.Log("WARN", "Detect", "已发现 ADB/Fastboot 接口但协议未枚举到设备，将自动复查接口就绪状态"); } catch { }
+                    MainWindow.GlobalLogs?.Log("warn", "[!] 已发现 ADB/Fastboot 接口，正在等待设备就绪并自动复查…");
                 }
-                if (_authStreak < 20)
-                {
-                    _authStreak++;
+                if (DeviceProbePolicy.ShouldRetryEmpty(_emptyProbeAttempts))
                     ScheduleRecheck(3000);
-                }
-                return;
+                return false;
             }
+
             PnpPending = false;
             _pendingLogged = false;
 
             // 稳态结果（有设备且无过渡态）→ 清空各限次重试计数
             var transitional = devices.Any(d => d.Mode == "未授权" || d.Mode == "离线");
-            if (devices.Count > 0 && !transitional)
+            var settled = devices.Count > 0 && !transitional;
+            if (settled)
             {
+                _emptyProbeAttempts = 0;
                 _authStreak = 0;
                 _timeoutStreak = 0;
+            }
+
+            // 授权状态不变也要继续短间隔复查，用户点击允许不会产生 USB 事件。
+            if (transitional && _authStreak < 10)
+            {
+                _authStreak++;
+                ScheduleRecheck(3000);
             }
 
             // （此处无设备分支已删：devices.Count==0 在上方 ④ 路径必然已 return）
 
             var sig = string.Join("|", devices.Select(d => $"{d.Serial}={d.Mode}"));
-            if (sig == _lastSig) return; // 无变化：不刷日志不打扰 UI
+            var publishedSig = string.Join("|", Devices.Select(d => $"{d.Serial}={d.Mode}"));
+            if (sig == _lastSig && sig == publishedSig) return settled;
             _lastSig = sig;
 
             SetDetection(devices,
@@ -481,13 +550,7 @@ public static class DeviceMonitor
             }
             catch { }
 
-            // 过渡态（未授权/离线）等不来新的 USB 事件：限次延迟复查，
-            // 覆盖用户在手机上点「允许调试」的窗口期，过后停止直到下次插拔
-            if (transitional && _authStreak < 10)
-            {
-                _authStreak++;
-                ScheduleRecheck(3000);
-            }
+            return settled;
         }
         catch (TimeoutException ex)
         {
@@ -496,34 +559,36 @@ public static class DeviceMonitor
             // 误判成断开，用户选中的设备被静默清除。真实拔线（连续两次真·空结果）不受影响
             try { EncryptedLogger.Log("WARN", "Detect", $"检测超时（跳过本轮，不计断开）: {ex.Message}"); } catch { }
 
-            // 无轮询兜底后超时不能就此停摆：限次延迟重试（adb server 拉起中通常 1-2 次内恢复）
+            // adb server 拉起中先短间隔重试，后续由心跳兜底。
             if (_timeoutStreak < 5)
             {
                 _timeoutStreak++;
                 ScheduleRecheck(3000);
             }
+            return false;
         }
         catch (Exception ex)
         {
             // 检测故障留痕到 session 日志
             try { EncryptedLogger.Log("ERROR", "Detect", ex.ToString()); } catch { }
+            return false;
         }
         finally { Interlocked.Exchange(ref _detectBusy, 0); }
     }
 
     /// <summary>
-    /// 统一探测：WMI Win32_PnPEntity 瞬间读取设备管理器的 Android 设备。
-    /// USB 设备：WMI 直接拿 serial + 模式，不跑任何命令 → 瞬间返回。
-    /// 无线 ADB：WMI 看不到，仅在 WMI 没发现任何 USB 设备时才跑 adb devices 补充。
+    /// 按指定协议读取设备列表；真实序列号、授权状态和连接状态以协议输出为准。
+    /// 自动监控先根据 PnP 决定允许调用的协议，手动检测可同时读取两种协议。
     /// </summary>
-    public static async Task<List<(string Serial, string Mode)>> DetectDevicesAsync(bool logToUi = false)
+    public static async Task<List<(string Serial, string Mode)>> DetectDevicesAsync(
+        bool logToUi = false, DeviceProbeProtocols protocols = DeviceProbeProtocols.Both)
     {
         // 设备列表始终以 adb devices 为权威（序列号大小写规范、含无线 adb、含真实状态）。
         // 触发时机以设备管理器 PnP 快照为准：PnP 没上报 Android 设备就不跑任何命令（用户要求）。
         var result = new List<(string Serial, string Mode)>();
 
         var adb = AndroidTools.ToolPath("adb.exe");
-        if (adb is not null)
+        if (adb is not null && protocols.HasFlag(DeviceProbeProtocols.Adb))
         {
             var adbLines = await SafeLinesAsync(adb, "devices");
             var adbDevs = 0;
@@ -550,7 +615,7 @@ public static class DeviceMonitor
 
         // fastboot 设备不会出现在 adb devices 里（bootloader 协议不同），必须单独跑 fastboot devices。
         var fb = AndroidTools.ToolPath("fastboot.exe");
-        if (fb is not null)
+        if (fb is not null && protocols.HasFlag(DeviceProbeProtocols.Fastboot))
         {
             var fbLines = await SafeLinesAsync(fb, "devices");
             var fbDevs = 0;
@@ -577,12 +642,14 @@ public static class DeviceMonitor
     // [PnP 快照专用] 仅作插拔事件的瞬时信号源：PNP 序列号会被 Windows 大写化（adb -s 大小写
     // 敏感），因此快照进 UI 前必须过 MergePnpWithCached 保留缓存中的真实大小写；且 PnP 看不到
     // 真实状态（device/未授权/recovery）——权威状态永远以 adb devices 复核为准。
-    private static List<(string Serial, string Mode)> DetectUsbDevices()
+    private static List<(string Serial, string Mode)> DetectUsbDevices(out bool snapshotSucceeded)
     {
+        snapshotSucceeded = false;
         var result = new List<(string Serial, string Mode)>();
         try
         {
-            using var searcher = new System.Management.ManagementObjectSearcher(                "SELECT Name, PNPDeviceID FROM Win32_PnPEntity WHERE PNPDeviceID LIKE 'USB\\\\VID_%'");
+            using var searcher = new System.Management.ManagementObjectSearcher(
+                "SELECT Name, PNPDeviceID, CompatibleID FROM Win32_PnPEntity WHERE PNPDeviceID LIKE 'USB\\\\VID_%'");
             foreach (var o in searcher.Get())
             {
                 var pnp = o["PNPDeviceID"] as string ?? "";
@@ -594,7 +661,8 @@ public static class DeviceMonitor
                 if (string.IsNullOrEmpty(serial) || serial.Length < 4) continue;
 
                 // 根据 VID/PID 判断模式
-                var mode = DetectModeFromPnpId(pnp, o["Name"] as string ?? "");
+                var mode = DeviceProbePolicy.Classify(pnp, o["Name"] as string ?? "",
+                    o["CompatibleID"] as string[]);
                 if (mode is null) continue;
 
                 // 9008/MTK 走串口（QDLoader/VCOM 驱动）：名字带 (COMx) 时序列号用 COM 口名，
@@ -609,66 +677,12 @@ public static class DeviceMonitor
                 if (result.Any(r => r.Serial == serial)) continue;
                 result.Add((serial, mode));
             }
+            snapshotSucceeded = true;
         }
         catch { }
         return result;
     }
 
-    /// <summary>根据 PNPDeviceID 的 VID/PID 判断设备模式，不匹配返回 null。</summary>
-    private static string? DetectModeFromPnpId(string pnp, string name)
-    {
-        var upper = pnp.ToUpperInvariant();
-        var nameLower = name.ToLowerInvariant();
-
-        // ① 名字直接点名 9008/QDLoader 优先判定：小米自有 VID（2717）的 EDL 复合接口
-        //    PNP ID 不带 Qualcomm PID_9008，只靠 VID 表会掉进通用 ADB 分支误标（实证）
-        if (nameLower.Contains("9008") || nameLower.Contains("qdloader"))
-            return "9008";
-
-        // ② Qualcomm EDL 的 VID+PID 白名单（PID 固定，无外设撞车）
-        if (upper.Contains("VID_05C6&PID_9008") || upper.Contains("VID_05C6&PID_9006")
-            || upper.Contains("VID_05C6&PID_900E"))
-            return "9008";
-
-        // ③ 设备管理器里的手机模式接口都带明确名称（Google 通用驱动命名）：
-        //    Android Composite ADB Interface / Android Bootloader Interface / Android ADB Interface
-        if (nameLower.Contains("fastboot") || nameLower.Contains("bootloader"))
-            return "Fastboot";
-
-        if (nameLower.Contains("adb") || nameLower.Contains("android"))
-        {
-            // 名字点名了传输类接口（MTP/PTP/音频/充电/大容量存储）：不可刷机，不计入
-            if (nameLower.Contains("audio") || nameLower.Contains("charging")
-                || nameLower.Contains("mtp") || nameLower.Contains("ptp")
-                || nameLower.Contains("mass storage"))
-                return null;
-            return "ADB";
-        }
-
-        // ④ 名字是泛称（USB Composite Device / USB 输入设备）时，仅认手机模式的稳定 VID+PID
-        //    白名单。禁止裸厂商 VID 匹配：VID_2717 覆盖小米全线外设，键鼠接收器
-        //    VID_2717&PID_50DF 曾被当成 ADB 手机 → 幽灵「识别中」死循环（实证）
-        if (upper.Contains("VID_18D1&PID_D00D") || upper.Contains("VID_18D1&PID_4EE0")
-            || upper.Contains("VID_2717&PID_FF40") || upper.Contains("VID_2A70&PID_FF40"))
-            return "Fastboot";
-        if (upper.Contains("VID_18D1&PID_D001") || upper.Contains("VID_18D1&PID_D002")
-            || upper.Contains("VID_2717&PID_FF48") || upper.Contains("VID_2717&PID_FF49")
-            || upper.Contains("VID_2A70&PID_FF48") || upper.Contains("VID_2A70&PID_FF49"))
-            return "ADB";
-
-        // ⑤ MTK（联发科）BROM/preloader VCOM 口：名字点名（MediaTek/MTK USB Port、
-        //    PreLoader、VCOM、BROM）。裸 VID_0E8D 不匹配——联发科芯片也用在蓝牙等
-        //    外设上，会重蹈键鼠接收器幽灵的覆辙
-        if (nameLower.Contains("mediatek usb port") || nameLower.Contains("mtk usb port")
-            || nameLower.Contains("vcom") || nameLower.Contains("preloader")
-            || nameLower.Contains("brom"))
-            return "MTK";
-        if (upper.Contains("VID_0E8D&PID_0003") || upper.Contains("VID_0E8D&PID_0023")
-            || upper.Contains("VID_0E8D&PID_2000"))
-            return "MTK";
-
-        return null;
-    }
     private static async Task<List<string>> SafeLinesAsync(string exe, string args)
     {
         try

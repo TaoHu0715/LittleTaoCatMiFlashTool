@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -7,13 +8,9 @@ namespace RomExtractor.Services;
 /// <summary>
 /// fastboot 输出阶段行 → 刷写进度快照（推送/写入、字节数、估算速率、当前分区刷写量）。
 ///
-/// 背景：stock fastboot（platform-tools 36.0.0）二进制里没有任何字节级/百分比进度
-/// 格式串（已核对字符串表：只有 "Sending '%s' (%zu KB)..."、"Sending sparse '%s' i/M
-/// (N KB)..."、"Writing '%s'..."、"OKAY [...]"、"Finished..." 这些阶段行）——推送过程中
-/// 它自己全程沉默，所以外面的工具看到的进度要么是逐阶段跳，要么是自己实现协议数出来的。
-/// 本类能拿到的真数据：每个镜像的字节数（Sending 行）、sparse 分块序号（真进度）、
-/// 阶段切换（OKAY 行）；阶段内的实时百分比用历史速率估算（首个镜像未标定时只显示
-/// 分块/已用时，不造假百分比）。估算只影响显示条，成功判定始终以 OKAY/FAILED/退出码为准。
+/// 优先使用 MeowArch 控制台进度和旧版补丁的真实字节/百分比；兼容 stock 阶段行。
+/// sparse 的条表示当前传输块（逐块归零），字节数按分区累计。缺少实时数据时，
+/// 历史速率估算会明确标注；传输 100% 不代表设备写入成功，最终结果由回执和退出码决定。
 ///
 /// 线程模型：OnLine/BeginFile/SetKnownTotal/End 会被 stdout/stderr 两个泵线程并发调用，
 /// 内部加锁；Updated 事件在锁内触发，处理器必须是非阻塞的（UI 侧一律 TryEnqueue）。
@@ -31,7 +28,8 @@ public sealed class FastbootProgress
         bool Failed,
         double PartPercent,   // 当前分区已刷写百分比 0..100；擦除等无字节语义阶段为 -1
         long PartSentBytes,   // 当前分区已推送字节（含当前段估算，钳到总量内）
-        long PartTotalBytes); // 当前分区已知总量（sparse 按分块动态累加；0=未知）
+        long PartTotalBytes,  // 当前分区已知总量（sparse 按分块动态累加；0=未知）
+        bool IsEstimated = false);
 
     // fastboot 36 的实际输出格式（见平台工具二进制字符串表）：
     //   Sending 'system' (65536 KB)...
@@ -53,10 +51,20 @@ public sealed class FastbootProgress
         @"^([^:\s][^:]*): ([0-9.]+) (KB|MB|GB)/([0-9.]+) (KB|MB|GB) \(([0-9.]+)%\) \[(sparse|raw)\] ([0-9.]+) MB/s$",
         RegexOptions.Compiled);
 
+    // MeowArch 36: Sending [sparse] 'boot' ... [###>---]  50%  4.0 MiB/8.0 MiB 15.0 MiB/s ETA 0:00
+    private static readonly Regex RxMeowProgress = new(
+        @"\[[#>\-= ]+\]\s+(?<pct>\d+(?:\.\d+)?)%\s+(?<sent>\d+(?:\.\d+)?)\s*(?<su>B|KiB|MiB|GiB|TiB)/\s*(?<total>\d+(?:\.\d+)?)\s*(?<tu>B|KiB|MiB|GiB|TiB)(?:\s+(?<rate>\d+(?:\.\d+)?)\s*(?<ru>B|KiB|MiB|GiB|TiB)/s)?",
+        RegexOptions.Compiled);
+    private static readonly Regex RxOkay = new(@"(?:^|\s)OKAY(?:\s|\[|$)(?:\s*\[\s*(?<seconds>\d+(?:\.\d+)?)s\])?", RegexOptions.Compiled);
+    private static readonly Regex RxFailed = new(@"(?:^|\s)FAILED(?:\s|$)|^fastboot:\s*error", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex RxAnsi = new(@"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", RegexOptions.Compiled);
+
     private static double UnitMult(string u) => u switch
     {
-        "KB" => 1024,
-        "GB" => 1073741824,
+        "B" => 1,
+        "KB" or "KiB" => 1024,
+        "GB" or "GiB" => 1073741824,
+        "TiB" => 1099511627776,
         _ => 1024 * 1024,
     };
 
@@ -85,6 +93,8 @@ public sealed class FastbootProgress
     private long? _realSent;    // 修改版 fastboot 进度行的真已传字节
     private long? _realTotal;   // 修改版 fastboot 进度行的真总量字节
     private double? _barPct;    // 进度条跟随值：进度行的 (x%)——sparse=本块下载进度（每块重跑 0→100），raw=整镜像进度
+    private bool _segmentAnnounced; // 同一 Sending 前缀随控制台重绘重复出现，只能入账一次
+    private long _failedInFlight;
 
     /// <summary>进度快照更新（锁内触发，处理器只做 TryEnqueue 之类非阻塞操作）。</summary>
     public event Action<Snapshot>? Updated;
@@ -110,6 +120,7 @@ public sealed class FastbootProgress
             _phase = "send";
             _sendBytes = Math.Max(0, bytes);
             _sparseIdx = _sparseCount = 0;
+            _segmentAnnounced = false;
             _sending = true;
             _segWatch.Restart();
             BeginPartLocked(Math.Max(0, bytes));
@@ -124,97 +135,47 @@ public sealed class FastbootProgress
         _partTotal = total;
         _partShown = 0;
         _partAnnounced = 0;
-_realSent = null;
-_realTotal = null;
+        _realSent = null;
+        _realTotal = null;
+        _barPct = null;
     }
 
     /// <summary>喂一行 fastboot/脚本输出。解析不到的行静默忽略（脚本 echo 很多）。</summary>
     public void OnLine(string line)
     {
-        if (string.IsNullOrEmpty(line)) return;
+        if (string.IsNullOrWhiteSpace(line)) return;
+        line = RxAnsi.Replace(line, "").Trim();
         lock (_lock)
         {
-            // 修改版 fastboot 的实时进度行优先：真字节 + 真百分比 + 真速度（MB/s），
-            // sparse 与非 sparse 都有。In-flight 的估算在这套输出面前直接退位。
+            if (_finished || _failed) return;
+            var recognized = false;
             if (RxProgress.Match(line) is { Success: true } mp)
             {
-                var prName = mp.Groups[1].Value.Trim();
-                var doneBytes = (long)(double.Parse(mp.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture)
-                    * UnitMult(mp.Groups[3].Value));
-                var totalBytes = (long)(double.Parse(mp.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture)
-                    * UnitMult(mp.Groups[5].Value));
-                var pct = double.Parse(mp.Groups[6].Value, System.Globalization.CultureInfo.InvariantCulture);
-                var mbps = double.Parse(mp.Groups[8].Value, System.Globalization.CultureInfo.InvariantCulture);
-                if (!string.Equals(prName, _part, StringComparison.Ordinal))
-                {
-                    _part = prName;
-                    BeginPartLocked(0);
-                }
-                _phase = "send";
-                _sending = true;
-                _partTotal = Math.Max(_partTotal, totalBytes); // 总量是设备报的实测值
-                _realSent = doneBytes;
-                _realTotal = totalBytes;
-                _barPct = pct; // 进度条跟随：sparse=本块进度，raw=整镜像进度
-                _rate = mbps * 1024 * 1024; // MB/s → B/s
-                _rateReal = true;
+                if (!TryBytes(mp.Groups[2].Value, mp.Groups[3].Value, out var sent) ||
+                    !TryBytes(mp.Groups[4].Value, mp.Groups[5].Value, out var total) || total == 0 ||
+                    !TryNumber(mp.Groups[6].Value, out var pct) || pct > 100) return;
+                var name = mp.Groups[1].Value.Trim();
+                if (_part != name || _phase != "send" || !_segmentAnnounced)
+                    StartSegmentLocked(name, total, 0, 0);
+                ApplyBytesLocked(sent, total, pct, mp.Groups[8].Value, "MB");
                 RaiseLocked();
                 return;
             }
             if (RxSparse.Match(line) is { Success: true } ms)
             {
-                // 分块行：i/M 是该文件的真实分块进度；(N KB) 按本块字节计（末块更小的
-                // 实测特征与 per-chunk 语义一致），OKAY 后按块累加
-                var spName = ms.Groups[1].Value;
-                var spIdx = int.Parse(ms.Groups[2].Value);
-                var spCount = int.Parse(ms.Groups[3].Value);
-                var spChunk = long.Parse(ms.Groups[4].Value) * 1024;
-                _realSent = null;
-                _realTotal = null; // 新分块开始：上一块的进度行作废
-                _barPct = 0;       // 进度条归零重跑本块
-                if (!string.Equals(spName, _part, StringComparison.Ordinal))
-                {
-                    _part = spName;
-                    BeginPartLocked(0);
-                }
-                // 分区总量按「已宣布字节 × 总块数 / 当前块号」估：fastboot 等分块、末块更小，
-                // 估算全程稳定且末块宣布时精确。若按"宣布一块算一块"当分母，分母逐块滞后
-                // 会让百分比剧烈震荡、单调钳位把进度钉死
-                _partAnnounced += spChunk;
-                var estTotal = _partAnnounced * (long)spCount / spIdx;
-                _partTotal = spIdx >= spCount
-                    ? Math.Max(_partAnnounced, estTotal)
-                    : Math.Max(_partTotal, estTotal);
-                _phase = "send";
-                _sparseIdx = spIdx;
-                _sparseCount = spCount;
-                _sendBytes = spChunk;
-                _sending = true;
-                _segWatch.Restart();
-                RaiseLocked();
-                return;
+                if (!int.TryParse(ms.Groups[2].Value, out var index) ||
+                    !int.TryParse(ms.Groups[3].Value, out var count) || index <= 0 || count < index ||
+                    !TryBytes(ms.Groups[4].Value, "KB", out var bytes)) return;
+                StartSegmentLocked(ms.Groups[1].Value, bytes, index, count);
+                recognized = true;
             }
-            if (RxSend.Match(line) is { Success: true } mr)
+            else if (RxSend.Match(line) is { Success: true } mr)
             {
-                var sdName = mr.Groups[1].Value;
-                if (!string.Equals(sdName, _part, StringComparison.Ordinal))
-                {
-                    _part = sdName;
-                    _partBase = _doneBytes;
-                    _partShown = 0;
-                    _partAnnounced = 0;
-                }
-                _partTotal = long.Parse(mr.Groups[2].Value) * 1024; // fastboot 报的 KB 即本分区精确传输量
-                _phase = "send";
-                _sparseIdx = _sparseCount = 0;
-                _sendBytes = _partTotal;
-                _sending = true;
-                _barPct = 0; // 新镜像进度条归零（raw 模式下进度行会跟着涨）
-                _segWatch.Restart();
-                RaiseLocked();
-                return;
+                if (!TryBytes(mr.Groups[2].Value, "KB", out var bytes)) return;
+                StartSegmentLocked(mr.Groups[1].Value, bytes, 0, 0);
+                recognized = true;
             }
-            if (RxWriting.Match(line) is { Success: true } mw)
+            else if (RxWriting.Match(line) is { Success: true } mw)
             {
                 if (_sending) CompleteSegmentLocked(calibrate: false); // 防御：个别版本 OKAY 缺失
                 if (!string.Equals(mw.Groups[1].Value, _part, StringComparison.Ordinal))
@@ -223,10 +184,9 @@ _realTotal = null;
                     BeginPartLocked(0); // 未见过 Sending 的写入：分区总量未知，write 阶段按 100% 显示
                 }
                 _phase = "write";
-                RaiseLocked();
-                return;
+                recognized = true;
             }
-            if (RxErasing.Match(line) is { Success: true } me)
+            else if (RxErasing.Match(line) is { Success: true } me)
             {
                 if (_sending) CompleteSegmentLocked(calibrate: false);
                 if (!string.Equals(me.Groups[1].Value, _part, StringComparison.Ordinal))
@@ -235,10 +195,9 @@ _realTotal = null;
                     BeginPartLocked(0);
                 }
                 _phase = "erase";
-                RaiseLocked();
-                return;
+                recognized = true;
             }
-            if (RxMisc.Match(line) is { Success: true } mm)
+            else if (RxMisc.Match(line) is { Success: true } mm)
             {
                 if (_sending) CompleteSegmentLocked(calibrate: false);
                 if (!string.Equals(mm.Groups[1].Value, _part, StringComparison.Ordinal))
@@ -247,26 +206,92 @@ _realTotal = null;
                     BeginPartLocked(0);
                 }
                 _phase = "misc";
-                RaiseLocked();
-                return;
+                recognized = true;
             }
-            if (line.StartsWith("OKAY", StringComparison.Ordinal))
+            if (_sending && RxMeowProgress.Match(line) is { Success: true } bar &&
+                TryNumber(bar.Groups["pct"].Value, out var barPct) && barPct <= 100 &&
+                TryBytes(bar.Groups["sent"].Value, bar.Groups["su"].Value, out var barSent) &&
+                TryBytes(bar.Groups["total"].Value, bar.Groups["tu"].Value, out var barTotal) && barTotal > 0)
             {
-                if (_sending) CompleteSegmentLocked(calibrate: true);
-                else if (_phase == "write") _phase = "donepart";
-                RaiseLocked();
-                return;
+                ApplyBytesLocked(barSent, barTotal, barPct, bar.Groups["rate"].Value, bar.Groups["ru"].Value);
+                recognized = true;
             }
-            if (line.StartsWith("FAILED", StringComparison.Ordinal)
-                || line.StartsWith("fastboot: error", StringComparison.OrdinalIgnoreCase))
+            // A phase and its result often share one line. Never return before reading the result.
+            if (RxFailed.IsMatch(line))
             {
-                _sending = false;
+                _partShown = Math.Max(0, ComputePartPercentLocked());
+                _failedInFlight = InFlightBytesLocked();
+                _segWatch.Stop();
                 _failed = true;
-                RaiseLocked();
-                return;
+                recognized = true;
             }
+            else if (RxOkay.Match(line) is { Success: true } okay)
+            {
+                TryNumber(okay.Groups["seconds"].Value, out var seconds);
+                if (_sending) CompleteSegmentLocked(calibrate: true, seconds);
+                else if (_phase == "write") _phase = "donepart";
+                recognized = true;
+            }
+            if (recognized) RaiseLocked();
             // 注意：bat 里每条 fastboot 命令都会打一行 "Finished. Total time: ..."，
             // 那是单命令收尾，不是整个脚本结束 —— 全局完成由调用方 End(bool) 决定，这里不处理
+        }
+    }
+
+    private static bool TryNumber(string text, out double number) =>
+        double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out number) &&
+        double.IsFinite(number) && number >= 0;
+
+    public static bool IsFailureLine(string line) => RxFailed.IsMatch(RxAnsi.Replace(line, "").Trim());
+
+    private static bool TryBytes(string text, string unit, out long bytes)
+    {
+        bytes = 0;
+        if (!TryNumber(text, out var number) || number * UnitMult(unit) >= long.MaxValue) return false;
+        bytes = (long)(number * UnitMult(unit));
+        return true;
+    }
+
+    private void StartSegmentLocked(string name, long bytes, int index, int count)
+    {
+        if (_segmentAnnounced && _phase == "send" && _part == name &&
+            _sparseIdx == index && _sparseCount == count && _sendBytes == bytes) return;
+        if (_sending && _segmentAnnounced) CompleteSegmentLocked(calibrate: false);
+        if (_part != name || (_phase is "write" or "donepart" && index <= 1))
+        {
+            _part = name;
+            BeginPartLocked(0);
+        }
+        _phase = "send";
+        _sparseIdx = index;
+        _sparseCount = count;
+        _sendBytes = bytes;
+        _segmentAnnounced = true;
+        _sending = true;
+        _realSent = _realTotal = null;
+        _barPct = null;
+        _partShown = 0;
+        if (count > 0)
+        {
+            _partAnnounced += bytes;
+            var estimate = (long)Math.Min(long.MaxValue, (double)_partAnnounced * count / index);
+            _partTotal = index == count ? _partAnnounced : Math.Max(_partTotal, estimate);
+        }
+        else _partTotal = bytes;
+        _floorBytes = Math.Max(_floorBytes, _doneBytes + bytes);
+        _segWatch.Restart();
+    }
+
+    private void ApplyBytesLocked(long sent, long total, double percent, string rate, string rateUnit)
+    {
+        _realSent = Math.Min(sent, _sendBytes > 0 ? _sendBytes : total);
+        _realTotal = total;
+        _barPct = percent;
+        _partShown = percent;
+        if (TryNumber(rate, out var speed) && speed > 0)
+        {
+            _rate = speed * UnitMult(rateUnit);
+            _rateReal = true;
         }
     }
 
@@ -277,6 +302,13 @@ _realTotal = null;
     {
         lock (_lock)
         {
+            success &= !_failed; // A script can exit 0 after an earlier fastboot FAILED.
+            if (!success && !_failed)
+            {
+                _partShown = Math.Max(0, ComputePartPercentLocked());
+                _failedInFlight = InFlightBytesLocked();
+            }
+            _segWatch.Stop();
             if (success && _sending && _sendBytes > 0)
                 CompleteSegmentLocked(calibrate: true); // 在途段入账：进程结束时 fastboot 已传完（否则会报错）
             _sending = false;
@@ -300,10 +332,10 @@ _realTotal = null;
         get { lock (_lock) return BuildLocked(); }
     }
 
-    private void CompleteSegmentLocked(bool calibrate)
+    private void CompleteSegmentLocked(bool calibrate, double reportedSeconds = 0)
     {
         _segWatch.Stop();
-        var elapsed = _segWatch.Elapsed.TotalSeconds;
+        var elapsed = reportedSeconds > 0 ? reportedSeconds : _segWatch.Elapsed.TotalSeconds;
         if (elapsed > 0) _sentElapsed += elapsed;
         if (calibrate && _sendBytes >= 512 * 1024 && elapsed >= 0.2)
         {
@@ -317,17 +349,21 @@ _realTotal = null;
         _doneBytes += _sendBytes;
         _floorBytes = Math.Max(_floorBytes, _doneBytes);
         _sending = false;
+        _realSent = _realTotal = null;
+        _barPct = 100;
+        _partShown = 100;
         _segWatch.Reset();
     }
 
     private double ComputePercentLocked()
     {
         if (_finished) return 100;
+        if (_failed) return _shown;
         var known = _totalBytes > 0 ? _totalBytes : _floorBytes;
         if (known <= 0) return -1;
         long est = _doneBytes;
-        if (_sending && _sendBytes > 0 && _rate is > 0)
-            est += (long)Math.Min(_sendBytes, _rate.Value * _segWatch.Elapsed.TotalSeconds);
+        est += InFlightBytesLocked();
+        if (est == 0 && _realSent is null && _rate is null) return -1;
         // 完成前封顶 99：总量是预扫估算，可能略小于真实值，不能让条中途撞满
         var pct = Math.Min(99.0, est * 100.0 / known);
         if (pct < _shown) pct = _shown; // 单调不回退（新分区宣布时分母可能变大）
@@ -345,19 +381,19 @@ _realTotal = null;
         if (_phase is "erase" or "misc" or "init") return -1; // 擦除/杂项无字节语义
         // 修改版 fastboot 的进度行给了实时 (x%)：sparse=本块下载进度（每块 0→100 重跑，
         // 用户要求的分块进度条行为），raw=整镜像进度。直接跟随，不做单调钳位。
-        if (_barPct is { } bp) return Math.Min(100.0, bp);
         if (_phase is "write" or "donepart")
         {
             // 原版 fastboot：推送完成即字节意义上刷完 → 100
             _partShown = 100;
             return 100;
         }
+        if (_barPct is { } bp) return Math.Clamp(bp, 0, 100);
         if (_partTotal <= 0) return -1;
-        var done = ComputePartSentLocked();
+        var done = InFlightBytesLocked();
         // 推送中且尚无任何完成字节、速率也未标定：没有真实数据，返回 -1 让 UI 维持不确定态
         if (_sending && done <= 0) return -1;
         // 同全局：完成前封顶 99，等 End(success) 才给 100
-        var pct3 = Math.Min(99.0, done * 100.0 / _partTotal);
+        var pct3 = Math.Min(99.0, done * 100.0 / Math.Max(1, _sendBytes));
         if (pct3 < _partShown) pct3 = _partShown; // 单调不回退（sparse 分母随分块宣布长大）
         else _partShown = pct3;
         return pct3;
@@ -368,11 +404,18 @@ _realTotal = null;
     {
         var sent = _doneBytes - _partBase;
         if (sent < 0) sent = 0;
-        if (_sending && _sendBytes > 0 && _rate is > 0)
-            sent += (long)Math.Min(_sendBytes, _rate.Value * _segWatch.Elapsed.TotalSeconds);
-        if (_realSent is { } rs && rs > sent) sent = rs; // 进度行报的真已传字节最准
+        sent += InFlightBytesLocked();
         if (_partTotal > 0 && sent > _partTotal) sent = _partTotal;
         return sent;
+    }
+
+    private long InFlightBytesLocked()
+    {
+        if (_failed) return _failedInFlight;
+        if (!_sending) return 0;
+        if (_realSent is { } sent) return Math.Clamp(sent, 0, Math.Max(_sendBytes, _realTotal ?? 0));
+        return _sendBytes > 0 && _rate is > 0
+            ? (long)Math.Min(_sendBytes, _rate.Value * _segWatch.Elapsed.TotalSeconds) : 0;
     }
 
     private string DescribeLocked()
@@ -414,7 +457,8 @@ _realTotal = null;
             ComputePercentLocked(), DescribeLocked(), _part,
             _doneBytes, _totalBytes > 0 ? _totalBytes : _floorBytes,
             _rate, _finished, _failed,
-            ComputePartPercentLocked(), partSent, _partTotal);
+            ComputePartPercentLocked(), partSent, _partTotal,
+            _sending && !_failed && _barPct is null && _rate is > 0);
     }
 
     private void RaiseLocked() => Updated?.Invoke(BuildLocked());
@@ -427,7 +471,7 @@ _realTotal = null;
         if (s.Failed) return s.Partition is null ? "失败" : $"失败（{s.Partition}）";
         var sb = new StringBuilder(s.Phase);
         if (s.PartPercent >= 0)
-            sb.Append($" · {s.PartPercent:0}%（{FmtBytes(s.PartSentBytes)}/{FmtBytes(s.PartTotalBytes)}）");
+            sb.Append($" · {s.PartPercent:0}%{(s.IsEstimated ? "（估）" : "")}（{FmtBytes(s.PartSentBytes)}/{FmtBytes(s.PartTotalBytes)}）");
         if (s.Percent >= 0 && (s.PartPercent < 0 || Math.Abs(s.Percent - s.PartPercent) > 1.0))
             sb.Append($" · 全局 {s.Percent:0}%");
         return sb.ToString();

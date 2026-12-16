@@ -11,7 +11,8 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  Padding="{StaticResource PageScrollViewerGutter}">
     <StackPanel Spacing="0">
         <Grid Margin="0,0,0,16">
             <StackPanel Style="{StaticResource PageHeaderPanelStyle}" Margin="0">

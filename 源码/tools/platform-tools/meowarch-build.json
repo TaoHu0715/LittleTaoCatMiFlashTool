@@ -1,0 +1,36 @@
+{
+  "sourceArchive": "platform-tools-meowarch.zip",
+  "sourceArchiveSha256": "3EB10616E621ED7EAAD96DF96D1BB899A4C55AF7CD9B69FCF912287B0D46F129",
+  "importedOn": "2026-12-01",
+  "adbVersion": "36.0.0-meowarch-adb",
+  "fastbootVersion": "36.0.0-meowarch-fastboot",
+  "binaryFormat": "Windows PE x86",
+  "files": [
+    {
+      "name": "adb.exe",
+      "size": 23306546,
+      "sha256": "61FCBABDE5F77856E0E91E338540913BF85821E151A3FC89771778886B2907B0"
+    },
+    {
+      "name": "fastboot.exe",
+      "size": 14024846,
+      "sha256": "436435F29DF418FFE2FB494CFA693E606A8E483B2C6E68F68345B150F8399525"
+    },
+    {
+      "name": "AdbWinApi.dll",
+      "size": 97792,
+      "sha256": "D60103A5E99BC9888F786EE916F5D6E45493C3247972CB053833803DE7E95CF9"
+    },
+    {
+      "name": "AdbWinUsbApi.dll",
+      "size": 62976,
+      "sha256": "25207C506D29C4E8DCEB61B4BD50E8669BA26012988A43FBF26A890B1E60FC97"
+    }
+  ],
+  "notes": [
+    "Imported without modifying the supplied binaries.",
+    "Existing scrcpy, filesystem tools and NOTICE.txt were preserved.",
+    "Archive development/test scripts were not added to the application bundle.",
+    "Version/help startup verified offline; no connected devices were accessed."
+  ]
+}

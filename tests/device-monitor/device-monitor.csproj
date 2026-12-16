@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/DeviceMonitor.cs" Link="DeviceMonitor.cs" />
+    <Compile Include="../../源码/Services/DeviceProbePolicy.cs" Link="DeviceProbePolicy.cs" />
+  </ItemGroup>
+</Project>

@@ -82,15 +82,26 @@ public static class RemotePayloadFetcher
     ///    payload 深处才是真实速度（bigota 27KB/s、cdnorg 103KB/s、阿里 OSS 491KB/s）。
     /// 失败/太慢的排后面，不丢弃，留作兜底。
     /// </summary>
-    public static async Task<List<string>> RankMirrorsAsync(IReadOnlyList<string> mirrors, Action<string> log, CancellationToken ct)
+    public static async Task<List<string>> RankMirrorsAsync(
+        IReadOnlyList<string> mirrors, Action<string> log, CancellationToken ct, string? preferredHost = null)
     {
         if (mirrors.Count <= 1) return mirrors.ToList();
 
         var results = await Task.WhenAll(mirrors.Select(Probe));
-        var ordered = results.OrderByDescending(r => r.Kbps).ToList();
+        var ordered = results
+            .OrderBy(r => IsPreferredHost(r.Url) ? 0 : 1)
+            .ThenByDescending(r => r.Kbps)
+            .ToList();
         log("[*] 镜像探测（深处 256KB 实测）：" + string.Join("  ", ordered
-            .Select(r => r.Kbps <= 0 ? $"{HostOf(r.Url)}=不可用" : $"{HostOf(r.Url)}={r.Kbps:0}KB/s")));
+            .Select(r => $"{(IsPreferredHost(r.Url) ? "首选 " : "")}{(r.Kbps <= 0 ? $"{HostOf(r.Url)}=不可用" : $"{HostOf(r.Url)}={r.Kbps:0}KB/s")}")));
         return ordered.Select(r => r.Url).ToList();
+
+        bool IsPreferredHost(string url)
+        {
+            if (string.IsNullOrWhiteSpace(preferredHost) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                return false;
+            return string.Equals(uri.Host, preferredHost, StringComparison.OrdinalIgnoreCase);
+        }
 
         async Task<(string Url, double Kbps)> Probe(string url)
         {

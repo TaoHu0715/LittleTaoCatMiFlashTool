@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/FastbootFlasher.cs" Link="FastbootFlasher.cs" />
+    <Compile Include="../../源码/Services/FastbootProgress.cs" Link="FastbootProgress.cs" />
+    <Compile Include="../../源码/Services/FlashScriptAnalysis.cs" Link="FlashScriptAnalysis.cs" />
+    <Compile Include="../../源码/Services/ProcessRunner.cs" Link="ProcessRunner.cs" />
+  </ItemGroup>
+</Project>

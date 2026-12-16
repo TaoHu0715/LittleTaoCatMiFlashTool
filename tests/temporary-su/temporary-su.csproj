@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/AndroidTools.cs" Link="AndroidTools.cs" />
+    <Compile Include="../../源码/Services/AndroidToolchain.cs" Link="AndroidToolchain.cs" />
+    <Compile Include="../../源码/Services/ProcessRunner.cs" Link="ProcessRunner.cs" />
+    <Compile Include="../../源码/Services/BootImageHeader.cs" Link="BootImageHeader.cs" />
+  </ItemGroup>
+</Project>

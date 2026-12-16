@@ -1,0 +1,12 @@
+{
+  "component": "libusb",
+  "version": "1.0.29",
+  "architecture": "ARM64",
+  "license": "LGPL-2.1-or-later",
+  "source": "https://github.com/libusb/libusb/tree/v1.0.29",
+  "archiveUrl": "https://github.com/libusb/libusb/releases/download/v1.0.29/libusb-1.0.29.7z",
+  "archiveSha256": "964a38152ca9a104cd00ec8d2f0617b89cd814f9b635e29763c68563d951521d",
+  "archivePath": "MinGW-llvm-aarch64/dll/libusb-1.0.dll",
+  "fileSha256": "1b1f7c4ecbb166fe98c8224bd6517933bbb09275c7dcabb73974b215c30d5898",
+  "notes": "Unmodified official ARM64 DLL; imports only Windows system/UCRT libraries. Isolated from the x64 scrcpy runtime."
+}

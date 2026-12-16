@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/NativeUsbLibrary.cs" Link="NativeUsbLibrary.cs" />
+    <None Include="../../源码/tools/platform-tools/libusb-1.0.dll" Link="tools/platform-tools/libusb-1.0.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../源码/tools/native/arm64/libusb-1.0.dll" Link="tools/native/arm64/libusb-1.0.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

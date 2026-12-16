@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/AdbReadbackFiles.cs" Link="AdbReadbackFiles.cs" />
+  </ItemGroup>
+</Project>

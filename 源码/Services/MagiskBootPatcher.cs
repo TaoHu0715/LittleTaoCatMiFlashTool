@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
 
@@ -38,19 +37,32 @@ public static class MagiskBootPatcher
         ("assets/stub.apk", "stub.apk", false),
     };
 
-    /// <summary>选取 APK 时的轻校验：只检查关键条目在不在，不解压（真正的解压+完整校验在 ExtractApkAssets）。</summary>
+    private static Dictionary<string, ZipArchiveEntry> ResolveApkAssets(ZipArchive zip)
+    {
+        var byName = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in zip.Entries)
+            byName.TryAdd(entry.FullName.Replace('\\', '/'), entry);
+
+        var assets = new Dictionary<string, ZipArchiveEntry>();
+        foreach (var (path, dest, required) in ApkEntries)
+        {
+            if (!byName.TryGetValue(path, out var entry) && dest == "magisk32")
+                // v27 按 ABI 分目录，只有 32 位辅助程序从 armeabi-v7a 取。
+                byName.TryGetValue("lib/armeabi-v7a/libmagisk32.so", out entry);
+            if (entry is not null)
+                assets.Add(dest, entry);
+            else if (required)
+                throw new InvalidDataException($"APK 缺少修补文件：{path}");
+        }
+        if (!assets.ContainsKey("magisk") && !(assets.ContainsKey("magisk32") && assets.ContainsKey("magisk64")))
+            throw new InvalidDataException("APK 缺少 ARM64 版 magisk 主程序，或旧版所需的 magisk32 和 magisk64 组合");
+        return assets;
+    }
+
     public static void ValidateApk(string apkPath)
     {
         using var zip = ZipFile.OpenRead(apkPath);
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var e in zip.Entries) names.Add(e.FullName.Replace('\\', '/'));
-        if (!names.Contains("assets/boot_patch.sh") || !names.Contains("assets/util_functions.sh")
-            || !names.Contains("lib/arm64-v8a/libmagiskinit.so"))
-            throw new InvalidDataException("APK 里没有 assets/boot_patch.sh 等修补材料——这是 Magisk 系 APK 吗？（官方/Alpha/Kitsune 均可）");
-        var hasMagisk = names.Contains("lib/arm64-v8a/libmagisk.so");
-        var has3264 = names.Contains("lib/arm64-v8a/libmagisk32.so") && names.Contains("lib/arm64-v8a/libmagisk64.so");
-        if (!hasMagisk && !has3264)
-            throw new InvalidDataException("APK 里没有 magisk 主二进制（libmagisk.so 或 libmagisk32/64.so）——不支持的布局");
+        ResolveApkAssets(zip);
     }
 
     /// <summary>从用户自选的 Magisk 系 APK（官方/Alpha/Kitsune/fork）解出修补材料到临时 staging 目录。
@@ -60,58 +72,28 @@ public static class MagiskBootPatcher
     {
         if (!File.Exists(apkPath))
             throw new FileNotFoundException("APK 文件不存在", apkPath);
+        using var zip = ZipFile.OpenRead(apkPath);
+        var assets = ResolveApkAssets(zip);
         var stage = Path.Combine(Path.GetTempPath(), "magisk_apk_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
-
-        ZipArchive zip;
-        try { zip = ZipFile.OpenRead(apkPath); }
-        catch (InvalidDataException ex)
-        {
-            try { Directory.Delete(stage, true); } catch { }
-            throw new InvalidDataException($"无法作为 zip/APK 打开（文件损坏？）: {ex.Message}");
-        }
         try
         {
-            var byName = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
-            foreach (var e in zip.Entries)
-                byName.TryAdd(e.FullName.Replace('\\', '/'), e);
-
             var extracted = new List<string>();
-            bool hasMagisk = false, has32 = false, has64 = false;
-            string? missingRequired = null;
-            foreach (var (entry, dest, required) in ApkEntries)
+            foreach (var (dest, e) in assets)
             {
-                if (!byName.TryGetValue(entry, out var e))
-                {
-                    missingRequired ??= required ? entry : null;
-                    continue;
-                }
                 using var src = e.Open();
                 using var dst = File.Create(Path.Combine(stage, dest));
                 src.CopyTo(dst);
                 extracted.Add($"{dest}（{e.Length / 1024.0:F0} KB）");
-                if (dest == "magisk") hasMagisk = true;
-                else if (dest == "magisk32") has32 = true;
-                else if (dest == "magisk64") has64 = true;
             }
-
-            if (missingRequired is not null)
-                throw new InvalidDataException($"APK 里没有 {missingRequired}——这是 Magisk 系 APK 吗？（官方/Alpha/Kitsune 均可）");
-            if (!hasMagisk && !(has32 && has64))
-                throw new InvalidDataException("APK 里没有 magisk 主二进制（libmagisk.so 或 libmagisk32/64.so）——不支持的布局");
 
             log($"[*] 从本地 APK 解出修补材料: {string.Join(", ", extracted)}");
             return stage;
         }
         catch
         {
-            zip.Dispose();
             try { Directory.Delete(stage, true); } catch { }
             throw;
-        }
-        finally
-        {
-            zip.Dispose();
         }
     }
 
@@ -185,52 +167,17 @@ public static class MagiskBootPatcher
 
             log("[*] Magisk：调用官方 boot_patch.sh …");
 
-            var psi = new ProcessStartInfo
-            {
-                FileName = sh,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                WorkingDirectory = work,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
-            };
-            psi.ArgumentList.Add("boot_patch.sh");
-            psi.ArgumentList.Add("boot.img");
+            var psi = ProcessRunner.CreateStartInfo(sh, new[] { "boot_patch.sh", "boot.img" }, work, Encoding.UTF8);
             // BOOTMODE=true 让 ui_print 输出到 stdout；PC 端无法解析 preinit（脚本会跳过或报无害错误）
             psi.Environment["BOOTMODE"] = "true";
             psi.Environment["KEEPVERITY"] = keepVerity.ToString().ToLowerInvariant();
             psi.Environment["KEEPFORCEENCRYPT"] = keepForceEncrypt.ToString().ToLowerInvariant();
 
-            using var proc = new Process { StartInfo = psi };
-            proc.Start();
-            var outTask = Task.Run(async () =>
-            {
-                string? l;
-                while ((l = await proc.StandardOutput.ReadLineAsync()) is not null) log(l);
-            });
-            var errTask = Task.Run(async () =>
-            {
-                string? l;
-                while ((l = await proc.StandardError.ReadLineAsync()) is not null) log(l);
-            });
-            try
-            {
-                // 先等进程退出（唯一能感知取消的一步），退出后再收干净输出：
-                // 泵任务要等子进程关管道（即退出）才完成，顺序反了取消在子进程运行期间完全失效
-                await proc.WaitForExitAsync(ct);
-            }
-            catch (OperationCanceledException)
-            {
-                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-                throw;
-            }
-            await Task.WhenAll(outTask, errTask);
+            var exitCode = await ProcessRunner.RunAsync(psi, log, log, ct);
 
             var newBoot = Path.Combine(work, "new-boot.img");
-            if (proc.ExitCode != 0 || !File.Exists(newBoot))
-                return new Result(false, null, $"boot_patch.sh 失败（退出码 {proc.ExitCode}）");
+            if (exitCode != 0 || !File.Exists(newBoot))
+                return new Result(false, null, $"boot_patch.sh 失败（退出码 {exitCode}）");
 
             // 额外注入强开 su/adbd（AOSP first-stage init 读取 /force_debuggable + /adb_debug.prop）
             if (forceAdbRoot || forceAdbDebug)
@@ -298,41 +245,7 @@ public static class MagiskBootPatcher
     private static async Task<int> RunAsync(
         string exe, IReadOnlyList<string> args, string workDir, Action<string> log, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            WorkingDirectory = workDir,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        using var p = new Process { StartInfo = psi };
-        p.Start();
-        var t1 = Task.Run(async () =>
-        {
-            string? l;
-            while ((l = await p.StandardOutput.ReadLineAsync()) is not null) log(l);
-        });
-        var t2 = Task.Run(async () =>
-        {
-            string? l;
-            while ((l = await p.StandardError.ReadLineAsync()) is not null) log(l);
-        });
-        try
-        {
-            // 先等进程退出（唯一能感知取消的一步），退出后再收干净输出：
-            // 泵任务要等子进程关管道（即退出）才完成，顺序反了取消在子进程运行期间完全失效
-            await p.WaitForExitAsync(ct);
-            await Task.WhenAll(t1, t2);
-        }
-        finally
-        {
-            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
-        }
-        return p.ExitCode;
+        var psi = ProcessRunner.CreateStartInfo(exe, args, workDir, Encoding.UTF8);
+        return await ProcessRunner.RunAsync(psi, log, log, ct);
     }
 }

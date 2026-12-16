@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -11,7 +10,10 @@ namespace RomExtractor.Services;
 /// </summary>
 public static class FastbootFlasher
 {
-    public sealed record Variant(string Name, string Desc);
+    public sealed record Variant(string Name, string Desc)
+    {
+        public FlashScriptAnalysis? Analysis { get; init; }
+    }
 
     /// <summary>
     /// 小米官方 flash_*.bat 的输出走系统 ANSI 代码页（中文系统 = GBK）。
@@ -30,14 +32,10 @@ public static class FastbootFlasher
         catch { return Encoding.UTF8; }
     }
 
-    public static string DescribeVariant(string batName)
-    {
-        var n = batName.ToLowerInvariant();
-        if (n.Contains("except_storage") || n.Contains("except-storage")) return "保留数据";
-        if (n.Contains("lock")) return "清除数据 + 回锁";
-        if (n.Contains("all")) return "清除数据";
-        return "刷入";
-    }
+    public static string DescribeVariant(string batPath) => FlashScriptAnalyzer.AnalyzeToolInvocation(batPath).Description;
+
+    private static Variant CreateVariant(string name, FlashScriptAnalysis analysis) =>
+        new(name, analysis.Description) { Analysis = analysis };
 
     /// <summary>列出刷入方式。src 可为 fastboot 包 zip，或已解压目录 / 单个 bat。</summary>
     public static List<Variant> ListVariants(string src, Action<string> log)
@@ -47,30 +45,59 @@ public static class FastbootFlasher
         {
             if (src.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
             {
-                list.Add(new Variant(Path.GetFileName(src), DescribeVariant(Path.GetFileName(src))));
-                return list;
+                if (!File.Exists(src)) return list;
+                var directory = Path.GetDirectoryName(Path.GetFullPath(src))!;
+                list.AddRange(ListVariants(directory, log));
+                var name = Path.GetFileName(src);
+                if (!list.Any(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    list.Add(CreateVariant(name, FlashScriptAnalyzer.AnalyzeToolInvocation(src)));
+                return list.OrderBy(VariantOrder).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
             }
             if (src.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
                 using var zip = ZipFile.OpenRead(src);
-                foreach (var e in zip.Entries)
+                var scripts = zip.Entries.Where(e =>
                 {
                     var name = Path.GetFileName(e.FullName);
-                    if (name.StartsWith("flash_", StringComparison.OrdinalIgnoreCase) &&
-                        name.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
-                        list.Add(new Variant(name, DescribeVariant(name)));
+                    return name.StartsWith("flash_", StringComparison.OrdinalIgnoreCase) &&
+                        name.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+                }).GroupBy(e => Path.GetFileName(e.FullName), StringComparer.OrdinalIgnoreCase);
+                foreach (var group in scripts)
+                {
+                    if (group.Count() != 1)
+                    {
+                        log($"[-] 压缩包中存在多个同名脚本 {group.Key}，无法确定执行对象，请解压后选择具体脚本");
+                        continue;
+                    }
+                    var entry = group.Single();
+                    list.Add(CreateVariant(group.Key, FlashScriptAnalyzer.AnalyzeArchiveToolInvocation(zip, entry)));
                 }
-                return list.OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
+                return list.OrderBy(VariantOrder).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
             }
             if (Directory.Exists(src))
             {
                 foreach (var f in Directory.GetFiles(src, "flash_*.bat"))
-                    list.Add(new Variant(Path.GetFileName(f), DescribeVariant(Path.GetFileName(f))));
-                return list.OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
+                    list.Add(CreateVariant(Path.GetFileName(f), FlashScriptAnalyzer.AnalyzeToolInvocation(f)));
+                return list.OrderBy(VariantOrder).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
             }
         }
         catch (Exception ex) { log($"[-] 读取刷入方式失败: {ex.Message}"); }
         return list;
+    }
+
+    private static int VariantOrder(Variant variant) =>
+        variant.Analysis is { HasRelock: true } ? 3 :
+        variant.Analysis is not { IsComplete: true } ? 2 : variant.Analysis.HasDataWipe ? 1 : 0;
+
+    /// <summary>已解压包的最终脚本路径，发现、检查、分析和执行共用同一选择。</summary>
+    public static string ResolveScriptPath(string src, string variant)
+    {
+        if (string.IsNullOrWhiteSpace(variant) || Path.GetFileName(variant) != variant ||
+            variant.Contains('\\') || variant.Contains('/') || !variant.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("请选择有效的线刷脚本文件名", nameof(variant));
+        var directory = src.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetDirectoryName(Path.GetFullPath(src))! : Path.GetFullPath(src);
+        return Path.Combine(directory, variant);
     }
 
     /// <summary>执行线刷：直接调用官方 flash_*.bat（用自带 fastboot）。返回是否成功。
@@ -91,7 +118,21 @@ public static class FastbootFlasher
         {
             workDir = Path.Combine(Path.GetTempPath(), "fbflash_" + Guid.NewGuid().ToString("N"));
             log("[*] 解压线刷包到临时目录…");
-            try { await Task.Run(() => ZipFile.ExtractToDirectory(src, workDir, true), ct); }
+            try
+            {
+                using (var archive = ZipFile.OpenRead(src))
+                {
+                    var count = archive.Entries.Count(entry =>
+                        Path.GetFileName(entry.FullName).Equals(variant, StringComparison.OrdinalIgnoreCase));
+                    if (count != 1)
+                    {
+                        log(count == 0 ? $"[-] 压缩包中未找到脚本 {variant}" :
+                            $"[-] 压缩包中存在多个同名脚本 {variant}，已停止，请解压后选择具体脚本");
+                        return false;
+                    }
+                }
+                await Task.Run(() => ZipFile.ExtractToDirectory(src, workDir, true), ct);
+            }
             catch (OperationCanceledException)
             {
                 // 取消不能吞成「解压失败」；半解压的临时目录（几 GB）顺手清掉
@@ -104,18 +145,19 @@ public static class FastbootFlasher
                 try { Directory.Delete(workDir, true); } catch { }
                 return false;
             }
-            batPath = Directory.GetFiles(workDir, variant, SearchOption.AllDirectories).FirstOrDefault()
-                      ?? Path.Combine(workDir, variant);
-        }
-        else if (src.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
-        {
-            batPath = src;
-            workDir = Path.GetDirectoryName(src) ?? ".";
+            var matches = Directory.GetFiles(workDir, variant, SearchOption.AllDirectories);
+            if (matches.Length > 1)
+            {
+                log($"[-] 压缩包中存在多个同名脚本 {variant}，已停止，请解压后选择具体脚本");
+                try { Directory.Delete(workDir, true); } catch { }
+                return false;
+            }
+            batPath = matches.SingleOrDefault() ?? Path.Combine(workDir, variant);
         }
         else
         {
-            workDir = src;
-            batPath = Path.Combine(src, variant);
+            batPath = ResolveScriptPath(src, variant);
+            workDir = Path.GetDirectoryName(batPath) ?? ".";
         }
 
         try
@@ -132,49 +174,30 @@ public static class FastbootFlasher
             }
 
             log($"[*] 执行官方脚本: {Path.GetFileName(batPath)}（用自带 fastboot）…");
-            var psi = new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                WorkingDirectory = Path.GetDirectoryName(batPath) ?? workDir,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                RedirectStandardInput = true,
-                CreateNoWindow = true,
-                StandardOutputEncoding = BatEncoding,
-                StandardErrorEncoding = BatEncoding
-            };
-            // ArgumentList 代替手工拼引号：路径含空格/尾随反斜杠不再破坏命令行
-            psi.ArgumentList.Add("/c");
-            psi.ArgumentList.Add(batPath);
+            // cmd has its own quoting rules; stdin from NUL keeps pause/read noninteractive in ConPTY.
+            var psi = ProcessRunner.CreateStartInfo("cmd.exe", Array.Empty<string>(),
+                Path.GetDirectoryName(batPath) ?? workDir, BatEncoding);
+            psi.Arguments = $"/d /s /c \"\"{batPath}\" <nul\"";
+            psi.RedirectStandardInput = true;
             var currentPath = Environment.GetEnvironmentVariable("PATH") ?? "";
             psi.Environment["PATH"] = platformTools + ";" + currentPath;
+            ProcessRunner.ConfigurePlatformToolsEnvironment(psi);
 
-            using var proc = new Process { StartInfo = psi };
-            proc.Start();
-            try { proc.StandardInput.Close(); } catch { } // 若脚本含 pause，读到 EOF 直接返回
-
-            async Task PumpAsync(StreamReader reader)
+            var reportedFailure = 0;
+            void OnLine(string line)
             {
-                string? l;
-                while ((l = await reader.ReadLineAsync().ConfigureAwait(false)) is not null)
-                {
-                    log(l);
-                    progress?.OnLine(l); // 阶段行喂给进度解析器（脚本 echo 的杂行会被它忽略）
-                }
+                if (FastbootProgress.IsFailureLine(line)) Interlocked.Exchange(ref reportedFailure, 1);
+                log(line);
+                progress?.OnLine(line); // 阶段行喂给进度解析器（脚本 echo 的杂行会被它忽略）
             }
-            var t1 = Task.Run(() => PumpAsync(proc.StandardOutput));
-            var t2 = Task.Run(() => PumpAsync(proc.StandardError));
-            // 先等进程退出（唯一能感知取消的一步），退出后再收干净输出：
-            // 泵任务要等子进程关管道（即退出）才完成，顺序反了取消在子进程运行期间完全失效
-            try { await proc.WaitForExitAsync(ct); }
-            catch (OperationCanceledException) { try { proc.Kill(true); } catch { } progress?.End(false); throw; }
-            await Task.WhenAll(t1, t2);
+            int exitCode;
+            try { exitCode = await ProcessRunner.RunWithConsoleAsync(psi, OnLine, ct); }
+            catch (OperationCanceledException) { progress?.End(false); throw; }
 
-            var ok = proc.ExitCode == 0;
+            var ok = exitCode == 0 && reportedFailure == 0;
             progress?.End(ok);
             if (ok) { log("[+] 脚本执行完成"); return true; }
-            log($"[-] 脚本退出码 {proc.ExitCode}");
+            log(reportedFailure != 0 ? $"[-] fastboot 报告失败（脚本退出码 {exitCode}），请检查日志" : $"[-] 脚本退出码 {exitCode}");
             return false;
         }
         finally
@@ -254,26 +277,7 @@ public static class FastbootFlasher
 
     private static async Task<int> RunAsync(string exe, IReadOnlyList<string> args, Action<string> log, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        using var p = new Process { StartInfo = psi };
-        p.Start();
-        var t1 = Task.Run(async () => { string? l; while ((l = await p.StandardOutput.ReadLineAsync()) is not null) log(l); });
-        var t2 = Task.Run(async () => { string? l; while ((l = await p.StandardError.ReadLineAsync()) is not null) log(l); });
-        // 先等进程退出（唯一能感知取消的一步），退出后再收干净输出：
-        // 泵任务要等子进程关管道（即退出）才完成，顺序反了取消在子进程运行期间完全失效
-        try { await p.WaitForExitAsync(ct); }
-        catch (OperationCanceledException) { try { p.Kill(true); } catch { } throw; }
-        await Task.WhenAll(t1, t2);
-        return p.ExitCode;
+        var psi = ProcessRunner.CreateStartInfo(exe, args, encoding: Encoding.UTF8);
+        return await ProcessRunner.RunAsync(psi, log, log, ct);
     }
 }

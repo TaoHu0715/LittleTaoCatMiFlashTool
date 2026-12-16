@@ -1,734 +1,540 @@
 [
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "43",
-  "patch": "2021-08"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "43",
-  "patch": "2021-09"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "43",
-  "patch": "2021-10"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "66",
-  "patch": "2021-11"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "66",
-  "patch": "2021-12"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "66",
-  "patch": "2022-01"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "81",
-  "patch": "2022-02"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "81",
-  "patch": "2022-03"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "101",
-  "patch": "2022-04"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "101",
-  "patch": "2022-05"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "110",
-  "patch": "2022-06"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "110",
-  "patch": "2022-07"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "117",
-  "patch": "2022-08"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "117",
-  "patch": "2022-09"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "136",
-  "patch": "2022-10"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "136",
-  "patch": "2022-11"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "149",
-  "patch": "2022-12"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "149",
-  "patch": "2023-01"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "160",
-  "patch": "2023-02"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "160",
-  "patch": "2023-03"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "168",
-  "patch": "2023-04"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "168",
-  "patch": "2023-05"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "177",
-  "patch": "2023-06"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "177",
-  "patch": "2023-07"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "185",
-  "patch": "2023-09"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "198",
-  "patch": "2023-11"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "198",
-  "patch": "2024-01"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "205",
-  "patch": "2024-03"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "209",
-  "patch": "2024-05"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "218",
-  "patch": "2024-08"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "226",
-  "patch": "2024-11"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "233",
-  "patch": "2025-02"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "236",
-  "patch": "2025-05"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "237",
-  "patch": "2025-06"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "240",
-  "patch": "2025-09"
- },
- {
-  "android": "android12",
-  "kernel": "5.10",
-  "sub": "246",
-  "patch": "2025-12"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "41",
-  "patch": "2022-06"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "41",
-  "patch": "2022-07"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "41",
-  "patch": "2022-08"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "41",
-  "patch": "2022-09"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "41",
-  "patch": "2022-10"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "41",
-  "patch": "2022-11"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "74",
-  "patch": "2022-12"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "74",
-  "patch": "2023-01"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "78",
-  "patch": "2023-02"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "78",
-  "patch": "2023-03"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "94",
-  "patch": "2023-04"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "94",
-  "patch": "2023-05"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "104",
-  "patch": "2023-06"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "104",
-  "patch": "2023-07"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "119",
-  "patch": "2023-08"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "119",
-  "patch": "2023-09"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "123",
-  "patch": "2023-10"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "123",
-  "patch": "2023-11"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "137",
-  "patch": "2023-12"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "137",
-  "patch": "2024-01"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "144",
-  "patch": "2024-02"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "144",
-  "patch": "2024-03"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "148",
-  "patch": "2024-04"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "148",
-  "patch": "2024-05"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "149",
-  "patch": "2024-06"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "149",
-  "patch": "2024-07"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "151",
-  "patch": "2024-08"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "153",
-  "patch": "2024-09"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "167",
-  "patch": "2024-11"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "170",
-  "patch": "2025-01"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "178",
-  "patch": "2025-03"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "180",
-  "patch": "2025-05"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "185",
-  "patch": "2025-07"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "189",
-  "patch": "2025-09"
- },
- {
-  "android": "android13",
-  "kernel": "5.15",
-  "sub": "194",
-  "patch": "2025-12"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "25",
-  "patch": "2023-06"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "25",
-  "patch": "2023-07"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "25",
-  "patch": "2023-08"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "25",
-  "patch": "2023-09"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "25",
-  "patch": "2023-10"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "43",
-  "patch": "2023-11"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "57",
-  "patch": "2023-12"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "57",
-  "patch": "2024-01"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "68",
-  "patch": "2024-02"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "68",
-  "patch": "2024-03"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "75",
-  "patch": "2024-04"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "75",
-  "patch": "2024-05"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "78",
-  "patch": "2024-06"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "84",
-  "patch": "2024-07"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "90",
-  "patch": "2024-08"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "93",
-  "patch": "2024-09"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "99",
-  "patch": "2024-10"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "112",
-  "patch": "2024-11"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "115",
-  "patch": "2024-12"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "118",
-  "patch": "2025-01"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "124",
-  "patch": "2025-02"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "128",
-  "patch": "2025-03"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "129",
-  "patch": "2025-04"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "134",
-  "patch": "2025-05"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "138",
-  "patch": "2025-06"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "141",
-  "patch": "2025-07"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "145",
-  "patch": "2025-08"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "145",
-  "patch": "2025-09"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "157",
-  "patch": "2025-12"
- },
- {
-  "android": "android14",
-  "kernel": "6.1",
-  "sub": "162",
-  "patch": "2026-03"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "50",
-  "patch": "2024-10"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "56",
-  "patch": "2024-11"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "57",
-  "patch": "2024-12"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "58",
-  "patch": "2025-01"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "66",
-  "patch": "2025-02"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "77",
-  "patch": "2025-03"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "82",
-  "patch": "2025-04"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "87",
-  "patch": "2025-05"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "89",
-  "patch": "2025-06"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "92",
-  "patch": "2025-07"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "98",
-  "patch": "2025-08"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "98",
-  "patch": "2025-09"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "102",
-  "patch": "2025-10"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "118",
-  "patch": "2026-01"
- },
- {
-  "android": "android15",
-  "kernel": "6.6",
-  "sub": "127",
-  "patch": "2026-04"
- },
- {
-  "android": "android16",
-  "kernel": "6.12",
-  "sub": "23",
-  "patch": "2025-06"
- },
- {
-  "android": "android16",
-  "kernel": "6.12",
-  "sub": "30",
-  "patch": "2025-07"
- },
- {
-  "android": "android16",
-  "kernel": "6.12",
-  "sub": "38",
-  "patch": "2025-08"
- },
- {
-  "android": "android16",
-  "kernel": "6.12",
-  "sub": "38",
-  "patch": "2025-09"
- },
- {
-  "android": "android16",
-  "kernel": "6.12",
-  "sub": "58",
-  "patch": "2025-12"
- },
- {
-  "android": "android16",
-  "kernel": "6.12",
-  "sub": "69",
-  "patch": "2026-03"
- }
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "66",
+    "patch": "2022-01",
+    "revision": "r11"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "81",
+    "patch": "2022-03",
+    "revision": "r11"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "101",
+    "patch": "2022-04",
+    "revision": "r28"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "110",
+    "patch": "2022-07",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "117",
+    "patch": "2022-09",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "136",
+    "patch": "2022-11",
+    "revision": "r15"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "149",
+    "patch": "2023-01",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "160",
+    "patch": "2023-03",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "168",
+    "patch": "2023-04",
+    "revision": "r9"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "177",
+    "patch": "2023-07",
+    "revision": "r3"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "185",
+    "patch": "2023-09",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "198",
+    "patch": "2024-01",
+    "revision": "r17"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "205",
+    "patch": "2024-03",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "209",
+    "patch": "2024-05",
+    "revision": "r13"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "218",
+    "patch": "2024-08",
+    "revision": "r14"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "226",
+    "patch": "2024-11",
+    "revision": "r8"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "233",
+    "patch": "2025-02",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "236",
+    "patch": "2025-05",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "237",
+    "patch": "2025-06",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "240",
+    "patch": "2025-09",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "246",
+    "patch": "2025-12",
+    "revision": "r1"
+  },
+  {
+    "android": "android12",
+    "kernel": "5.10",
+    "sub": "X",
+    "patch": "lts",
+    "revision": "r1"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "74",
+    "patch": "2023-01"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "78",
+    "patch": "2023-03"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "94",
+    "patch": "2023-05"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "104",
+    "patch": "2023-07"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "119",
+    "patch": "2023-09"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "123",
+    "patch": "2023-11"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "137",
+    "patch": "2024-01"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "144",
+    "patch": "2024-03"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "148",
+    "patch": "2024-05"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "149",
+    "patch": "2024-07"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "151",
+    "patch": "2024-08"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "153",
+    "patch": "2024-09"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "167",
+    "patch": "2024-11"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "170",
+    "patch": "2025-01"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "178",
+    "patch": "2025-03"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "180",
+    "patch": "2025-05"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "185",
+    "patch": "2025-07"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "189",
+    "patch": "2025-09"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "194",
+    "patch": "2025-12"
+  },
+  {
+    "android": "android13",
+    "kernel": "5.15",
+    "sub": "X",
+    "patch": "lts"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "25",
+    "patch": "2023-10"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "43",
+    "patch": "2023-11"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "57",
+    "patch": "2024-01"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "68",
+    "patch": "2024-03"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "75",
+    "patch": "2024-05"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "78",
+    "patch": "2024-06"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "84",
+    "patch": "2024-07"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "90",
+    "patch": "2024-08"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "93",
+    "patch": "2024-09"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "99",
+    "patch": "2024-10"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "112",
+    "patch": "2024-11"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "115",
+    "patch": "2024-12"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "118",
+    "patch": "2025-01"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "124",
+    "patch": "2025-02"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "128",
+    "patch": "2025-03"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "129",
+    "patch": "2025-04"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "134",
+    "patch": "2025-05"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "138",
+    "patch": "2025-06"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "141",
+    "patch": "2025-07"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "145",
+    "patch": "2025-09"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "157",
+    "patch": "2025-12"
+  },
+  {
+    "android": "android14",
+    "kernel": "6.1",
+    "sub": "X",
+    "patch": "lts"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "50",
+    "patch": "2024-10"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "56",
+    "patch": "2024-11"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "57",
+    "patch": "2024-12"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "58",
+    "patch": "2025-01"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "66",
+    "patch": "2025-02"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "77",
+    "patch": "2025-03"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "82",
+    "patch": "2025-04"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "87",
+    "patch": "2025-05"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "89",
+    "patch": "2025-06"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "92",
+    "patch": "2025-07"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "98",
+    "patch": "2025-09"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "102",
+    "patch": "2025-10"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "118",
+    "patch": "2026-01"
+  },
+  {
+    "android": "android15",
+    "kernel": "6.6",
+    "sub": "X",
+    "patch": "lts"
+  },
+  {
+    "android": "android16",
+    "kernel": "6.12",
+    "sub": "23",
+    "patch": "2025-06"
+  },
+  {
+    "android": "android16",
+    "kernel": "6.12",
+    "sub": "30",
+    "patch": "2025-07"
+  },
+  {
+    "android": "android16",
+    "kernel": "6.12",
+    "sub": "38",
+    "patch": "2025-09"
+  },
+  {
+    "android": "android16",
+    "kernel": "6.12",
+    "sub": "58",
+    "patch": "2025-12"
+  },
+  {
+    "android": "android17",
+    "kernel": "6.18",
+    "sub": "20",
+    "patch": "2026-04"
+  },
+  {
+    "android": "android17",
+    "kernel": "6.18",
+    "sub": "21",
+    "patch": "2026-06"
+  },
+  {
+    "android": "android17",
+    "kernel": "6.18",
+    "sub": "32",
+    "patch": "2026-09"
+  },
+  {
+    "android": "android17",
+    "kernel": "6.18",
+    "sub": "X",
+    "patch": "lts"
+  }
 ]

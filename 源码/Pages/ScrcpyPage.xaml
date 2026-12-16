@@ -11,13 +11,14 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  Padding="{StaticResource PageScrollViewerGutter}">
     <StackPanel Spacing="0">
         <StackPanel Style="{StaticResource PageHeaderPanelStyle}">
             <Border Style="{StaticResource PageBadgeStyle}">
                 <FontIcon Glyph="&#xE7F4;" Style="{StaticResource PageBadgeIconStyle}"/>
             </Border>
-            <TextBlock Text="Scrcpy 投屏" Style="{StaticResource PageTitleTextStyle}" Margin="0" VerticalAlignment="Center"/>
+            <TextBlock Text="投屏控制" Style="{StaticResource PageTitleTextStyle}" Margin="0" VerticalAlignment="Center"/>
         </StackPanel>
 
         <!-- 启动 & 多开 -->
@@ -29,15 +30,12 @@
 
             <Border Grid.Column="0" Style="{StaticResource SectionCardStyle}">
                 <StackPanel>
-                    <TextBlock Text="启动投屏" Style="{StaticResource SectionHeaderTextStyle}"/>
+                    <TextBlock Text="Scrcpy 投屏" Style="{StaticResource SectionHeaderTextStyle}"/>
                     <TextBlock Text="窗口标题" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Margin="0,0,0,4"/>
                     <TextBox x:Name="TitleBox" PlaceholderText="不填则显示手机型号" Margin="0,0,0,10"/>
                     <StackPanel Orientation="Horizontal" Spacing="12">
-                        <Button x:Name="StartBtn" Content="开始投屏" Click="OnStart" 
-                                Background="{ThemeResource AccentFillColorDefaultBrush}"
-                                Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
-                                BorderThickness="0" CornerRadius="14" 
-                                FontWeight="SemiBold" Padding="18,9"
+                        <Button x:Name="StartBtn" Content="开始投屏" Click="OnStart"
+                                Style="{StaticResource AccentButtonStyle}"
                                 MinWidth="140" MinHeight="34"/>
                         <Button x:Name="StopBtn" Content="停止投屏" Click="OnStop" IsEnabled="False" 
                                 BorderThickness="0" MinHeight="34"/>
@@ -62,10 +60,7 @@
                         <TextBox x:Name="MultiAppBox"
                                  PlaceholderText="输入包名，逗号/空格/分号分隔，每个应用各开一个虚拟屏窗口同时投（Android 14+）"/>
                         <Button Grid.Column="1" Content="多开投屏" Click="OnMultiCast"
-                                Background="{ThemeResource AccentFillColorDefaultBrush}"
-                                Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
-                                BorderThickness="0" CornerRadius="14"
-                                FontWeight="SemiBold" Padding="18,9"
+                                Style="{StaticResource AccentButtonStyle}"
                                 MinWidth="100" MinHeight="34"/>
                     </Grid>
                     <StackPanel Orientation="Horizontal" Spacing="8">

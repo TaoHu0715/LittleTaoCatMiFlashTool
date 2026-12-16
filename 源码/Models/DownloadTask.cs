@@ -33,10 +33,18 @@ public sealed class DownloadTask : INotifyPropertyChanged
     // internal set：DownloadManager.Add 做"同输出路径去重"时给新任务改名（防互删），其余改名仍走本类
     public string FileName { get; internal set; }
     public string OutDir { get; }
-    public string DestPath => Path.Combine(OutDir, FileName);
+    private string EffectiveOutDir => string.IsNullOrEmpty(OutDir) ? TaoCatPaths.ManagedDownloadsDir() : OutDir;
+    public string DestPath => Path.Combine(EffectiveOutDir, FileName);
+    public DateTime? CompletedAt { get; internal set; }
+    internal int PersistenceVersion { get; set; } = 1;
 
     /// <summary>贴入 ABDownload 引擎任务（由 DownloadManager 统一创建并附加）。</summary>
     public HttpDownloadJob? Job { get; private set; }
+
+    private bool IsDownloadCompleted => CompletedAt.HasValue
+        || Job?.DownloadItem.Status == DownloadStatus.Completed
+        || _status.StartsWith("已完成", StringComparison.Ordinal);
+    private bool _completionHandled;
 
     private readonly DispatcherQueue _queue;
     private int _workers;
@@ -362,6 +370,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
     /// <summary>加入队列继续下载（暂停后/失败后）。</summary>
     public void Resume()
     {
+        if (IsDownloadCompleted) return;
         // 暂停收尾期间引擎还在停段/存断点，此时入队会被引擎静默跳过、任务卡死在「等待中」——
         // 把「继续」挂起，收尾完成后自动执行
         if (IsPausing) { _resumeRequested = true; return; }
@@ -391,6 +400,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
     {
         RunOnUi(() =>
         {
+            if (IsDownloadCompleted) return;
             // 已收到引擎结束事件（已完成/失败/暂停）就不动了
             var s = Status;
             if (s.StartsWith("已完成", StringComparison.Ordinal) ||
@@ -411,6 +421,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
     /// <summary>暂停（保留断点，可续传）。</summary>
     public void Pause()
     {
+        if (IsDownloadCompleted) return;
         // 先出队：排队中的任务点暂停后若还留在队列里，Shake 轮到它会照常启动，暂停被覆盖
         DownloadManager.OnTaskPaused(this);
         if (Job is { IsDownloadActive: true })
@@ -443,9 +454,10 @@ public sealed class DownloadTask : INotifyPropertyChanged
             try { File.Delete(exact); } catch { }
             return;
         }
-        if (Directory.Exists(OutDir))
+        var dir = EffectiveOutDir;
+        if (Directory.Exists(dir))
         {
-            foreach (var f in Directory.GetFiles(OutDir, FileName + ".dl-*"))
+            foreach (var f in Directory.GetFiles(dir, FileName + ".dl-*"))
             {
                 try { File.Delete(f); } catch { }
             }
@@ -457,9 +469,9 @@ public sealed class DownloadTask : INotifyPropertyChanged
     public void DeleteIncomplete()
     {
         DeleteParts();
-        if (Job is not null && OutDir.Length > 0)
+        if (Job is not null)
         {
-            try { File.Delete(Path.Combine(OutDir, $".abdm-part-{Job.DownloadItem.Id}.json")); } catch { }
+            try { File.Delete(Path.Combine(EffectiveOutDir, $".abdm-part-{Job.DownloadItem.Id}.json")); } catch { }
         }
     }
 
@@ -476,7 +488,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
     /// <summary>打开所在文件夹。目录不存在时给出可见反馈（原样静默 return 会让用户以为程序坏了）。</summary>
     public void OpenFolder()
     {
-        var dir = OutDir.Length > 0 ? OutDir : TaoCatPaths.DownloadRoot();
+        var dir = EffectiveOutDir;
         if (Directory.Exists(dir))
         {
             try { System.Diagnostics.Process.Start("explorer.exe", $"\"{dir}\""); } catch { }
@@ -609,11 +621,11 @@ public sealed class DownloadTask : INotifyPropertyChanged
         }
     }
 
-    /// <summary>写下载历史（由 DownloadManager.HandleTaskCompletedAsync 在校验结论落定后调用，
+    /// <summary>归档到下载历史（由 DownloadManager.HandleTaskCompletedAsync 在校验结论落定后调用，
     /// Finished 分支不再过早写——那时 Hash/HashStatus 还是空的）。
     /// 挂到 UI 队列末尾执行：校验的 FileHash/HashStatus 同样经 RunOnUi 排队落地，
-    /// 同一队列先进先出，保证 AddToHistory 读到的 Hash/校验结论已就位。</summary>
-    public void AddToHistoryAfterVerify() => RunOnUi(() => DownloadManager.AddToHistory(this));
+    /// 同一队列先进先出，保证归档时 Hash/校验结论已就位。</summary>
+    public void AddToHistoryAfterVerify() => RunOnUi(() => DownloadManager.ArchiveCompleted(this));
 
     /// <summary>是否设置了期望哈希值（决定校验结果要不要报「不匹配」）。</summary>
     public bool HasExpectedHash => !string.IsNullOrWhiteSpace(ExpectedHash);
@@ -643,6 +655,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
     {
         RunOnUi(() =>
         {
+            if (IsDownloadCompleted) return;
             if (u.Percent >= 0)
             {
                 Progress = u.Percent;
@@ -737,9 +750,23 @@ public sealed class DownloadTask : INotifyPropertyChanged
     {
         RunOnUi(() =>
         {
+            if (s is not DownloadJobStatus.Finished && IsDownloadCompleted) return;
             switch (s)
             {
                 case DownloadJobStatus.Finished:
+                    if (_completionHandled) return;
+                    _completionHandled = true;
+                    CompletedAt ??= DateTime.Now;
+                    _resumeRequested = false;
+                    if (Job is { } completedJob)
+                    {
+                        _downloadedBytes = completedJob.GetDownloadedSize();
+                        _totalBytes = completedJob.DownloadItem.ContentLength >= 0
+                            ? completedJob.DownloadItem.ContentLength : _downloadedBytes;
+                        OnProp(nameof(DownloadedBytes));
+                        OnProp(nameof(TotalBytes));
+                        OnProp(nameof(ProgressText));
+                    }
                     Status = "已完成";
                     Progress = 100;
                     Speed = "";

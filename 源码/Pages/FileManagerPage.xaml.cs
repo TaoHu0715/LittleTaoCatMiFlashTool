@@ -161,6 +161,7 @@ public sealed partial class FileManagerPage : Page
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        ProcessRunner.ConfigurePlatformToolsEnvironment(psi);
         using var proc = Process.Start(psi);
         if (proc is null) return "启动 adb 失败";
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(timeoutMinutes));
@@ -206,6 +207,7 @@ public sealed partial class FileManagerPage : Page
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        ProcessRunner.ConfigurePlatformToolsEnvironment(psi);
         using var proc = Process.Start(psi);
         if (proc is null) return "";
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -253,6 +255,7 @@ public sealed partial class FileManagerPage : Page
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        ProcessRunner.ConfigurePlatformToolsEnvironment(psi);
         using var proc = Process.Start(psi);
         if (proc is null) return;
         // 超时源单独持有再链接：内联 new 的 CTS 没人 dispose，定时器要扎根到 30 分钟后才释放（批量传输 ×8 worker 成倍泄漏）
@@ -554,7 +557,7 @@ public sealed partial class FileManagerPage : Page
         TransferProgressText.Text = visible ? $"{prefix} {percent}%".Trim() : "";
     }
 
-﻿    // ---------- 选中项操作：新建 / 重命名 / 复制 / 移动 / 删除 ----------
+    // ---------- 选中项操作：新建 / 重命名 / 复制 / 移动 / 删除 ----------
 
     private List<FileItem> AllItems() => FileListView.ItemsSource as List<FileItem> ?? new List<FileItem>();
 

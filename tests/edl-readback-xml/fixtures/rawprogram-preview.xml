@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<data>
+  <program label="Primary GPT" filename="primary&amp;gpt.bin" SECTOR_SIZE_IN_BYTES="4096" physical_partition_number="0" start_sector="0" num_partition_sectors="6"/>
+  <program label="Backup GPT" filename="backup.bin" SECTOR_SIZE_IN_BYTES="4096" physical_partition_number="0" start_sector="NUM_DISK_SECTORS-5." num_partition_sectors="5" />
+  <program label="Image slice" filename="bundle.bin" SECTOR_SIZE_IN_BYTES="512" physical_partition_number="2" start_sector="0x800" num_partition_sectors="16" file_sector_offset="4" />
+  <program label="Sparse image" filename="system.img" SECTOR_SIZE_IN_BYTES="4096" physical_partition_number="3" start_sector="100" num_partition_sectors="0" sparse="true"/>
+  <program label="No file" filename="" SECTOR_SIZE_IN_BYTES="4096" physical_partition_number="3" start_sector="1000" num_partition_sectors="10" />
+</data>

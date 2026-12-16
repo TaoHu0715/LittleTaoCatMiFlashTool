@@ -21,7 +21,17 @@ public sealed partial class EdlPage : Page
     private readonly ObservableCollection<EdlPartitionItem> _parts = new();
     private readonly List<EdlPartitionItem> _allParts = new();
     private readonly DispatcherQueueTimer _pollTimer;
+    private static readonly SemaphoreSlim OperationGate = new(1, 1);
+    private readonly Dictionary<string, (string MemoryName, int SectorSize)> _memoryParamsByPort =
+        new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _cts;
+    private string? _operationComPort;
+    private bool _expectDisconnect;
+    private bool _refreshingDevices;
+    private string? _selectedComPort;
+    private string? _gptComPort;
+    private long _deviceSelectionVersion;
+    private long _partitionVersion;
 
     public EdlPage()
     {
@@ -29,13 +39,11 @@ public sealed partial class EdlPage : Page
         _queue = DispatcherQueue.GetForCurrentThread();
         EdlDeviceBox.ItemsSource = _devices;
         PartList.ItemsSource = _parts;
-        // 清掉上次应用异常退出（崩溃/强杀）遗留、占着串口的 qdl 工具进程；正常操作期间不再无差别杀。
-        // 放后台执行：每个进程 WaitForExit(3000)，同步跑最坏阻塞 UI 约 9 秒
-        _ = Task.Run(() =>
+        EdlDeviceBox.SelectionChanged += (_, _) =>
         {
-            try { EdlComTools.KillStrayTools(); }
-            catch { }
-        });
+            if (!_refreshingDevices) OnSelectedDeviceChanged();
+        };
+        RefreshMemoryParams(null);
 
         // 自动检测 9008 串口（进页面即找 + 每 2 秒刷新，无需手动点）
         _pollTimer = _queue.CreateTimer();
@@ -58,6 +66,8 @@ public sealed partial class EdlPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        // 9008 插拔经由 DeviceMonitor 的 CM/WMI 插拔事件即时刷新（2 秒定时器仅作兜底）
+        DeviceMonitor.DevicesChanged += OnMonitorDevicesChanged;
         _pollTimer.Start();
         RefreshEdlDevices(false);
     }
@@ -65,30 +75,87 @@ public sealed partial class EdlPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
+        DeviceMonitor.DevicesChanged -= OnMonitorDevicesChanged;
         _pollTimer.Stop(); // 离开页面停止 WMI 轮询，别让 2 秒一次的查询常驻
     }
 
-    /// <summary>当前生效的字库类型与扇区大小（仅 UFS）。</summary>
+    private void OnMonitorDevicesChanged()
+    {
+        // DevicesChanged 可能从后台线程触发：RefreshEdlDevices 是 async void，
+        // await 续延依赖启动时的 UI 上下文，必须先回到 UI 线程再跑
+        if (_queue.HasThreadAccess) RefreshEdlDevices(false);
+        else _queue.TryEnqueue(() => { try { RefreshEdlDevices(false); } catch { } });
+    }
+
+    /// <summary>当前 COM 已探测的字库类型与扇区大小；未探测时使用 UFS 默认值。</summary>
     private string _memoryName = "ufs";
     private int _sectorSize = 4096;
     private string? _lastReadOutDir;
 
     private EdlDeviceInfo? SelectedDevice() => EdlDeviceBox.SelectedItem as EdlDeviceInfo;
 
+    private void OnSelectedDeviceChanged()
+    {
+        var comPort = SelectedDevice()?.ComPort;
+        if (!string.Equals(_selectedComPort, comPort, StringComparison.OrdinalIgnoreCase))
+        {
+            _selectedComPort = comPort;
+            _deviceSelectionVersion++;
+            if (_gptComPort is not null && !string.Equals(_gptComPort, comPort, StringComparison.OrdinalIgnoreCase))
+                ClearDeviceGpt();
+        }
+        if (!_busy) RefreshMemoryParams(comPort);
+    }
+
+    private void ClearDeviceGpt()
+    {
+        if (_gptComPort is null) return;
+        var previousPort = _gptComPort;
+        PopulateParts(_allParts.Where(p => !string.Equals(p.Source, "gpt", StringComparison.OrdinalIgnoreCase)).ToList());
+        FlashStatusText.Text = $"{previousPort} 的分区表已失效，请重新读取当前设备的分区表";
+        Logs.Log("warn", $"[!] 已清除 {previousPort} 的 GPT 分区表，避免在其他设备上使用旧偏移");
+    }
+
+    private bool ValidateActionTarget(string comPort, long deviceVersion, long? partitionVersion = null)
+    {
+        if (_deviceSelectionVersion != deviceVersion ||
+            !string.Equals(SelectedDevice()?.ComPort, comPort, StringComparison.OrdinalIgnoreCase))
+        {
+            FlashStatusText.Text = "所选设备已变更，请重新确认操作";
+            return false;
+        }
+        if (partitionVersion.HasValue &&
+            (_partitionVersion != partitionVersion.Value ||
+             (_allParts.Any(p => string.Equals(p.Source, "gpt", StringComparison.OrdinalIgnoreCase)) &&
+              !string.Equals(_gptComPort, comPort, StringComparison.OrdinalIgnoreCase))))
+        {
+            FlashStatusText.Text = "分区表已变更或失效，请重新选择分区并确认操作";
+            return false;
+        }
+        return true;
+    }
+
     private bool Validate(out EdlDeviceInfo device)
     {
         device = SelectedDevice()!;
+        if (_busy) { FlashStatusText.Text = "当前 9008 操作尚未结束，请等待或取消"; return false; }
         if (device is null) { FlashStatusText.Text = "请先检测并选择 9008 设备"; return false; }
         if (device.NeedsDriver)
         { FlashStatusText.Text = "该 9008 设备未安装驱动，请先点「安装驱动」"; return false; }
-        // 引导文件不强制：firehose 一旦加载会一直在设备上（本 app 或别的工具发过都算），
-        // 此时读信息/刷写只需要 COM 口；没选引导就跳过下发直接对话，见 LoadProgrammer。
+        // 引导文件不强制：LoadProgrammer 会先探测当前协议状态，
+        // 已在 firehose 模式时直接操作，只有确认 Sahara 模式才下发引导。
         return true;
     }
 
     /// <summary>启动内置的 9008 驱动安装包（OPLUS 套装含高通 QDLoader；装完轮询会自动检出 COM 口）。</summary>
     private void OnInstallDriver(object sender, RoutedEventArgs e)
     {
+        if (System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64)
+        {
+            FlashStatusText.Text = "ARM64 电脑请先安装设备厂商提供的 ARM64 9008 驱动，当前内置驱动包不适用。";
+            Logs.Log("warn", "[!] ARM64 系统无法使用 x86/x64 内核驱动；请安装签名的 ARM64 Qualcomm 9008 串口驱动后重新检测。");
+            return;
+        }
         try
         {
             var path = Path.Combine(AppContext.BaseDirectory, "tools", "drivers", "OPLUS_Driver_4.0.1.6.exe");
@@ -140,6 +207,16 @@ public sealed partial class EdlPage : Page
             if (log) Flog("检测", $"设备={devices.Count} [{string.Join(",", ports)}]");
 
             var keepPort = (EdlDeviceBox.SelectedItem as EdlDeviceInfo)?.ComPort;
+            foreach (var oldPort in _devices.Select(d => d.ComPort).OfType<string>())
+            {
+                if (devices.Any(d => string.Equals(d.ComPort, oldPort, StringComparison.OrdinalIgnoreCase))) continue;
+                _memoryParamsByPort.Remove(oldPort);
+                if (!_expectDisconnect && string.Equals(_operationComPort, oldPort, StringComparison.OrdinalIgnoreCase))
+                    _cts?.Cancel();
+                if (string.Equals(_gptComPort, oldPort, StringComparison.OrdinalIgnoreCase))
+                    ClearDeviceGpt();
+            }
+            _refreshingDevices = true;
             _devices.Clear();
             foreach (var d in devices) _devices.Add(d);
 
@@ -149,7 +226,9 @@ public sealed partial class EdlPage : Page
 
             if (_devices.Count > 0)
             {
-                var idx = keepPort is not null ? _devices.ToList().FindIndex(d => d.ComPort == keepPort) : -1;
+                var idx = keepPort is not null
+                    ? _devices.ToList().FindIndex(d => string.Equals(d.ComPort, keepPort, StringComparison.OrdinalIgnoreCase))
+                    : -1;
                 EdlDeviceBox.SelectedIndex = idx >= 0 ? idx : 0;
                 // 操作进行中不覆盖状态文本（那是当前操作的进度/结果）
                 if (!_busy) EdlStatusText.Text = $"{_devices[EdlDeviceBox.SelectedIndex].Display}";
@@ -163,38 +242,52 @@ public sealed partial class EdlPage : Page
         }
         catch (Exception ex)
         {
+            // Keep the last successful device list when enumeration fails.
             if (log) Logs.Log("err", $"[-] 检测 9008 失败: {ex.Message}");
         }
-        finally { _edlPolling = false; }
+        finally
+        {
+            _refreshingDevices = false;
+            _edlPolling = false;
+            OnSelectedDeviceChanged();
+        }
     }
 
     private async void OnPickFwDir(object sender, RoutedEventArgs e)
     {
+        if (_busy) return;
         var window = App.MainWindowInstance;
         if (window is null) return;
         var folder = await PickerHelper.NewFolderPicker(window, "选择固件目录").PickSingleFolderAsync();
-        if (folder is null) return;
+        if (folder is null || _busy) return;
         FwDirBox.Text = folder.Path;
 
         var prog = EdlFlasher.FindProgrammer(folder.Path);
-        if (prog is not null) ProgrammerBox.Text = prog;
-        else Logs.Log("warn", "[!] 未找到 firehose 引导程序（prog_firehose_*.elf）");
+        ProgrammerBox.Text = prog ?? "";
+        if (prog is null) Logs.Log("warn", "[!] 未找到 firehose 引导程序（prog_firehose_*.elf）");
 
         var rps = EdlFlasher.FindRawPrograms(folder.Path);
         if (rps.Count > 0) LoadXml(rps);
-        else Logs.Log("warn", "[!] 未找到 rawprogram*.xml");
+        else
+        {
+            RawXmlBox.Text = "";
+            PopulateParts(Array.Empty<EdlPartitionItem>());
+            FlashStatusText.Text = "未找到 rawprogram*.xml";
+            Logs.Log("warn", "[!] 未找到 rawprogram*.xml");
+        }
 
         Logs.Log("info", $"[*] 固件目录: {folder.Path}");
     }
 
     private async void OnPickXml(object sender, RoutedEventArgs e)
     {
+        if (_busy) return;
         var window = App.MainWindowInstance;
         if (window is null) return;
         var files = await PickerHelper
             .NewFilePicker(window, "选择分区表 XML（可多选，如 rawprogram0~4.xml）", new[] { ".xml" })
             .PickMultipleFilesAsync();
-        if (files is null || files.Count == 0) return;
+        if (files is null || files.Count == 0 || _busy) return;
         LoadXml(files.Select(f => f.Path).ToList());
     }
 
@@ -203,11 +296,11 @@ public sealed partial class EdlPage : Page
     {
         try
         {
+            var items = EdlFlasher.LoadFromRawPrograms(xmlPaths);
             RawXmlBox.Text = xmlPaths.Count == 1
                 ? xmlPaths[0]
                 : string.Join(" ; ", xmlPaths.Select(p => Path.GetFileName(p)));
 
-            var items = EdlFlasher.LoadFromRawPrograms(xmlPaths);
             PopulateParts(items);
             var matched = items.Count(i => i.HasFile);
             if (string.IsNullOrEmpty(FwDirBox.Text))
@@ -215,10 +308,18 @@ public sealed partial class EdlPage : Page
 
             FlashStatusText.Text = $"已加载 {xmlPaths.Count} 个 XML、{items.Count} 个分区，匹配到 {matched} 个镜像";
             Logs.Log("ok", $"[+] 已加载 {xmlPaths.Count} 个分区表：共 {items.Count} 项，{matched} 个镜像");
+            var slices = items.Count(i => i.FileSectorOffset != 0);
+            if (slices > 0)
+            {
+                FlashStatusText.Text += $"；{slices} 项使用镜像内偏移，暂不能刷入";
+                Logs.Log("warn", $"[!] {slices} 项使用 file_sector_offset，当前版本无法刷写这些条目，已取消默认勾选。");
+            }
         }
         catch (Exception ex)
         {
-            FlashStatusText.Text = $"解析 XML 失败: {ErrorText.Describe(ex)}";
+            RawXmlBox.Text = "";
+            PopulateParts(Array.Empty<EdlPartitionItem>());
+            FlashStatusText.Text = $"解析 XML 失败: {ex.Message}";
             Logs.Log("err", $"[-] 解析 XML 失败: {ex.Message}");
         }
     }
@@ -226,13 +327,21 @@ public sealed partial class EdlPage : Page
     /// <summary>单独为某个分区选择/更换镜像文件路径。</summary>
     private async void OnPickPartFile(object sender, RoutedEventArgs e)
     {
+        if (_busy) return;
         if ((sender as FrameworkElement)?.DataContext is not EdlPartitionItem item) return;
+        var deviceVersion = _deviceSelectionVersion;
+        var partitionVersion = _partitionVersion;
         var window = App.MainWindowInstance;
         if (window is null) return;
         var file = await PickerHelper
             .NewFilePicker(window, $"为「{item.Name}」选择镜像文件", new[] { ".img", ".bin", ".mbn", ".elf" })
             .PickSingleFileAsync();
-        if (file is null) return;
+        if (file is null || _busy) return;
+        if (_deviceSelectionVersion != deviceVersion || _partitionVersion != partitionVersion || !_allParts.Contains(item))
+        {
+            FlashStatusText.Text = "设备或分区表已变更，请重新选择镜像";
+            return;
+        }
         item.FilePath = file.Path;
         if (!item.IsSelected) item.IsSelected = true;
         UpdatePreviewSummary();
@@ -240,7 +349,7 @@ public sealed partial class EdlPage : Page
     }
 
     /// <summary>填充分区预览表，并订阅勾选变化以更新统计。</summary>
-    private void PopulateParts(IEnumerable<EdlPartitionItem> items)
+    private void PopulateParts(IEnumerable<EdlPartitionItem> items, string? gptComPort = null)
     {
         foreach (var p in _allParts) p.PropertyChanged -= OnPartChanged;
         _allParts.Clear();
@@ -252,6 +361,9 @@ public sealed partial class EdlPage : Page
             it.PropertyChanged += OnPartChanged;
             _allParts.Add(it);
         }
+        _gptComPort = _allParts.Any(p => string.Equals(p.Source, "gpt", StringComparison.OrdinalIgnoreCase))
+            ? gptComPort : null;
+        _partitionVersion++;
         ApplyFilter();
     }
 
@@ -297,12 +409,13 @@ public sealed partial class EdlPage : Page
 
     private async void OnPickProgrammer(object sender, RoutedEventArgs e)
     {
+        if (_busy) return;
         var window = App.MainWindowInstance;
         if (window is null) return;
         var file = await PickerHelper
             .NewFilePicker(window, "选择 firehose 引导程序", new[] { ".elf", ".mbn", ".melf", ".bin" })
             .PickSingleFileAsync();
-        if (file is not null) ProgrammerBox.Text = file.Path;
+        if (file is not null && !_busy) ProgrammerBox.Text = file.Path;
     }
 
     // ==================== 读取字库类型 ====================
@@ -314,15 +427,16 @@ public sealed partial class EdlPage : Page
 
         string type = "";
         string detail = "";
-        await RunOperation(async ct =>
+        await RunOperation(device.ComPort!, async ct =>
         {
             var com = device.ComPort!;
             var programmer = ProgrammerBox.Text; // UI 线程取值，避免后台线程访问控件
-            RefreshMemoryParams();
+            RefreshMemoryParams(com);
+            var memoryName = _memoryName;
             var log = new Action<string>(line => _queue.TryEnqueue(() => Logs.Log("info", line)));
             var info = await Task.Run(() =>
             {
-                var si = EdlComTools.ReadStorageInfo(com, _memoryName, programmer, log, ct);
+                var si = EdlComTools.ReadStorageInfo(com, memoryName, programmer, log, ct);
                 if (si is null)
                     throw new Exception(File.Exists(programmer)
                         ? "读取字库信息失败"
@@ -330,8 +444,10 @@ public sealed partial class EdlPage : Page
                 return si;
             }, ct);
 
+            ct.ThrowIfCancellationRequested();
             type = info.Type;
-            RememberMemoryParams(info.Type);
+            RememberMemoryParams(com, info.Type, info.SectorSize);
+            Logs.Log("info", $"[*] {com} 字库 {info.Type}，容量 {info.TotalBytes} 字节，逻辑扇区 {_sectorSize} 字节");
             MemText.Text = $"字库: {info.Type}";
             CapText.Text = info.TotalBytes > 0 ? $"容量: {EdlPartitionItem.Fmt(info.TotalBytes)}" : "容量: -";
             EdlStatusText.Text = $"{device.Display} · 字库 {info.Type}";
@@ -339,6 +455,7 @@ public sealed partial class EdlPage : Page
             detail = $"类型: {info.Type}\n厂商: {(string.IsNullOrEmpty(info.Vendor) ? "未知" : info.Vendor)}\n" +
                      $"型号: {(string.IsNullOrEmpty(info.Model) ? "未知" : info.Model)}\n" +
                      $"容量: {(info.TotalBytes > 0 ? $"{info.TotalBytes / 1073741824.0:0.##} GB" : "未知")}\n" +
+                     $"逻辑扇区: {_sectorSize} 字节\n" +
                      $"序列号: {(string.IsNullOrEmpty(info.Serial) ? "未知" : info.Serial)}\n" +
                      $"物理分区(LUN): {info.PhysicalPartitions}";
         });
@@ -347,18 +464,50 @@ public sealed partial class EdlPage : Page
             await ShowInfoDialogAsync($"字库信息 · {type}", detail);
     }
 
-    /// <summary>每次操作开始时刷新字库参数：仅支持 UFS，固定 4096。</summary>
-    private void RefreshMemoryParams()
+    /// <summary>恢复所选 COM 的探测结果；不同设备之间不复用字库参数。</summary>
+    private void RefreshMemoryParams(string? comPort)
     {
-        _memoryName = "ufs";
-        _sectorSize = 4096;
+        var parameters = comPort is not null && _memoryParamsByPort.TryGetValue(comPort, out var saved)
+            ? saved : (MemoryName: "ufs", SectorSize: 4096);
+        _memoryName = parameters.MemoryName;
+        _sectorSize = parameters.SectorSize;
+        UpdateMemoryParamsDisplay();
     }
 
-    /// <summary>探测成功后仅确认 UFS（eMMC 不支持，忽略）。</summary>
-    private void RememberMemoryParams(string memType)
+    private void RememberMemoryParams(string comPort, string memType, int sectorSize = 0)
     {
         var t = (memType ?? "").Trim().ToLowerInvariant();
-        if (t.Contains("ufs")) { _memoryName = "ufs"; _sectorSize = 4096; }
+        var previous = _memoryParamsByPort.TryGetValue(comPort, out var saved)
+            ? saved : (MemoryName: "ufs", SectorSize: 4096);
+        var memoryName = t.Contains("ufs") ? "ufs"
+            : t.Contains("mmc") ? "emmc" : previous.MemoryName;
+        var detectedSectorSize = sectorSize > 0 ? sectorSize
+            : memoryName == previous.MemoryName ? previous.SectorSize
+            : memoryName == "emmc" ? 512 : 4096;
+        _memoryParamsByPort[comPort] = (memoryName, detectedSectorSize);
+        _memoryName = memoryName;
+        _sectorSize = detectedSectorSize;
+        UpdateMemoryParamsDisplay();
+    }
+
+    private void UpdateMemoryParamsDisplay()
+    {
+        if (SectorSizeBox.Items.Count == 0 || SectorSizeBox.Items[0] is not ComboBoxItem item) return;
+        item.Content = $"{(_memoryName == "emmc" ? "eMMC" : "UFS")} · {_sectorSize} 字节";
+        item.Tag = _sectorSize;
+        SectorSizeBox.SelectedIndex = 0;
+    }
+
+    private void RememberGptSectorSize(string comPort, IReadOnlyList<EdlPartitionItem> parts)
+    {
+        var sectorSizes = parts.Select(p => p.FlashSectorSize).Where(s => s > 0).Distinct().ToList();
+        if (sectorSizes.Count == 1) RememberMemoryParams(comPort, _memoryName, sectorSizes[0]);
+        foreach (var lun in parts.GroupBy(p => p.PhysicalPartition))
+        {
+            var sizes = string.Join(" / ", lun.Select(p => p.FlashSectorSize).Distinct());
+            var bytes = lun.Sum(p => p.NumSectors * (long)p.FlashSectorSize);
+            Logs.Log("info", $"[*] {comPort} LUN {lun.Key}: {lun.Count()} 个分区，共 {bytes} 字节，逻辑扇区 {sizes} 字节");
+        }
     }
 
     private async Task ShowInfoDialogAsync(string title, string detail)
@@ -382,7 +531,7 @@ public sealed partial class EdlPage : Page
     private async void OnReadInfo(object sender, RoutedEventArgs e)
     {
         if (!Validate(out var device)) return;
-        await RunOperation(async ct =>
+        await RunOperation(device.ComPort!, async ct =>
         {
             FlashStatusText.Text = "读取设备信息…";
             Logs.Clear();
@@ -390,31 +539,38 @@ public sealed partial class EdlPage : Page
             var com = device.ComPort!;
             var programmer = ProgrammerBox.Text; // UI 线程取值
             var imageDir = Directory.Exists(FwDirBox.Text) ? FwDirBox.Text : Path.GetDirectoryName(programmer) ?? "";
-            RefreshMemoryParams();
-
-            var (info, parts) = await Task.Run(() =>
-            {
-                var si = EdlComTools.ReadStorageInfo(com, _memoryName, programmer, log, ct);
-                // 按设备回报的物理分区数读 GPT（UFS 6 个 LUN 就别去戳 7/8，只会刷一屏吓人的报错）；
-                // 串口探测拿不到 LUN 数时按 8 兜底（ReadGpt 读到无 GPT 的 LUN 会自动停）
-                var gp = EdlComTools.ReadGpt(com, _memoryName, _sectorSize, log, ct,
-                    si is { PhysicalPartitions: > 0 } ? si.PhysicalPartitions : 8);
-                return (si, gp);
-            }, ct);
-
-            if (info is not null) RememberMemoryParams(info.Type);
+            RefreshMemoryParams(com);
+            var memoryName = _memoryName;
+            var info = await Task.Run(() =>
+                EdlComTools.ReadStorageInfo(com, memoryName, programmer, log, ct), ct);
+            ct.ThrowIfCancellationRequested();
 
             if (info is not null)
             {
+                RememberMemoryParams(com, info.Type, info.SectorSize);
+                Logs.Log("info", $"[*] {com} 字库 {info.Type}，容量 {info.TotalBytes} 字节，逻辑扇区 {_sectorSize} 字节");
                 MemText.Text = $"字库: {info.Type}";
                 CapText.Text = info.TotalBytes > 0 ? $"容量: {EdlPartitionItem.Fmt(info.TotalBytes)}" : "容量: -";
             }
+            memoryName = _memoryName;
+            var sectorSize = _sectorSize;
+            var lunCount = info is { PhysicalPartitions: > 0 } ? info.PhysicalPartitions : 8;
+            var parts = await Task.Run(() =>
+                EdlComTools.ReadGpt(com, memoryName, sectorSize, log, ct, lunCount), ct);
+            ct.ThrowIfCancellationRequested();
+            RememberGptSectorSize(com, parts);
             // FindImage 是「全目录递归扫描 × 分区数」，大固件目录能扫几十秒，必须放后台
             await Task.Run(() =>
             {
-                foreach (var it in parts) { it.FilePath = FindImage(imageDir, it.Name); it.IsSelected = it.HasFile; }
+                foreach (var it in parts)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    it.FilePath = FindImage(imageDir, it.Name);
+                    it.IsSelected = it.HasFile;
+                }
             }, ct);
-            PopulateParts(parts);
+            ct.ThrowIfCancellationRequested();
+            PopulateParts(parts, com);
 
             EdlStatusText.Text = $"{device.Display} · 已读取";
             FlashStatusText.Text = parts.Count == 0
@@ -444,19 +600,49 @@ public sealed partial class EdlPage : Page
     private async void OnReadBack(object sender, RoutedEventArgs e)
     {
         if (!Validate(out var device)) return;
+        var deviceVersion = _deviceSelectionVersion;
+        var partitionVersion = _partitionVersion;
         var picked = _allParts.Where(p => p.IsSelected).ToList();
         if (picked.Count == 0) { FlashStatusText.Text = "没有勾选分区"; return; }
+        if (!RequireAbsoluteSectors(picked)) return;
+        if (!ValidateActionTarget(device.ComPort!, deviceVersion, partitionVersion)) return;
 
         var window = App.MainWindowInstance;
         if (window is null) return;
         var folder = await PickerHelper.NewFolderPicker(window, "选择回读保存目录").PickSingleFolderAsync();
         if (folder is null) return;
+        if (!ValidateActionTarget(device.ComPort!, deviceVersion, partitionVersion)) return;
         var outDir = folder.Path;
 
-        Flog("回读选中", $"count={picked.Count}, dir={outDir}");
+        var xmlCheck = new CheckBox
+        {
+            Content = "同时生成 rawprogram XML（可再次刷入）",
+            IsChecked = true
+        };
+        var options = new StackPanel { Spacing = 8, MaxWidth = 420 };
+        options.Children.Add(new TextBlock
+        {
+            Text = $"将回读 {picked.Count} 个分区到：\n{outDir}",
+            TextWrapping = TextWrapping.Wrap
+        });
+        options.Children.Add(xmlCheck);
+        var optionsDialog = new ContentDialog
+        {
+            Title = "确认回读",
+            Content = options,
+            PrimaryButtonText = "开始回读",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+        if (await optionsDialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (!ValidateActionTarget(device.ComPort!, deviceVersion, partitionVersion)) return;
+        var generateXml = xmlCheck.IsChecked == true;
+
+        Flog("回读选中", $"count={picked.Count}, dir={outDir}, xml={generateXml}");
         FlashOpenBtn.Visibility = Visibility.Collapsed;
         _lastReadOutDir = null;
-        await RunOperation(async ct =>
+        await RunOperation(device.ComPort!, async ct =>
         {
             var com = device.ComPort!;
             var programmer = ProgrammerBox.Text;
@@ -472,17 +658,20 @@ public sealed partial class EdlPage : Page
                 if (total > 0) FlashProgress.Value = Math.Min(99.9, (done + Math.Clamp(pct, 0, 99.9) / 100.0) * 100.0 / total);
                 FlashStatusText.Text = $"回读 {status}";
             }));
-            RefreshMemoryParams();
+            RefreshMemoryParams(com);
+            var memoryName = _memoryName;
             await Task.Run(async () =>
             {
-                EdlComTools.LoadProgrammer(com, programmer, log, ct);
-                await EdlComTools.ReadSelected(com, _allParts, outDir, progress, log, _memoryName, ct, live);
+                EdlComTools.LoadProgrammer(com, programmer, log, ct, memoryName);
+                await EdlComTools.ReadSelected(com, picked, outDir, progress, log, memoryName, ct, live, generateXml);
             }, ct);
             FlashProgress.Value = 100;
-            FlashStatusText.Text = $"回读完成 → {outDir}";
+            FlashStatusText.Text = generateXml
+                ? $"回读完成（含 rawprogram XML）→ {outDir}"
+                : $"回读完成 → {outDir}";
             _lastReadOutDir = outDir;
             FlashOpenBtn.Visibility = Visibility.Visible;
-            try { EncryptedLogger.Log("INFO", "EDL-回读结果", $"ok=true, dir={outDir}"); } catch { }
+            try { EncryptedLogger.Log("INFO", "EDL-回读结果", $"ok=true, dir={outDir}, xml={generateXml}"); } catch { }
         });
     }
 
@@ -516,8 +705,16 @@ public sealed partial class EdlPage : Page
     private async void OnFlashSelected(object sender, RoutedEventArgs e)
     {
         if (!Validate(out var device)) return;
+        var deviceVersion = _deviceSelectionVersion;
+        var partitionVersion = _partitionVersion;
         var picked = _allParts.Where(p => p.IsSelected && p.HasFile).ToList();
         if (picked.Count == 0) { FlashStatusText.Text = "没有勾选可刷的分区（需有匹配镜像）"; return; }
+        if (picked.FirstOrDefault(p => p.FileSectorOffset != 0) is { } slice)
+        {
+            FlashStatusText.Text = $"「{slice.Name}」使用镜像内偏移，暂不能刷入。请取消该项勾选。";
+            return;
+        }
+        if (!ValidateActionTarget(device.ComPort!, deviceVersion, partitionVersion)) return;
 
         var dlg = new ContentDialog
         {
@@ -532,39 +729,55 @@ public sealed partial class EdlPage : Page
             XamlRoot = XamlRoot
         };
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        if (!ValidateActionTarget(device.ComPort!, deviceVersion, partitionVersion)) return;
 
         Flog("刷入选中", $"分区数={picked.Count}, com={device.ComPort}, parts={string.Join(",", picked.Take(8).Select(p => p.Name))}");
-        await RunOperation(async ct =>
+        await RunOperation(device.ComPort!, async ct =>
         {
             var com = device.ComPort!;
             var programmer = ProgrammerBox.Text;
             var imageDir = Directory.Exists(FwDirBox.Text) ? FwDirBox.Text : Path.GetDirectoryName(programmer) ?? "";
+            RefreshMemoryParams(com);
+            var memoryName = _memoryName;
             var log = new Action<string>(line => _queue.TryEnqueue(() => Logs.Log("info", line)));
             var progress = new Action<int, int, string>((done, total, name) => _queue.TryEnqueue(() =>
             {
                 FlashProgress.Value = total > 0 ? done * 100.0 / total : 0;
                 FlashStatusText.Text = $"刷入 ({done}/{total}) {name}";
             }));
-            // live：qcedlcmdhelper 若输出百分比行则给真值（-1 = 工具没报，进度条保持分区计数不造假）
-            var live = new Action<int, int, string, double>((done, total, name, pct) => _queue.TryEnqueue(() =>
+            // live：当前分区百分比、当前已处理字节、当前分区总字节、瞬时速度，并合成总进度
+            var live = new Action<int, int, string, double, long, long, double>((done, total, name, pct, bytes, partTotal, speed) => _queue.TryEnqueue(() =>
             {
-                if (pct < 0 || total <= 0) return;
-                FlashProgress.Value = Math.Min(99.9, (done + Math.Clamp(pct, 0, 99.9) / 100.0) * 100.0 / total);
-                FlashStatusText.Text = $"刷入 {name} {pct:0.#}%（{done + 1}/{total}）";
+                if (total > 0 && pct >= 0)
+                    FlashProgress.Value = Math.Min(99.9, (done + Math.Clamp(pct, 0, 99.9) / 100.0) * 100.0 / total);
+                else if (total > 0)
+                    FlashProgress.Value = done * 100.0 / total;
+                var detail = bytes >= 0 && partTotal > 0
+                    ? $" · {EdlPartitionItem.Fmt(bytes)}/{EdlPartitionItem.Fmt(partTotal)}"
+                    : " · 当前分区等待工具进度";
+                var rate = speed >= 0
+                    ? speed >= 1024 * 1024 ? $" · {speed / 1024 / 1024:0.0} MB/s" : $" · {speed / 1024:0} KB/s"
+                    : " · 速度等待工具进度";
+                FlashStatusText.Text = pct >= 0
+                    ? $"刷入 {name} {pct:0.#}%{detail}{rate}（{done + 1}/{total}）"
+                    : $"刷入 {name}{detail}{rate}（{done + 1}/{total}）";
             }));
-            var flashed = 0;
-            await Task.Run(() =>
+            var flashed = await Task.Run(async () =>
             {
-                EdlComTools.LoadProgrammer(com, programmer, log, ct);
-                flashed = EdlComTools.FlashSelected(com, _allParts, imageDir, progress, log, ct, live).Result;
+                EdlComTools.LoadProgrammer(com, programmer, log, ct, memoryName);
+                return await EdlComTools.FlashSelected(
+                    com, picked, imageDir, progress, log, ct, live, memoryName).ConfigureAwait(false);
             }, ct);
-            FlashProgress.Value = 100;
-            // 跳过（镜像缺失等）的分区不能装进度：如实报「刷入 N/M」，部分跳过时在状态里点名
+            FlashProgress.Value = 100.0 * flashed / picked.Count;
             FlashStatusText.Text = flashed == picked.Count
-                ? "刷入完成 ✓"
-                : $"刷入完成：{flashed}/{picked.Count} 个分区（其余跳过，见日志）";
-            try { EncryptedLogger.Log(flashed == picked.Count ? "INFO" : "ERROR", "EDL-刷入结果",
-                $"ok={flashed == picked.Count}, flashed={flashed}, picked={picked.Count}"); } catch { }
+                ? "刷入完成，刷写进程已退出"
+                : $"已确认刷入 {flashed}/{picked.Count} 个分区（见日志）";
+            try
+            {
+                EncryptedLogger.Log(flashed == picked.Count ? "INFO" : "ERROR", "EDL-刷入结果",
+                $"ok={flashed == picked.Count}, flashed={flashed}, picked={picked.Count}");
+            }
+            catch { }
         });
     }
 
@@ -581,11 +794,22 @@ public sealed partial class EdlPage : Page
     private static bool IsSensitivePart(string name) => SensitivePartNames.Any(
         s => name.Contains(s, StringComparison.OrdinalIgnoreCase));
 
+    private bool RequireAbsoluteSectors(IEnumerable<EdlPartitionItem> items)
+    {
+        if (items.FirstOrDefault(i => i.StartSector < 0) is not { } relative) return true;
+        FlashStatusText.Text = $"「{relative.Name}」使用磁盘末尾相对地址，请先读取设备分区表定位该分区。";
+        return false;
+    }
+
     private async void OnEraseSelected(object sender, RoutedEventArgs e)
     {
         if (!Validate(out var device)) return;
+        var deviceVersion = _deviceSelectionVersion;
+        var partitionVersion = _partitionVersion;
         var picked = _allParts.Where(p => p.IsSelected).ToList();
         if (picked.Count == 0) { FlashStatusText.Text = "没有勾选分区"; return; }
+        if (!RequireAbsoluteSectors(picked)) return;
+        if (!ValidateActionTarget(device.ComPort!, deviceVersion, partitionVersion)) return;
 
         // 勾了关键分区（xbl/modem/misc/frp…）→ 必须手动输入「擦除」才能继续；普通分区走普通确认
         var sensitive = picked.Where(p => IsSensitivePart(p.Name)).Select(p => p.Name).ToList();
@@ -626,9 +850,10 @@ public sealed partial class EdlPage : Page
                 dlg.IsPrimaryButtonEnabled = input.Text.Trim() == "擦除";
         }
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        if (!ValidateActionTarget(device.ComPort!, deviceVersion, partitionVersion)) return;
 
         Flog("擦除选中", $"分区数={picked.Count}, sensitive={sensitive.Count}, com={device.ComPort}");
-        await RunOperation(async ct =>
+        await RunOperation(device.ComPort!, async ct =>
         {
             var com = device.ComPort!;
             var programmer = ProgrammerBox.Text;
@@ -638,11 +863,12 @@ public sealed partial class EdlPage : Page
                 FlashProgress.Value = total > 0 ? done * 100.0 / total : 0;
                 FlashStatusText.Text = $"擦除 ({done}/{total}) {name}";
             }));
-            RefreshMemoryParams();
+            RefreshMemoryParams(com);
+            var memoryName = _memoryName;
             await Task.Run(() =>
             {
-                EdlComTools.LoadProgrammer(com, programmer, log, ct);
-                EdlComTools.EraseSelected(com, _allParts, progress, log, _memoryName, ct);
+                EdlComTools.LoadProgrammer(com, programmer, log, ct, memoryName);
+                EdlComTools.EraseSelected(com, picked, progress, log, memoryName, ct);
             }, ct);
             FlashProgress.Value = 100;
             FlashStatusText.Text = "擦除完成 ✓";
@@ -673,6 +899,7 @@ public sealed partial class EdlPage : Page
     private async Task DoReboot(string mode)
     {
         if (!Validate(out var device)) return;
+        var deviceVersion = _deviceSelectionVersion;
         Flog("重启", $"mode={mode}, com={device.ComPort}");
         // recovery/fastboot/fastbootd 需要先写 misc 的 BCB 命令再复位，写错 misc 会影响 OTA 与重启行为，加一道确认
         if (mode is "recovery" or "fastboot" or "fastbootd")
@@ -688,35 +915,62 @@ public sealed partial class EdlPage : Page
             };
             if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
         }
+        if (!ValidateActionTarget(device.ComPort!, deviceVersion)) return;
 
-        await RunOperation(async ct =>
+        await RunOperation(device.ComPort!, async ct =>
         {
             var com = device.ComPort!;
             var programmer = ProgrammerBox.Text;
             var log = new Action<string>(line => _queue.TryEnqueue(() => Logs.Log("info", line)));
-            RefreshMemoryParams();
+            RefreshMemoryParams(com);
+            var memoryName = _memoryName;
+            var sectorSize = _sectorSize;
             await Task.Run(() =>
             {
-                EdlComTools.LoadProgrammer(com, programmer, log, ct);
-                EdlComTools.RebootTo(com, mode, _memoryName, _sectorSize, log, ct);
+                EdlComTools.LoadProgrammer(com, programmer, log, ct, memoryName);
+                EdlComTools.RebootTo(com, mode, memoryName, sectorSize, log, ct);
             }, ct);
-            FlashStatusText.Text = $"已发送重启命令（{mode}）";
+            FlashStatusText.Text = $"设备已确认重启请求（{mode}）";
             try { EncryptedLogger.Log("INFO", "EDL-重启结果", $"mode={mode}, ok=true"); } catch { }
-        });
+        }, expectDisconnect: true);
     }
 
     /// <summary>统一跑一个 EDL 操作：禁用按钮、接管取消、异常处理、清理临时目录。</summary>
-    private async Task RunOperation(Func<CancellationToken, Task> action)
+    private async Task RunOperation(string comPort, Func<CancellationToken, Task> action, bool expectDisconnect = false)
     {
-        // 旧 CTS 只 Cancel 不 Dispose（token 仍在飞行中的操作手里），新操作换新实例
+        if (_busy)
+        {
+            FlashStatusText.Text = "当前 9008 操作尚未结束，请等待或取消";
+            return;
+        }
+        if (!string.Equals(SelectedDevice()?.ComPort, comPort, StringComparison.OrdinalIgnoreCase))
+        {
+            FlashStatusText.Text = "所选设备已变更，请重新确认操作";
+            return;
+        }
+        if (!_devices.Any(d => !d.NeedsDriver && string.Equals(d.ComPort, comPort, StringComparison.OrdinalIgnoreCase)))
+        {
+            FlashStatusText.Text = $"{comPort} 已断开，请重新检测设备";
+            return;
+        }
+        if (!await OperationGate.WaitAsync(0))
+        {
+            FlashStatusText.Text = "另一个 9008 操作尚未退出，请等待其完成";
+            return;
+        }
+
         var cts = new CancellationTokenSource();
-        var oldCts = Interlocked.Exchange(ref _cts, cts);
-        try { oldCts?.Cancel(); } catch { }
-        SetBusy(true);
-        FlashProgress.Value = 0;
+        _cts = cts;
+        _operationComPort = comPort;
+        _expectDisconnect = expectDisconnect;
         try
         {
+            SetBusy(true);
+            RefreshMemoryParams(comPort);
+            FlashProgress.Value = 0;
+            Flog("操作参数", $"COM={comPort}, memory={_memoryName}, sectorBytes={_sectorSize}");
             await action(cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException)
         {
@@ -731,14 +985,30 @@ public sealed partial class EdlPage : Page
         }
         finally
         {
-            SetBusy(false);
-            EdlComTools.CleanupWorkDirs(); // 回读/写入的临时目录与中间产物统一清理
+            // 先等待 action 的进程/串口清理结束，再清临时目录并释放全局操作锁。
+            try { EdlComTools.CleanupWorkDirs(); }
+            catch (Exception ex) { Flog("清理临时目录", ex.Message); }
+            finally
+            {
+                _cts = null;
+                _operationComPort = null;
+                _expectDisconnect = false;
+                cts.Dispose();
+                try
+                {
+                    SetBusy(false);
+                    RefreshMemoryParams(SelectedDevice()?.ComPort);
+                }
+                finally { OperationGate.Release(); }
+            }
         }
     }
 
     private void SetBusy(bool busy)
     {
         _busy = busy;
+        EdlDeviceBox.IsEnabled = !busy;
+        PartList.IsEnabled = !busy;
         ReadInfoBtn.IsEnabled = !busy;
         ReadStorageBtn.IsEnabled = !busy;
         SelectAllBtn.IsEnabled = !busy;

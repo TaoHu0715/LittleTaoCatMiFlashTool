@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/Edl/EdlImageGeometry.cs" Link="EdlImageGeometry.cs" />
+    <Compile Include="../../源码/Services/Edl/EdlProgressMath.cs" Link="EdlProgressMath.cs" />
+    <Compile Include="../../源码/Services/Edl/EdlFirehoseCommand.cs" Link="EdlFirehoseCommand.cs" />
+  </ItemGroup>
+</Project>

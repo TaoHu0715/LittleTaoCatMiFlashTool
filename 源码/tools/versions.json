@@ -60,10 +60,11 @@
     },
     {
       "id": "sukisu",
-      "name": "SukiSU",
-      "repo": "SukiSU-Ultra/SukiSU-Ultra",
+      "name": "SukiSU Nova",
+      "repo": "SukiSU-Nova/SukiSU-Nova",
       "dir": "sukisu",
-      "builtinVersion": "4.3.0",
+      "builtinVersion": "3.0.0",
+      "atomic": true,
       "kmiLkm": {
         "asset": "lkm-aarch64-{kmi}_kernelsu.ko",
         "out": "{kmi}_kernelsu.ko"
@@ -77,12 +78,12 @@
     },
     {
       "id": "resukisu",
-      "name": "ReSukiSU",
-      "repo": "ReSukiSU/ReSukiSU",
+      "name": "BakaSU（原 ReSukiSU）",
+      "repo": "Baka-SU/BakaSU",
       "dir": "resukisu",
       "builtinVersion": null,
       "checkOnly": true,
-      "checkNote": "LKM / ksuinit 不在其 Release 资产中，请到项目主页手动获取；GKI 内核需带 aarch64 vermagic 的 LKM，不匹配会在修补时被预检拦截"
+      "checkNote": "BakaSU 沿用原 resukisu 组件目录；LKM / ksuinit 请提供匹配的 ARM64 GKI 构建，现有不匹配的 LKM 会在修补时被预检拦截"
     },
     {
       "id": "apatch",
@@ -134,6 +135,7 @@
       "repo": "Genymobile/scrcpy",
       "dir": "platform-tools",
       "builtinVersion": "3.1",
+      "atomic": true,
       "items": [
         {
           "assetPattern": "scrcpy-win64-.*\\.zip",
@@ -147,30 +149,16 @@
         },
         {
           "assetPattern": "scrcpy-win64-.*\\.zip",
-          "inner": "*/SDL3.dll",
-          "out": "SDL3.dll"
-        },
-        {
-          "assetPattern": "scrcpy-win64-.*\\.zip",
-          "inner": "*/libusb-1.0.dll",
-          "out": "libusb-1.0.dll"
-        },
-        {
-          "assetPattern": "scrcpy-win64-.*\\.zip",
-          "inner": "*/av*.dll",
+          "inner": "*/*.dll",
           "out": "auto",
           "all": true
         },
         {
           "assetPattern": "scrcpy-win64-.*\\.zip",
-          "inner": "*/swresample*.dll",
+          "inner": "*/*.png",
           "out": "auto",
-          "all": true
-        },
-        {
-          "assetPattern": "scrcpy-win64-.*\\.zip",
-          "inner": "*/scrcpy.png",
-          "out": "scrcpy.png"
+          "all": true,
+          "optional": true
         }
       ]
     }

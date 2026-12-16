@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/Edl/EdlSerialProbe.cs" Link="EdlSerialProbe.cs" />
+    <Compile Include="../../源码/Services/Edl/EdlProbeProtocol.cs" Link="EdlProbeProtocol.cs" />
+    <Compile Include="../../源码/Services/Edl/EdlStorageInfoParser.cs" Link="EdlStorageInfoParser.cs" />
+    <PackageReference Include="System.IO.Ports" Version="10.0.14" />
+  </ItemGroup>
+</Project>

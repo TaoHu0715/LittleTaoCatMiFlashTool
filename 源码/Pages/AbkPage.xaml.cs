@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -24,6 +24,7 @@ public sealed partial class AbkPage : Page
         public string Kernel { get; set; } = "";
         public string Sub { get; set; } = "";
         public string Patch { get; set; } = "";
+        public string Revision { get; set; } = "";
     }
 
     private static readonly string AbkSettingsPath = Path.Combine(
@@ -240,7 +241,7 @@ public sealed partial class AbkPage : Page
     private List<string> SubsForLine(string branch, string kernel)
     {
         var subs = _kmiDb.Where(e => e.Android == branch && e.Kernel == kernel)
-                         .Select(e => e.Sub).Distinct()
+                         .Select(e => e.Sub).Where(s => s != "X").Distinct()
                          .OrderBy(s => int.TryParse(s, out var n) ? n : int.MaxValue)
                          .ToList();
         subs.Add("X");
@@ -471,7 +472,8 @@ public sealed partial class AbkPage : Page
         }
     }
 
-    private async Task PollDeviceLoopAsync(string deviceCode, int expiresIn, int interval, CancellationToken ct)    {
+    private async Task PollDeviceLoopAsync(string deviceCode, int expiresIn, int interval, CancellationToken ct)
+    {
         var deadline = DateTime.UtcNow.AddSeconds(expiresIn);
         try
         {
@@ -804,6 +806,7 @@ public sealed partial class AbkPage : Page
             }
             SelectByTag(SubLevelBox, dict["sub_level"]);
             RefreshPatchOptions();
+            UpdateRevisionBox();
             // 用 KMI 数据库校正补丁级别：厂商可能在旧 sublevel 上 cherry-pick 新补丁，
             // 但 GKI 工作流只认数据库中该 sublevel 对应的官方补丁级别
             var dbPatches = PatchesForLine(dict["android_version"], dict["kernel_version"], dict["sub_level"]);
@@ -814,7 +817,8 @@ public sealed partial class AbkPage : Page
                 Logs.Log("warn", $"[!] 手机安全补丁 {phonePatch} 与内核 {dict["kernel_version"]}.{dict["sub_level"]} 不匹配，已自动校正为 {dict["os_patch_level"]}");
             }
             SelectByTag(PatchBox, dict["os_patch_level"]);
-            RevisionBox.Text = dict["revision"];
+            if (SelTag(KernelBox) != "5.10" || string.IsNullOrWhiteSpace(RevisionBox.Text))
+                RevisionBox.Text = dict["revision"];
             DetectText.Text = $"已推荐: 内核分支 {dict["android_version"]} + 内核 {dict["kernel_version"]}.{dict["sub_level"]}（uname -r 解析，与设备 KMI 一致）";
         }
         catch (Exception ex)
@@ -846,12 +850,13 @@ public sealed partial class AbkPage : Page
         ["android14"] = "6.1",
         ["android15"] = "6.6",
         ["android16"] = "6.12",
+        ["android17"] = "6.18",
     };
 
     /// <summary>oneplus-custom.yml 声明的 workflow_dispatch 输入（与上游仓库保持 1:1）。</summary>
     private static readonly HashSet<string> OnePlusInputs = new()
     {
-        "cpu", "device_manifest", "android_version", "kernel_version", "ksu_variant",
+        "cpu", "device_manifest", "android_version", "kernel_version", "ksu_variant", "nyasu_modules",
         "enable_susfs", "use_kpm", "use_lz4kd", "use_bbg", "use_bbr",
         "use_proxy_optimization", "use_unicode_bypass"
     };
@@ -859,11 +864,11 @@ public sealed partial class AbkPage : Page
     /// <summary>kernel-source.yml 声明的 workflow_dispatch 输入（与上游仓库保持 1:1）。</summary>
     private static readonly HashSet<string> KernelSourceInputs = new()
     {
-        "source_repo", "source_ref", "source_private", "defconfigs", "device_label", "os_patch_level",
+        "source_repo", "source_ref", "source_private", "defconfigs", "device_label", "version_overrides",
         "kernelsu_variant", "kernelsu_branch", "custom_ref", "version", "build_time",
         "virtualization_support", "use_zram", "use_bbg", "use_ddk", "use_ntsync",
         "use_networking", "use_kpm", "use_rekernel", "cancel_susfs", "zram_full_algo",
-        "zram_extra_algos", "kpm_password", "custom_external_modules", "custom_kernel_options"
+        "zram_extra_algos", "kpm_password", "nyasu_modules", "custom_kernel_options"
     };
 
     /// <summary>仅保留指定 workflow 声明的输入，其余（GKI 基础键）剔除，三者工作流参数 1:1 对齐。</summary>
@@ -944,6 +949,12 @@ public sealed partial class AbkPage : Page
         SaveAbkSettings();
     }
 
+    private void OnNyaSuModulesChanged(object sender, TextChangedEventArgs e)
+    {
+        SaveAbkSettings();
+        UpdateModulesPreview();
+    }
+
     private void OnToggled(object sender, RoutedEventArgs e)
     {
         SaveAbkSettings();
@@ -997,6 +1008,8 @@ public sealed partial class AbkPage : Page
         ApplyNetworkSettings(quiet: true);
         LoadAbkSettings();
         LoadModulesCache();
+        UpdateModulesPreview();
+        PreloadCheckedModuleSets();
     }
 
     // ---------- 设置持久化 ----------
@@ -1037,6 +1050,7 @@ public sealed partial class AbkPage : Page
                 ["build_time"] = BuildTimeBox.Text,
                 ["custom_ref"] = CustomRefBox.Text,
                 ["custom_kernel_options"] = CustomKernelOptionsBox.Text,
+                ["nyasu_modules"] = NyaSuModulesBox.Text,
                 ["source_mode"] = SourceModeBox.SelectedIndex.ToString(),
                 ["module_catalog"] = ModuleCatalogUrl.Text,
                 // LOS
@@ -1044,6 +1058,7 @@ public sealed partial class AbkPage : Page
                 ["los_source_ref"] = SourceRefBox.Text,
                 ["los_source_access"] = SelTag(SourceAccessBox),
                 ["los_source_commit"] = SourceCommitBox.Text,
+                ["los_kernel_version_override"] = SourceKernelVersionOverrideBox.Text,
                 ["los_source_device"] = SourceDeviceLabelBox.Text,
                 ["los_defconfigs"] = SourceDefconfigsBox.Text,
                 // OnePlus
@@ -1104,13 +1119,28 @@ public sealed partial class AbkPage : Page
             if (obj.TryGetValue("build_time", out v)) BuildTimeBox.Text = v;
             if (obj.TryGetValue("custom_ref", out v)) CustomRefBox.Text = v;
             if (obj.TryGetValue("custom_kernel_options", out v)) CustomKernelOptionsBox.Text = v;
+            if (obj.TryGetValue("nyasu_modules", out v)) NyaSuModulesBox.Text = v;
             if (obj.TryGetValue("source_mode", out v) && int.TryParse(v, out var sm)) SourceModeBox.SelectedIndex = sm;
             if (obj.TryGetValue("module_catalog", out v) && v.Length > 0) ModuleCatalogUrl.Text = v;
             // LOS
             if (obj.TryGetValue("los_source_repo", out v)) SourceRepoBox.Text = v;
             if (obj.TryGetValue("los_source_ref", out v)) SourceRefBox.Text = v;
-            if (obj.TryGetValue("los_source_access", out v) && v.Length > 0) SelectByTag(SourceAccessBox, v);
+            if (obj.TryGetValue("los_source_access", out v) && v.Length > 0)
+            {
+                if (v == "ssh")
+                {
+                    // kernel-source.yml 当前只接受 HTTPS。迁移旧 SSH 设置到 GitHub HTTPS；
+                    // 私有仓库凭据由 fork Secret 提供，不再把无法使用的 SSH 选项留在界面。
+                    SelectByTag(SourceAccessBox, "private_https");
+                    SourceRepoBox.Text = ConvertLegacyGithubSshUrl(SourceRepoBox.Text) ?? SourceRepoBox.Text;
+                }
+                else
+                {
+                    SelectByTag(SourceAccessBox, v);
+                }
+            }
             if (obj.TryGetValue("los_source_commit", out v)) SourceCommitBox.Text = v;
+            if (obj.TryGetValue("los_kernel_version_override", out v)) SourceKernelVersionOverrideBox.Text = v;
             if (obj.TryGetValue("los_source_device", out v)) SourceDeviceLabelBox.Text = v;
             if (obj.TryGetValue("los_defconfigs", out v) && v.Length > 0) SourceDefconfigsBox.Text = v;
             // OnePlus
@@ -1132,6 +1162,22 @@ public sealed partial class AbkPage : Page
             // 无论是否读到配置文件都算「加载完成」：首启无文件时也必须放行保存，否则设置永远写不进去
             _settingsLoaded = true;
         }
+    }
+
+    private static string? ConvertLegacyGithubSshUrl(string value)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(
+            value.Trim(),
+            @"^(?:git@github\.com:|ssh://git@github\.com/)(?<path>[^?#\s]+)$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!match.Success) return null;
+        var path = match.Groups["path"].Value.TrimEnd('/');
+        if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+            path = path[..^4];
+        var segments = path.Split('/');
+        if (segments.Length != 2 || segments.Any(s => s.Length == 0 || s is "." or ".."))
+            return null;
+        return $"https://github.com/{segments[0]}/{segments[1]}";
     }
 
     // ---------- 模块目录缓存 ----------
@@ -1156,25 +1202,25 @@ public sealed partial class AbkPage : Page
                     ["repo_url"] = m.RepoUrl,
                     ["is_module_set"] = m.IsModuleSet,
                     ["checked"] = m.Checked,
+                    ["abk_targets"] = m.AbkTargets,
+                    ["abk_kernels"] = m.AbkKernels,
+                    ["abk_roots"] = m.AbkRoots,
                 };
                 // 模块集的子模块勾选状态（repo_url 必须写 —— Load 侧用它恢复子模块）
-                    if (m.IsModuleSet && m.Children.Count > 0)
+                if (m.IsModuleSet && m.Children.Count > 0)
+                {
+                    var children = new List<Dictionary<string, object>>();
+                    foreach (var c in m.Children)
                     {
-                        var children = new List<Dictionary<string, object>>();
-                        foreach (var c in m.Children)
+                        children.Add(new Dictionary<string, object>
                         {
-                            var stages = new Dictionary<string, bool>();
-                            foreach (var s in c.StageOptions)
-                                stages[s.Hint] = s.Checked;
-                            children.Add(new Dictionary<string, object>
-                            {
-                                ["name"] = c.Name,
-                                ["repo_url"] = c.RepoUrl,
-                                ["stages"] = stages,
-                            });
-                        }
-                        d["children"] = children;
+                            ["name"] = c.Name,
+                            ["repo_url"] = c.RepoUrl,
+                            ["checked"] = c.Checked,
+                        });
                     }
+                    d["children"] = children;
+                }
                 // 普通模块的阶段勾选
                 else if (!m.IsModuleSet)
                 {
@@ -1222,6 +1268,14 @@ public sealed partial class AbkPage : Page
                     {
                         // 全字段容错读取：缓存里任何一条残缺都只跳过该条，不能中断整批恢复
                         string GetS(string k) => el.TryGetProperty(k, out var x) && x.ValueKind == System.Text.Json.JsonValueKind.String ? x.GetString() ?? "" : "";
+                        List<string> GetList(string k) => el.TryGetProperty(k, out var x)
+                            && x.ValueKind == System.Text.Json.JsonValueKind.Array
+                                ? x.EnumerateArray()
+                                    .Where(value => value.ValueKind == System.Text.Json.JsonValueKind.String)
+                                    .Select(value => value.GetString() ?? "")
+                                    .Where(value => value.Length > 0)
+                                    .ToList()
+                                : new List<string>();
                         var name = GetS("name");
                         var repo = GetS("repo_url");
                         if (name.Length == 0 || repo.Length == 0) { skipped++; continue; }
@@ -1246,7 +1300,16 @@ public sealed partial class AbkPage : Page
                                 if (ch.TryGetProperty("stages", out var chStEl) && chStEl.ValueKind == System.Text.Json.JsonValueKind.Object)
                                     foreach (var p in chStEl.EnumerateObject())
                                         chStages[p.Name] = p.Value.GetBoolean();
-                                childrenData.Add(new Dictionary<string, object> { ["name"] = chName, ["repo_url"] = chRepo, ["stages"] = chStages });
+                                var chChecked = ch.TryGetProperty("checked", out var chCheckedEl)
+                                    ? chCheckedEl.ValueKind == System.Text.Json.JsonValueKind.True
+                                    : chStages.Values.Any(value => value);
+                                childrenData.Add(new Dictionary<string, object>
+                                {
+                                    ["name"] = chName,
+                                    ["repo_url"] = chRepo,
+                                    ["stages"] = chStages,
+                                    ["checked"] = chChecked,
+                                });
                             }
                         // 构造 ModuleVm
                         var item = new GhModuleItem
@@ -1256,8 +1319,11 @@ public sealed partial class AbkPage : Page
                             Description = desc,
                             RepoUrl = repo,
                             Kind = isSet ? "module_set" : "module",
+                            AbkTargets = GetList("abk_targets"),
+                            AbkKernels = GetList("abk_kernels"),
+                            AbkRoots = GetList("abk_roots"),
                         };
-                        var vm = new ModuleVm(item, UpdateModulesPreview);
+                        var vm = new ModuleVm(item, UpdateModulesPreview, message => Logs.Log("warn", message));
                         // 恢复普通模块阶段
                         if (!isSet)
                         {
@@ -1286,13 +1352,14 @@ public sealed partial class AbkPage : Page
                         var chName = ch["name"].ToString()!;
                         var chRepo = ch.TryGetValue("repo_url", out var cr) ? cr?.ToString() ?? "" : "";
                         var chStages = (Dictionary<string, bool>)ch["stages"];
+                        var chChecked = ch.TryGetValue("checked", out var checkedValue) && checkedValue is bool selected && selected;
                         var childItem = new GhModuleSetChild
                         {
                             Name = chName,
                             RepoUrl = chRepo,
                             SupportedStages = new List<string>(chStages.Keys),
                         };
-                        var childVm = new ModuleSetChildVm(childItem, UpdateModulesPreview);
+                        var childVm = new ModuleSetChildVm(childItem, UpdateModulesPreview, chChecked);
                         foreach (var s in childVm.StageOptions)
                             if (chStages.TryGetValue(s.Hint, out var on)) s.Checked = on;
                         m.Children.Add(childVm);
@@ -1302,19 +1369,20 @@ public sealed partial class AbkPage : Page
                 _restoringModules = false; // 恢复完成，_modules 已是全量，此处允许保存（顺带把旧格式升级为新格式）
                 UpdateModulesPreview();
             }
-            }
-            catch (Exception ex)
-            {
-                // 缓存损坏不能静默 —— 用户勾选丢失却查不到原因
-                try { EncryptedLogger.Log("WARN", "ABK-Cache", $"加载模块缓存失败: {ex.Message}"); } catch { }
-                try { Logs.Log("warn", "[!] 模块缓存加载失败（已忽略，可点「刷新模块」重新拉取）"); } catch { }
-            }
-            finally { _restoringModules = false; }
+        }
+        catch (Exception ex)
+        {
+            // 缓存损坏不能静默 —— 用户勾选丢失却查不到原因
+            try { EncryptedLogger.Log("WARN", "ABK-Cache", $"加载模块缓存失败: {ex.Message}"); } catch { }
+            try { Logs.Log("warn", "[!] 模块缓存加载失败（已忽略，可点「刷新模块」重新拉取）"); } catch { }
+        }
+        finally { _restoringModules = false; }
     }
 
     private void OnAndroidBoxChanged(object sender, SelectionChangedEventArgs e)
     {
         SaveAbkSettings();
+        UpdateVirtualizationOptions();
         if (_syncing)
         {
             RefreshSubLevelOptions();
@@ -1337,6 +1405,7 @@ public sealed partial class AbkPage : Page
     private void OnKernelBoxChanged(object sender, SelectionChangedEventArgs e)
     {
         SaveAbkSettings();
+        UpdateVirtualizationOptions();
         UpdateRevisionBox();
         RefreshSubLevelOptions();
         RefreshPatchOptions();
@@ -1358,13 +1427,61 @@ public sealed partial class AbkPage : Page
     {
         SaveAbkSettings();
         RefreshPatchOptions();
+        UpdateRevisionBox();
     }
 
     private void UpdateRevisionBox()
     {
         var is510 = SelTag(KernelBox) == "5.10";
         RevisionBox.IsEnabled = is510;
-        if (is510 && string.IsNullOrWhiteSpace(RevisionBox.Text)) RevisionBox.Text = "r11";
+        if (!is510) return;
+        var branch = SelTag(AndroidBox);
+        var sub = SelTag(SubLevelBox);
+        var supportedRevision = _kmiDb.FirstOrDefault(e =>
+            e.Android == branch && e.Kernel == "5.10" && e.Sub == sub)?.Revision;
+        if (!string.IsNullOrWhiteSpace(supportedRevision))
+            RevisionBox.Text = supportedRevision;
+        else if (string.IsNullOrWhiteSpace(RevisionBox.Text))
+            RevisionBox.Text = "r11";
+    }
+
+    private void UpdateVirtualizationOptions()
+    {
+        if (VmBox is null) return;
+        var current = SelTag(VmBox);
+        var options = SelTag(KernelBox) is "6.12" or "6.18"
+            ? new List<string> { "off", "on" }
+            : new List<string> { "off", "678", "123", "345" };
+        FillCombo(VmBox, options, current, "off");
+    }
+
+    private string? CurrentModuleKernelLine()
+    {
+        if (SourceModeBox.SelectedIndex == 0) return SelTag(KernelBox);
+        if (SourceModeBox.SelectedIndex == 2) return SelTag(OpKernelBox);
+
+        // kernel-source.yml discovers the source version remotely. Only validate its
+        // module kernel constraint locally when the user supplied an explicit override.
+        var match = System.Text.RegularExpressions.Regex.Match(
+            SourceKernelVersionOverrideBox.Text.Trim(),
+            @"^(\d+)\.(\d+)(?:\.\d+)?$");
+        if (!match.Success) return null;
+        var major = int.Parse(match.Groups[1].Value);
+        var minor = int.Parse(match.Groups[2].Value);
+        var profiles = new (int Major, int Minor, string Tag)[]
+        {
+            (5, 10, "5.10"), (5, 15, "5.15"), (6, 1, "6.1"),
+            (6, 6, "6.6"), (6, 12, "6.12"), (6, 18, "6.18")
+        };
+        var selected = profiles[0];
+        foreach (var profile in profiles)
+        {
+            if (profile.Major < major || (profile.Major == major && profile.Minor <= minor))
+                selected = profile;
+            else
+                break;
+        }
+        return selected.Tag;
     }
 
     private static string SelTag(ComboBox box) =>
@@ -1410,6 +1527,44 @@ public sealed partial class AbkPage : Page
                     WorkflowText.Text = $"工作流 {wfFile}：上游不存在 ✗，此模式无法提交";
                 return;
             }
+            // 模块集的选择需要先解析 module.conf。若在子模块列表加载完成前直接提交，
+            // 上游会把未筛选的仓库视为整组模块，导致用户勾选的范围被扩大。
+            foreach (var moduleSet in _modules.Where(m => m.IsModuleSet
+                         && (m.Checked || m.Children.Any(child => child.Checked))))
+            {
+                BuildStatus.Text = $"正在解析模块集：{moduleSet.Name}…";
+                try
+                {
+                    await moduleSet.EnsureChildrenLoadedAsync();
+                }
+                catch (Exception ex)
+                {
+                    BuildStatus.Text = $"模块集「{moduleSet.Name}」加载失败，未提交构建";
+                    Logs.Log("err", $"[-] 模块集「{moduleSet.Name}」加载失败，已取消提交: {ex.Message}");
+                    return;
+                }
+            }
+            var target = SourceModeBox.SelectedIndex == 2 ? "oneplus" : "gki";
+            var rootVariant = SourceModeBox.SelectedIndex == 2 ? SelTag(OpKsuBox) : SelTag(KsuBox);
+            var kernelLine = CurrentModuleKernelLine();
+            foreach (var module in _modules.Where(IsModuleSelected))
+            {
+                string? incompatibility = null;
+                if (module.AbkTargets.Count > 0
+                    && !module.AbkTargets.Contains(target, StringComparer.OrdinalIgnoreCase))
+                    incompatibility = $"目标 {target}（模块支持：{string.Join("、", module.AbkTargets)}）";
+                else if (module.AbkRoots.Count > 0
+                         && !module.AbkRoots.Contains(rootVariant, StringComparer.OrdinalIgnoreCase))
+                    incompatibility = $"Root 方案 {rootVariant}（模块支持：{string.Join("、", module.AbkRoots)}）";
+                else if (kernelLine is not null && module.AbkKernels.Count > 0
+                         && !module.AbkKernels.Contains(kernelLine, StringComparer.OrdinalIgnoreCase))
+                    incompatibility = $"内核线 {kernelLine}（模块支持：{string.Join("、", module.AbkKernels)}）";
+
+                if (incompatibility is null) continue;
+                BuildStatus.Text = $"模块「{module.Name}」不支持当前{incompatibility}，已取消提交";
+                Logs.Log("err", $"[-] 模块「{module.Name}」不支持当前{incompatibility}；请调整构建配置或取消该模块");
+                return;
+            }
             var inputs = new Dictionary<string, string>
             {
                 ["android_version"] = SelTag(AndroidBox),
@@ -1425,18 +1580,18 @@ public sealed partial class AbkPage : Page
                 ["use_ddk"] = DdkSw.IsOn ? "true" : "false",
                 ["use_ntsync"] = NtsyncSw.IsOn ? "true" : "false",
                 ["use_networking"] = NetSw.IsOn ? "true" : "false",
-                ["use_kpm"] = KpmSw.IsOn ? "true" : "false",
+                ["use_kpm"] = "false",
                 ["use_rekernel"] = RekernelSw.IsOn ? "true" : "false",
-                ["cancel_susfs"] = CancelSusfsSw.IsOn ? "false" : "true",
+                ["cancel_susfs"] = "true",
                 ["supp_op"] = SuppOpSw.IsOn ? "true" : "false",
                 ["zram_full_algo"] = ZramFullAlgoSw.IsOn ? "true" : "false",
                 ["zram_extra_algos"] = ZramExtraAlgosBox.Text.Trim(),
-                ["kpm_password"] = KpmPwdSw.IsOn ? KpmPasswordBox.Text.Trim() : "",
+                ["kpm_password"] = "",
                 ["custom_ref"] = CustomRefBox.Text.Trim(),
                 ["version"] = VersionBox.Text.Trim(),
                 ["build_time"] = BuildTimeBox.Text.Trim(),
                 ["custom_kernel_options"] = CustomKernelOptionsBox.Text.Trim(),
-                ["custom_external_modules"] = BuildModulesInput()
+                ["nyasu_modules"] = BuildModulesInput()
             };
             // LOS 自定义源码构建参数
             var isCustomSource = SourceModeBox.SelectedIndex == 1;
@@ -1446,13 +1601,14 @@ public sealed partial class AbkPage : Page
                 inputs["source_ref"] = SourceRefBox.Text.Trim();
                 inputs["defconfigs"] = SourceDefconfigsBox.Text.Trim();
                 inputs["device_label"] = SourceDeviceLabelBox.Text.Trim();
-                inputs["source_private"] = (SourceAccessBox.SelectedIndex == 1 || SourceAccessBox.SelectedIndex == 2) ? "true" : "false";
-                // kernel-source.yml 要求 os_patch_level 为 YYYY-MM 且 preflight 校验 AOSP manifest 分支必须存在，
-                // 留空时不传，让 GitHub 使用工作流默认月份（避免 "lts" 导致构建失败）
-                if (SourceCommitBox.Text.Trim().Length > 0)
-                    inputs["os_patch_level"] = SourceCommitBox.Text.Trim();
-                else
-                    inputs.Remove("os_patch_level");
+                inputs["source_private"] = SourceAccessBox.SelectedIndex == 1 ? "true" : "false";
+                // 上游 kernel-source.yml 将补丁月份与版本覆盖打包成 JSON 输入。
+                inputs["version_overrides"] = System.Text.Json.JsonSerializer.Serialize(
+                    new Dictionary<string, string>
+                    {
+                        ["os_patch_level"] = SourceCommitBox.Text.Trim(),
+                        ["kernel_version_override"] = SourceKernelVersionOverrideBox.Text.Trim()
+                    });
                 // 只保留 kernel-source.yml 声明的输入，剔除 GKI 基础键（GitHub 忽略未声明输入，保持 1:1 干净）
                 inputs = FilterInputs(inputs, KernelSourceInputs);
                 Logs.Log("info", $"[*] LOS 模式: {inputs["source_repo"]} @ {inputs["source_ref"]}");
@@ -1466,8 +1622,8 @@ public sealed partial class AbkPage : Page
                 inputs["android_version"] = SelTag(OpAndroidBox);
                 inputs["kernel_version"] = SelTag(OpKernelBox);
                 inputs["ksu_variant"] = SelTag(OpKsuBox);
-                inputs["enable_susfs"] = OpSusfsToggle.IsOn ? "true" : "false";
-                inputs["use_kpm"] = OpKpmToggle.IsOn ? "true" : "false";
+                inputs["enable_susfs"] = "false";
+                inputs["use_kpm"] = "false";
                 inputs["use_lz4kd"] = OpLz4kdToggle.IsOn ? "true" : "false";
                 inputs["use_bbg"] = OpBbgToggle.IsOn ? "true" : "false";
                 inputs["use_bbr"] = OpBbrToggle.IsOn ? "true" : "false";
@@ -1483,7 +1639,7 @@ public sealed partial class AbkPage : Page
                 Logs.Log("info", $"[*] OnePlus 构建: {inputs["device_manifest"]} / {inputs["cpu"]} / {inputs["kernel_version"]}");
             else
                 Logs.Log("info", $"[*] 触发构建: {inputs["kernel_version"]}.{inputs["sub_level"]} / {inputs["android_version"]} / {inputs["kernelsu_variant"]} {inputs["kernelsu_branch"]}");
-            try { EncryptedLogger.Log("INFO", "ABK-触发构建", $"mode={(isCustomSource ? "LOS" : isOnePlus ? "OnePlus" : "标准")}, kernel={inputs.GetValueOrDefault("kernel_version","")}.{inputs.GetValueOrDefault("sub_level","")}, android={inputs.GetValueOrDefault("android_version","")}, ksu={inputs.GetValueOrDefault("kernelsu_variant","")}"); } catch { }
+            try { EncryptedLogger.Log("INFO", "ABK-触发构建", $"mode={(isCustomSource ? "LOS" : isOnePlus ? "OnePlus" : "标准")}, kernel={inputs.GetValueOrDefault("kernel_version", "")}.{inputs.GetValueOrDefault("sub_level", "")}, android={inputs.GetValueOrDefault("android_version", "")}, ksu={inputs.GetValueOrDefault("kernelsu_variant", "")}"); } catch { }
             await GitHubService.DispatchBuildAsync(_client, _login, inputs, CancellationToken.None,
                 isOnePlus ? "oneplus-custom.yml" : isCustomSource ? "kernel-source.yml" : null);
             BuildStatus.Text = "已提交！正在刷新运行列表…";
@@ -1564,7 +1720,7 @@ public sealed partial class AbkPage : Page
             foreach (var item in catalog.Modules)
             {
                 if (string.IsNullOrWhiteSpace(item.RepoUrl)) continue;
-                var vm = new ModuleVm(item, UpdateModulesPreview);
+                var vm = new ModuleVm(item, UpdateModulesPreview, message => Logs.Log("warn", message));
                 if (prev.TryGetValue(vm.Name + "\n" + vm.RepoUrl, out var old))
                 {
                     if (!vm.IsModuleSet)
@@ -1575,7 +1731,7 @@ public sealed partial class AbkPage : Page
                     }
                     else
                     {
-                        // 直接搬运已拉取的子模块（保留阶段细调），再静默恢复勾选
+                        // 刷新目录时保留已加载的子模块选择。
                         foreach (var c in old.Children) vm.Children.Add(c);
                         if (vm.Children.Count > 0) vm.SetChildrenExpanded(true);
                     }
@@ -1586,9 +1742,10 @@ public sealed partial class AbkPage : Page
             _restoringModules = false;
             ModulesHost.ItemsSource = null;
             ModulesHost.ItemsSource = _modules;
-            ModulesHint.Text = $"目录「{catalog.Name}」共 {_modules.Count} 个模块。普通模块勾选后以 module:仓库URL;阶段 提交；模块集点「展开子模块」选具体子模块，以 set:仓库#子模块;阶段 提交。阶段均可多选，多个用 | 分隔";
+            ModulesHint.Text = $"目录「{catalog.Name}」共 {_modules.Count} 个模块。选中项会按上游 nyasu_modules 规则提交为逐行仓库 URL；模块集支持 #children=id1,id2 子项筛选。";
             UpdateModulesPreview();
             SaveModulesCache();
+            PreloadCheckedModuleSets();
         }
         catch (Exception ex)
         {
@@ -1604,34 +1761,80 @@ public sealed partial class AbkPage : Page
     private string BuildModulesInput()
     {
         var parts = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddRepository(string repository)
+        {
+            var value = repository.Trim();
+            if (value.Length > 0 && seen.Add(value)) parts.Add(value);
+        }
+
         foreach (var m in _modules)
         {
             if (!m.IsModuleSet)
             {
-                if (!m.Checked) continue;
-                foreach (var s in m.StageOptions.Where(x => x.Checked))
-                {
-                    parts.Add($"module:{m.RepoUrl};{s.Hint}");
-                }
+                if (m.Checked) AddRepository(m.RepoUrl);
             }
             else
             {
-                foreach (var child in m.Children)
+                if (m.Children.Count == 0)
                 {
-                    foreach (var s in child.StageOptions.Where(x => x.Checked))
-                    {
-                        parts.Add($"set:{m.RepoUrl}#{child.Id};{s.Hint}");
-                    }
+                    // 尚未解析 module.conf 时不能把模块集根仓库当成“全选”提交。
+                    if (m.ChildrenLoaded && m.Checked) AddRepository(m.RepoUrl);
+                    continue;
                 }
+
+                var selectedChildren = m.Children.Where(child => child.Checked)
+                    .Select(child => child.Id).Where(id => id.Length > 0).ToList();
+                if (selectedChildren.Count == m.Children.Count && selectedChildren.Count > 0)
+                    AddRepository(m.RepoUrl);
+                else if (selectedChildren.Count > 0)
+                    AddRepository($"{m.RepoUrl}#children={string.Join(",", selectedChildren)}");
             }
         }
-        return string.Join("|", parts);
+
+        foreach (var line in (NyaSuModulesBox.Text ?? "").Replace("\r", "").Split('\n'))
+        {
+            var value = line.Trim();
+            if (value.Length == 0 || value.StartsWith("#", StringComparison.Ordinal)) continue;
+            AddRepository(value);
+        }
+
+        return string.Join(Environment.NewLine, parts);
+    }
+
+    private static bool IsModuleSelected(ModuleVm module)
+    {
+        if (!module.IsModuleSet) return module.Checked;
+        if (module.ChildrenLoaded && module.Children.Count > 0)
+            return module.Children.Any(child => child.Checked);
+        return module.Checked;
+    }
+
+    private void PreloadCheckedModuleSets()
+    {
+        foreach (var moduleSet in _modules.Where(m => m.IsModuleSet && m.Checked && !m.ChildrenLoaded))
+            _ = PreloadModuleSetAsync(moduleSet);
+    }
+
+    private async Task PreloadModuleSetAsync(ModuleVm moduleSet)
+    {
+        try
+        {
+            await moduleSet.EnsureChildrenLoadedAsync();
+            UpdateModulesPreview();
+            SaveModulesCache();
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("warn", $"[!] 已选模块集「{moduleSet.Name}」加载失败，可展开后重试: {ex.Message}");
+        }
     }
 
     private async void OnLoadModuleSetChildren(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.Tag is not ModuleVm vm) return;
-        if (vm.Children.Count > 0)
+        if (vm.ChildrenLoaded || vm.Children.Count > 0)
         {
             vm.SetChildrenExpanded(!(vm.ChildrenVisibility == Visibility.Visible));
             btn.Content = vm.ChildrenVisibility == Visibility.Visible ? "收起子模块" : "展开子模块";
@@ -1641,11 +1844,7 @@ public sealed partial class AbkPage : Page
         btn.Content = "加载中…";
         try
         {
-            var conf = await GitHubService.FetchModuleConfAsync(vm.RepoUrl, CancellationToken.None);
-            foreach (var child in conf.Children)
-            {
-                vm.Children.Add(new ModuleSetChildVm(child, UpdateModulesPreview));
-            }
+            await vm.EnsureChildrenLoadedAsync();
             vm.SetChildrenExpanded(true);
             btn.Content = "收起子模块";
             UpdateModulesPreview();
@@ -1905,7 +2104,8 @@ public sealed partial class AbkPage : Page
             {
                 Text = StepIcon(j.Status),
                 Foreground = StepColor(j.Status, j.Conclusion),
-                FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                FontSize = 14,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center
             });
             jobHeader.Children.Add(new TextBlock
@@ -2374,30 +2574,36 @@ public sealed partial class AbkPage : Page
             string? signingKey = null;
             var ghClient = _client;
             if (ghClient is null)
-                Logs.Log("warn", "[!] GitHub 客户端已失效（可能已退出登录），跳过 fork 签名公钥校验");
+                Logs.Log("warn", "[!] GitHub 客户端已失效（可能已退出登录），无法验证 bundle 签名");
             else
                 try { signingKey = await GitHubService.GetForkSigningPublicKeyAsync(ghClient, _login, CancellationToken.None); } catch { }
             if (signingKey is null)
-                Logs.Log("warn", "[!] 未获取到 fork 签名公钥，仅做 SHA256 对账");
+                Logs.Log("warn", "[!] 未获取到 fork 签名公钥；bundle 将被拒绝解包");
 
             var extractDir = Path.Combine(dir, art.Name);
-            var files = await Task.Run(() =>
+            var extracted = await Task.Run(() =>
             {
                 if (Directory.Exists(extractDir)) Directory.Delete(extractDir, true);
                 Directory.CreateDirectory(extractDir);
                 ZipFile.ExtractToDirectory(zip, extractDir);
-                UnpackBundles(extractDir, signingKey);
-                return Directory.GetFiles(extractDir, "*", SearchOption.AllDirectories)
-                                .Where(f => !IsBundleMetadata(Path.GetFileName(f)))
-                                .Select(f => (Rel: Path.GetRelativePath(extractDir, f), Size: new FileInfo(f).Length))
-                                .OrderBy(x => x.Size)
-                                .ToList();
+                var allBundlesVerified = UnpackBundles(extractDir, signingKey);
+                var files = Directory.GetFiles(extractDir, "*", SearchOption.AllDirectories)
+                    .Where(f => !IsBundleMetadata(Path.GetFileName(f)))
+                    .Select(f => (Rel: Path.GetRelativePath(extractDir, f), Size: new FileInfo(f).Length))
+                    .OrderBy(x => x.Size)
+                    .ToList();
+                return (AllBundlesVerified: allBundlesVerified, Files: files);
             });
-            RefreshFilesList(extractDir, files);
+            RefreshFilesList(extractDir, extracted.Files);
             OpenDirBtn.IsEnabled = true;
-            Logs.Log("ok", $"[+] 解压完成，共 {files.Count} 个文件");
-            try { EncryptedLogger.Log("INFO", "ABK-产物解压结果", $"ok=true, files={files.Count}, dir={extractDir}"); } catch { }
-            await OfferPatchAsync(extractDir, files);
+            Logs.Log("ok", $"[+] 解压完成，共 {extracted.Files.Count} 个文件");
+            try { EncryptedLogger.Log("INFO", "ABK-产物解压结果", $"ok={extracted.AllBundlesVerified}, files={extracted.Files.Count}, dir={extractDir}"); } catch { }
+            if (!extracted.AllBundlesVerified)
+            {
+                Logs.Log("err", "[!] 存在未通过签名验证的 bundle；未解出其中的镜像，已跳过自动修补");
+                return;
+            }
+            await OfferPatchAsync(extractDir, extracted.Files);
         }
         catch (Exception ex)
         {
@@ -2406,64 +2612,93 @@ public sealed partial class AbkPage : Page
         }
     }
 
-    /// <summary>ABK 产物解包：bundle.zip 先做签名验证（SHA256withRSA，对齐 ABK App），
-    /// 再把真实 payload（boot.img / AK3 zip）平铺出来，校验 SHA256。</summary>
-    private void UnpackBundles(string extractDir, string? signingKey)
+    /// <summary>ABK 产物解包：bundle.zip 必须先通过签名验证（SHA256withRSA，对齐 ABK App），
+    /// 再把真实 payload（boot.img / AK3 zip）平铺出来，校验 SHA256。
+    /// 任一 bundle 无法验证时返回 false，且不会放行其 payload 或自动修补。</summary>
+    private bool UnpackBundles(string extractDir, string? signingKey)
     {
         var bundles = Directory.GetFiles(extractDir, "*.bundle.zip", SearchOption.AllDirectories);
         if (bundles.Length == 0)
         {
             Logs.Log("info", "[*] 未发现 .bundle.zip（旧版产物或普通文件），按原样列出");
-            return;
+            return true;
         }
+        var allVerified = true;
         foreach (var b in bundles)
         {
             var bundleName = Path.GetFileNameWithoutExtension(b);
             var bundleDir = Path.Combine(extractDir, bundleName);
-            var sigOk = false;
-            var sigMsg = "";
-            if (!string.IsNullOrEmpty(signingKey))
+            var bundleVerified = false;
+            if (string.IsNullOrEmpty(signingKey))
             {
-                (sigOk, sigMsg) = GitHubService.VerifyBundleSignature(b, signingKey);
-                Logs.Log(sigOk ? "ok" : "err",
-                    sigOk
-                        ? $"[+] {Path.GetFileName(b)} 签名验证通过（SHA256withRSA）"
-                        : $"[!] {Path.GetFileName(b)} 签名验证失败：{sigMsg}");
+                Logs.Log("err", $"[!] {Path.GetFileName(b)} 缺少签名公钥，拒绝解包");
+                allVerified = false;
+                continue;
             }
+
+            var (sigOk, sigMsg) = GitHubService.VerifyBundleSignature(b, signingKey);
+            Logs.Log(sigOk ? "ok" : "err",
+                sigOk
+                    ? $"[+] {Path.GetFileName(b)} 签名验证通过（SHA256withRSA）"
+                    : $"[!] {Path.GetFileName(b)} 签名验证失败：{sigMsg}");
+            if (!sigOk)
+            {
+                allVerified = false;
+                continue;
+            }
+
             try
             {
                 if (Directory.Exists(bundleDir)) Directory.Delete(bundleDir, true);
                 Directory.CreateDirectory(bundleDir);
                 ZipFile.ExtractToDirectory(b, bundleDir);
                 var manifest = ParseBundleManifest(bundleDir);
-                foreach (var payload in Directory.GetFiles(bundleDir, "*", SearchOption.TopDirectoryOnly)
-                             .Where(f => f.EndsWith(".img", StringComparison.OrdinalIgnoreCase) ||
-                                         f.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
+                if (manifest is null ||
+                    string.IsNullOrWhiteSpace(manifest.PayloadName) ||
+                    string.IsNullOrWhiteSpace(manifest.PayloadSha256))
                 {
-                    var fileName = Path.GetFileName(payload);
-                    if (manifest is not null && manifest.PayloadName.Length > 0)
-                    {
-                        fileName = manifest.PayloadName;
-                    }
-                    var dest = Path.Combine(extractDir, fileName);
-                    if (File.Exists(dest)) File.Delete(dest);
-                    File.Move(payload, dest);
-                    var ok = manifest is not null && manifest.PayloadSha256.Length > 0
-                        && VerifySha256(dest, manifest.PayloadSha256);
-                    var tag = ok && (sigOk || string.IsNullOrEmpty(signingKey)) ? "ok" : "warn";
-                    Logs.Log(tag,
-                        ok
-                            ? $"[+] {fileName} 已解出，SHA256 校验通过（{bundleName}）"
-                            : $"[!] {fileName} 已解出，SHA256 与清单不一致或未签名（{bundleName}）");
+                    Logs.Log("err", $"[!] {Path.GetFileName(b)} 清单缺失或不完整，拒绝使用");
+                    allVerified = false;
+                    continue;
                 }
+
+                var payloadName = Path.GetFileName(manifest.PayloadName);
+                var payload = Directory.GetFiles(bundleDir, "*", SearchOption.TopDirectoryOnly)
+                    .FirstOrDefault(f => string.Equals(Path.GetFileName(f), payloadName, StringComparison.OrdinalIgnoreCase));
+                if (payload is null)
+                {
+                    Logs.Log("err", $"[!] {Path.GetFileName(b)} 缺少清单指定的载荷 {payloadName}，拒绝使用");
+                    allVerified = false;
+                    continue;
+                }
+                if (!VerifySha256(payload, manifest.PayloadSha256))
+                {
+                    Logs.Log("err", $"[!] {payloadName} SHA256 与已签名清单不一致，拒绝使用（{bundleName}）");
+                    allVerified = false;
+                    continue;
+                }
+
+                var dest = Path.Combine(extractDir, payloadName);
+                if (File.Exists(dest)) File.Delete(dest);
+                File.Move(payload, dest);
+                bundleVerified = true;
+                Logs.Log("ok", $"[+] {payloadName} 已解出，SHA256 校验通过（{bundleName}）");
             }
             catch (Exception ex)
             {
+                allVerified = false;
+                bundleVerified = false;
                 Logs.Log("warn", $"[!] Bundle 解包失败 {bundleName}: {ex.Message}");
             }
-            // 删除失败（杀毒占用等）不能中断剩余 bundle 处理
+            finally
+            {
+                if (!bundleVerified && Directory.Exists(bundleDir))
+                    try { Directory.Delete(bundleDir, true); } catch { }
+            }
+            // 无论验证结果如何都移除 bundle，避免失败载荷被用户从目录中误拿去修补。
             try { File.Delete(b); } catch (Exception ex) { Logs.Log("warn", $"[!] 临时 bundle 删除失败: {Path.GetFileName(b)} ({ex.Message})"); }
         }
+        return allVerified;
     }
 
     private static GhBundleManifest? ParseBundleManifest(string bundleDir)
@@ -2520,7 +2755,8 @@ public sealed partial class AbkPage : Page
         name == "LICENSE" ||
         name == "THIRD_PARTY_NOTICES.md" ||
         name.StartsWith("ABK_BUNDLE_MANIFEST", StringComparison.OrdinalIgnoreCase) ||
-        name.EndsWith(".sig", StringComparison.OrdinalIgnoreCase);
+        name.EndsWith(".sig", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".bundle.zip", StringComparison.OrdinalIgnoreCase);
 
     private static bool _patchOfferShown;
 
@@ -2630,7 +2866,7 @@ public sealed partial class AbkPage : Page
             var dlg = new ContentDialog
             {
                 Title = "确认刷入内核",
-                Content = $"将执行: fastboot flash <分区>\n{file}\n\n{hint}\n\n• boot —— Android 11 及以下 / 无 init_boot 分区的设备\n• init_boot —— Android 12+ GKI 设备推荐\n\n刷错内核可能导致无法开机！请确认手机处于 fastboot 模式，且该镜像与设备匹配。",
+                Content = $"将执行: fastboot flash <分区>\n{file}\n\n{hint}\n\n• boot —— 含内核的 boot 镜像\n• init_boot —— 无内核、仅含通用 ramdisk 的 init_boot 镜像\n\n请按原始镜像所属分区选择，不能仅凭 Android 版本判断。请确认手机处于 fastboot 模式，且该镜像与设备匹配。",
                 PrimaryButtonText = "刷入 boot",
                 SecondaryButtonText = "刷入 init_boot",
                 CloseButtonText = "取消",
@@ -2667,13 +2903,16 @@ public sealed partial class AbkPage : Page
     }
 }
 
-/// <summary>ABK 模块目录列表项（普通模块行内 stage 多选；模块集展开子模块，与 ABK App 交互对齐）。</summary>
+/// <summary>ABK 模块目录列表项；模块和模块集选择最终转换为上游 nyasu_modules 仓库列表。</summary>
 public sealed class ModuleVm : System.ComponentModel.INotifyPropertyChanged
 {
     private readonly Action _onChanged;
+    private readonly Action<string>? _log;
     private readonly bool _isModuleSet;
     private bool _checked;
     private bool _childrenExpanded;
+    private bool _childrenLoaded;
+    private Task? _childrenLoadTask;
 
     public string Name { get; }
     public string Version { get; }
@@ -2681,11 +2920,15 @@ public sealed class ModuleVm : System.ComponentModel.INotifyPropertyChanged
     public string RepoUrl { get; }
     public bool IsModuleSet => _isModuleSet;
     public string KindTag => _isModuleSet ? "[模块集]" : "";
+    public List<string> AbkTargets { get; }
+    public List<string> AbkKernels { get; }
+    public List<string> AbkRoots { get; }
     public System.Collections.ObjectModel.ObservableCollection<ModuleStageVm> StageOptions { get; } = new();
     public System.Collections.ObjectModel.ObservableCollection<ModuleSetChildVm> Children { get; } = new();
+    public bool ChildrenLoaded => _childrenLoaded;
 
     public Visibility ModuleCheckVisibility => Visibility.Visible;
-    public Visibility StagePanelVisibility => _isModuleSet ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility StagePanelVisibility => Visibility.Collapsed;
     public Visibility SetButtonVisibility => _isModuleSet ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ChildrenVisibility => _isModuleSet && _childrenExpanded ? Visibility.Visible : Visibility.Collapsed;
 
@@ -2700,22 +2943,18 @@ public sealed class ModuleVm : System.ComponentModel.INotifyPropertyChanged
             // 模块集勾选时，自动展开并全选子模块
             if (_isModuleSet && value && Children.Count == 0)
             {
-                _ = LoadChildrenAndSelectAll();
+                _ = LoadChildrenAndSelectAllAsync();
             }
             else if (_isModuleSet)
             {
-                // 勾选/取消时同步子模块状态
-                foreach (var child in Children)
-                {
-                    foreach (var s in child.StageOptions)
-                        s.Checked = value;
-                }
+                // 勾选/取消模块集时同步子模块选择。
+                foreach (var child in Children) child.Checked = value;
             }
             _onChanged();
         }
     }
 
-    /// <summary>从缓存/刷新恢复勾选状态：直接落字段，不走 setter（模块集 setter 会覆盖子模块的阶段细调）。</summary>
+    /// <summary>从缓存/刷新恢复勾选状态：直接落字段，不走 setter，避免覆盖已恢复的子模块选择。</summary>
     public void RestoreCheckedSilently(bool value)
     {
         if (_checked == value) return;
@@ -2724,30 +2963,68 @@ public sealed class ModuleVm : System.ComponentModel.INotifyPropertyChanged
         _onChanged();
     }
 
-    private async System.Threading.Tasks.Task LoadChildrenAndSelectAll()
+    private async Task LoadChildrenAndSelectAllAsync()
     {
         try
         {
-            var conf = await GitHubService.FetchModuleConfAsync(RepoUrl, System.Threading.CancellationToken.None);
-            foreach (var child in conf.Children)
-                Children.Add(new ModuleSetChildVm(child, _onChanged));
-            SetChildrenExpanded(true);
-            // 全选所有子模块的推荐阶段
-            foreach (var child in Children)
-                foreach (var s in child.StageOptions)
-                    s.Checked = true;
+            await EnsureChildrenLoadedAsync();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"[!] 模块集「{Name}」子模块加载失败，可展开后重试: {ex.Message}");
+        }
     }
 
-    public ModuleVm(GhModuleItem item, Action onChanged)
+    public async Task EnsureChildrenLoadedAsync()
+    {
+        if (!_isModuleSet || _childrenLoaded) return;
+        // 子模块可能来自本地缓存或目录刷新时迁移的旧 ViewModel。
+        if (Children.Count > 0)
+        {
+            _childrenLoaded = true;
+            Raise(nameof(ChildrenLoaded));
+            return;
+        }
+
+        if (_childrenLoadTask is null)
+            _childrenLoadTask = LoadChildrenCoreAsync();
+
+        var task = _childrenLoadTask;
+        try
+        {
+            await task;
+        }
+        catch
+        {
+            if (ReferenceEquals(_childrenLoadTask, task))
+                _childrenLoadTask = null;
+            throw;
+        }
+    }
+
+    private async Task LoadChildrenCoreAsync()
+    {
+        var conf = await GitHubService.FetchModuleConfAsync(RepoUrl, System.Threading.CancellationToken.None);
+        foreach (var child in conf.Children)
+            Children.Add(new ModuleSetChildVm(child, _onChanged, _checked));
+        _childrenLoaded = true;
+        Raise(nameof(ChildrenLoaded));
+        if (_checked) SetChildrenExpanded(true);
+        _onChanged();
+    }
+
+    public ModuleVm(GhModuleItem item, Action onChanged, Action<string>? log = null)
     {
         _onChanged = onChanged;
+        _log = log;
         _isModuleSet = item.Kind == "module_set";
         Name = item.Name;
         Version = item.Version;
         Description = item.Description;
         RepoUrl = item.RepoUrl;
+        AbkTargets = item.AbkTargets?.ToList() ?? new List<string>();
+        AbkKernels = item.AbkKernels?.ToList() ?? new List<string>();
+        AbkRoots = item.AbkRoots?.ToList() ?? new List<string>();
         if (_isModuleSet) return;
         var supported = item.SupportedStages.Count > 0
             ? item.SupportedStages.Select(s => s.Trim().ToLowerInvariant()).Where(s => s.Length > 0).Distinct().ToList()
@@ -2781,21 +3058,40 @@ public sealed class ModuleVm : System.ComponentModel.INotifyPropertyChanged
     }
 }
 
-/// <summary>模块集子模块（module.conf 的 ABK_MODULE_SET_ITEMS），stage 多选提交 set:仓库#child;stage。</summary>
+/// <summary>模块集子模块（module.conf 的 ABK_MODULE_SET_ITEMS），部分选择通过仓库 URL 的 #children 选择器提交。</summary>
 public sealed class ModuleSetChildVm
 {
+    private readonly Action _onChanged;
+    private bool _checked;
+
     public string Id { get; }
     public string Name { get; }
     public string RepoUrl { get; }
     public string Description { get; }
     public System.Collections.ObjectModel.ObservableCollection<ModuleStageVm> StageOptions { get; } = new();
 
-    public ModuleSetChildVm(GhModuleSetChild child, Action onChanged)
+    public bool Checked
     {
+        get => _checked;
+        set
+        {
+            if (_checked == value) return;
+            _checked = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Checked)));
+            _onChanged();
+        }
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    public ModuleSetChildVm(GhModuleSetChild child, Action onChanged, bool isChecked = false)
+    {
+        _onChanged = onChanged;
         Id = child.Id;
         Name = child.Name;
         RepoUrl = child.RepoUrl;
         Description = child.Description;
+        _checked = isChecked;
         var supported = child.SupportedStages.Count > 0
             ? new List<string>(child.SupportedStages)
             : new List<string> { "after_patch" };

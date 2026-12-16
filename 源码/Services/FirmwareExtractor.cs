@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -199,55 +198,16 @@ public static class FirmwareExtractor
     private static async Task<int> RunAsync(string exe, IReadOnlyList<string> args, Action<string> log, CancellationToken ct)
     {
         if (!File.Exists(exe)) { log($"[-] 未找到 {Path.GetFileName(exe)}"); return -1; }
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            WorkingDirectory = Path.GetDirectoryName(exe)!,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        using var p = new Process { StartInfo = psi };
-        p.Start();
-        var t1 = Task.Run(async () => { string? l; while ((l = await p.StandardOutput.ReadLineAsync()) is not null) log(l); });
-        var t2 = Task.Run(async () => { string? l; while ((l = await p.StandardError.ReadLineAsync()) is not null) log(l); });
-        // 先等进程退出（唯一能感知取消的一步），退出后再收干净输出：
-        // 泵任务要等子进程关管道（即退出）才完成，顺序反了取消在子进程运行期间完全失效
-        try { await p.WaitForExitAsync(ct); }
-        catch (OperationCanceledException) { try { p.Kill(true); } catch { } throw; }
-        await Task.WhenAll(t1, t2);
-        return p.ExitCode;
+        var startInfo = ProcessRunner.CreateStartInfo(exe, args, Path.GetDirectoryName(exe), Encoding.UTF8);
+        return await ProcessRunner.RunAsync(startInfo, log, log, ct);
     }
 
     private static async Task<string?> RunCaptureAsync(string exe, IReadOnlyList<string> args, Action<string> log, CancellationToken ct)
     {
         if (!File.Exists(exe)) { log($"[-] 未找到 {Path.GetFileName(exe)}"); return null; }
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            WorkingDirectory = Path.GetDirectoryName(exe)!,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        using var p = new Process { StartInfo = psi };
-        p.Start();
+        var startInfo = ProcessRunner.CreateStartInfo(exe, args, Path.GetDirectoryName(exe), Encoding.UTF8);
         var sb = new StringBuilder();
-        var t1 = Task.Run(async () => { string? l; while ((l = await p.StandardOutput.ReadLineAsync()) is not null) sb.AppendLine(l); });
-        var t2 = Task.Run(async () => { string? l; while ((l = await p.StandardError.ReadLineAsync()) is not null) log(l); });
-        // 先等进程退出（唯一能感知取消的一步），退出后再收干净输出：
-        // 泵任务要等子进程关管道（即退出）才完成，顺序反了取消在子进程运行期间完全失效
-        try { await p.WaitForExitAsync(ct); }
-        catch (OperationCanceledException) { try { p.Kill(true); } catch { } throw; }
-        await Task.WhenAll(t1, t2);
-        return p.ExitCode == 0 ? sb.ToString() : null;
+        var exitCode = await ProcessRunner.RunAsync(startInfo, line => sb.AppendLine(line), log, ct);
+        return exitCode == 0 ? sb.ToString() : null;
     }
 }

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="SharpZipLib" Version="1.4.2" />
+    <PackageReference Include="SharpCompress" Version="0.50.12" />
+    <Compile Include="../../源码/Services/ArchiveExtractor.cs" Link="ArchiveExtractor.cs" />
+    <Compile Include="../../源码/Services/MultiFormatArchiveExtractor.cs" Link="MultiFormatArchiveExtractor.cs" />
+  </ItemGroup>
+</Project>

@@ -8,13 +8,15 @@ namespace RomExtractor.Services;
 /// AOSP 源码三重核对无百分比/速度输出），想要真进度只能自己发包——download 阶段
 /// 分块写 USB 时进度/速度/剩余时间全是真实数据。
 ///
-/// libusb-1.0.dll 随包已有（platform-tools 同目录，scrcpy/adb 在用），P/Invoke 直调不加依赖。
+/// libusb 按主进程架构加载；ARM64 使用独立原生库，不替换 scrcpy 的 x64 运行库。
 /// 设备独占：open + claim interface 后与外部 fastboot.exe 互斥（同一时刻只允许一方持有）。
 /// 线程模型：一个实例绑定一台设备，方法非线程安全（调用方串行使用）。
 /// </summary>
 public sealed class FastbootUsbDevice : IDisposable
 {
-    private const string Lib = "libusb-1.0.dll";
+    private const string Lib = NativeUsbLibrary.ImportName;
+
+    static FastbootUsbDevice() => NativeUsbLibrary.Register();
     private const int VendorGoogle = 0x18D1;
     private const int ProductFastboot = 0x4EE0;
     private const int BulkTimeoutMs = 10_000;
@@ -210,14 +212,7 @@ public sealed class FastbootUsbDevice : IDisposable
     private static void EnsureInit()
     {
         if (_initCount > 0) return;
-        // libusb-1.0.dll 在 tools\platform-tools\ 下（不在应用根目录）：先按全路径预加载，
-        // 后续 DllImport 按名解析就能命中已加载模块；否则按名查找会失败
-        try
-        {
-            var p = Path.Combine(AppContext.BaseDirectory, "tools", "platform-tools", "libusb-1.0.dll");
-            if (File.Exists(p)) System.Runtime.InteropServices.NativeLibrary.TryLoad(p, out _);
-        }
-        catch { }
+        // 专用 DllImport 名由 NativeUsbLibrary 解析为当前进程架构对应的绝对路径。
         if (libusb_init(IntPtr.Zero) != 0) throw new IOException("libusb_init 失败");
         _initCount++;
     }

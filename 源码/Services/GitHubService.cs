@@ -1,4 +1,4 @@
-﻿using System.IO.Compression;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -82,6 +82,9 @@ public sealed class GhModuleItem
     [JsonPropertyName("recommendedStages")] public List<string> RecommendedStages { get; set; } = new();
     [JsonPropertyName("author")] public string Author { get; set; } = "";
     [JsonPropertyName("homepage")] public string Homepage { get; set; } = "";
+    [JsonPropertyName("abkTargets")] public List<string> AbkTargets { get; set; } = new();
+    [JsonPropertyName("abkKernels")] public List<string> AbkKernels { get; set; } = new();
+    [JsonPropertyName("abkRoots")] public List<string> AbkRoots { get; set; } = new();
 }
 
 /// <summary>ABK 模块仓库目录（abk-modules.json 根对象）。</summary>
@@ -471,8 +474,9 @@ public static class GitHubService
     public const string WorkflowFile = "kernel-custom.yml";
     public const string DefaultBranch = "dev";
 
-    /// <summary>运行列表覆盖的自定义内核构建 workflow（kernel-custom + OnePlus custom）。</summary>
-    public static readonly string[] CustomWorkflowFiles = { "kernel-custom.yml", "oneplus-custom.yml" };
+    /// <summary>运行列表覆盖的自定义内核工作流（GKI、类 LineageOS 源码、OnePlus）。</summary>
+    public static readonly string[] CustomWorkflowFiles =
+        { "kernel-custom.yml", "kernel-source.yml", "oneplus-custom.yml" };
 
     /// <summary>ABK 官方 OAuth App client_id（Device Flow 公开参数，同 ABK App）。</summary>
     public const string ClientId = "Ov23li8skGo6AFPBeSTh";
@@ -685,12 +689,13 @@ public static class GitHubService
     /// 公共镜像属于第三方转发，校验是唯一能兜住完整性的手段。log 非空时输出线路选择过程。</summary>
     public static async Task DownloadReleaseAssetAsync(string url, string dest,
         IProgress<(long Got, long Total)>? progress, CancellationToken ct,
-        string? sha256 = null, Action<string>? log = null)
+        string? sha256 = null, Action<string>? log = null, long expectedSize = 0, bool validateApk = false)
     {
-        var tmp = dest + ".part";
+        var tmp = dest + "." + Guid.NewGuid().ToString("N") + ".part";
         Exception? last = null;
         for (var attempt = 0; attempt < 5; attempt++)
         {
+            if (validateApk && attempt is (2 or 3) && string.IsNullOrWhiteSpace(sha256)) continue;
             if (attempt == 4)
             {
                 try { await Task.Delay(1500, ct); } catch (OperationCanceledException) { throw; }
@@ -713,12 +718,25 @@ public static class GitHubService
                 // 的连接（镜像限速、TCP 半开）会永远等下去（实证：02:50 挂死 10+ 分钟零进展）
                 using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 attemptCts.CancelAfter(TimeSpan.FromSeconds(180));
-                await DownloadAssetOnceAsync(client, routeUrl, tmp, dest, progress, attemptCts.Token);
-                if (sha256 is not null && !await VerifySha256Async(dest, sha256, ct))
+                await DownloadAssetOnceAsync(client, routeUrl, tmp, progress, attemptCts.Token);
+                if (expectedSize > 0 && new FileInfo(tmp).Length != expectedSize)
+                    throw new RouteFailureException("下载大小与 Release 不符");
+                if (sha256 is not null && !await VerifySha256Async(tmp, sha256, ct))
                 {
-                    try { File.Delete(dest); } catch { }
                     throw new RouteFailureException("下载内容与官方 digest 不符（疑似镜像篡改或传输损坏）");
                 }
+                if (validateApk)
+                {
+                    try
+                    {
+                        using var zip = ZipFile.OpenRead(tmp);
+                        if (zip.GetEntry("AndroidManifest.xml") is not { Length: > 0 })
+                            throw new InvalidDataException("缺少 AndroidManifest.xml");
+                    }
+                    catch (InvalidDataException ex) { throw new RouteFailureException($"下载内容不是完整 APK：{ex.Message}"); }
+                }
+                ct.ThrowIfCancellationRequested();
+                IncompleteFileMove(tmp, dest);
                 log?.Invoke($"[+] 资产下载完成（{routeName}）{(sha256 is not null ? "，SHA256 校验通过" : "")}");
                 return;
             }
@@ -733,6 +751,7 @@ public static class GitHubService
             catch (HttpRequestException ex) { last = ex; log?.Invoke($"[!] 线路 {routeName} 失败：{ex.Message}"); }
             catch (IOException ex) { last = ex; log?.Invoke($"[!] 线路 {routeName} 失败：{ex.Message}"); }
             catch (ObjectDisposedException ex) { last = ex; } // 重配恰好 dispose 了在用 client：换重建后的新 client 重试
+            finally { try { File.Delete(tmp); } catch { } }
         }
         throw last ?? new Exception("资产下载失败");
     }
@@ -742,13 +761,12 @@ public static class GitHubService
     {
         var hex = expected.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ? expected[7..] : expected;
         await using var fs = File.OpenRead(file);
-        using var sha = System.Security.Cryptography.SHA256.Create();
-        var actual = Convert.ToHexString(sha.ComputeHash(fs));
+        var actual = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(fs, ct));
         return string.Equals(actual, hex, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task DownloadAssetOnceAsync(HttpClient client, string url,
-        string tmp, string dest, IProgress<(long Got, long Total)>? progress, CancellationToken ct)
+        string tmp, IProgress<(long Got, long Total)>? progress, CancellationToken ct)
     {
         try
         {
@@ -775,7 +793,6 @@ public static class GitHubService
                     progress?.Report((got, total));
                 }
             }
-            IncompleteFileMove(tmp, dest);
         }
         catch
         {
@@ -944,9 +961,9 @@ public static class GitHubService
         return runs;
     }
 
-    /// <summary>列出全部自定义内核构建 workflow（kernel-custom、oneplus-custom 等）的运行，合并去重，
+    /// <summary>列出全部自定义内核构建 workflow（GKI、类 LineageOS 源码、OnePlus）的运行，合并去重，
     /// 按创建时间倒序。用 workflow_id 过滤（稳定）；拿不到 ID 时退回 workflow 文件名过滤。
-    /// 并行拉取两个 workflow，使用代理回退避免国内直连 GitHub 失败。</summary>
+    /// 并行拉取全部自定义构建 workflow，使用代理回退避免国内直连 GitHub 失败。</summary>
     public static async Task<List<GhRun>> ListRunsAsync(HttpClient c, string login, int perPage = 100, CancellationToken ct = default)
     {
         var seen = new HashSet<long>();

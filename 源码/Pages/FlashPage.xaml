@@ -4,14 +4,21 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ctl="using:RomExtractor.Controls" NavigationCacheMode="Required">
 
-    <Grid>
+    <Grid RowSpacing="0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Padding="{StaticResource PageScrollViewerGutter}">
+        <Grid x:Name="FlashContentGrid">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
@@ -33,14 +40,14 @@
         <!-- 线刷包解压：下载完 .tgz 直接连这里解出 flash_all.bat 和镜像，不用再开第三方解压工具 -->
         <Border x:Name="ExtractCard" Grid.Row="2" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
             <StackPanel Spacing="8">
-                <TextBlock Text="线刷包解压（.tgz / .tar，多线程）" Style="{StaticResource SectionHeaderTextStyle}"/>
+                <TextBlock Text="线刷包解压" Style="{StaticResource SectionHeaderTextStyle}"/>
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBox x:Name="TgzBox" PlaceholderText="选择线刷压缩包（.tgz / .tar.gz / .tar）" IsReadOnly="True"/>
-                    <Button Grid.Column="1" Content="选压缩包…" Margin="8,0,0,0" Click="OnPickTgz"/>
+                    <TextBox x:Name="TgzBox" PlaceholderText="选择压缩包（.tgz / .tar.gz / .tar / .zip / .7z / .rar）" IsReadOnly="True"/>
+                    <Button Grid.Column="1" x:Name="TgzPickBtn" Content="选压缩包…" Margin="8,0,0,0" Click="OnPickTgz"/>
                 </Grid>
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
@@ -51,7 +58,7 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBox x:Name="TgzDestBox" PlaceholderText="解压到（默认：压缩包同名文件夹）" IsReadOnly="True"/>
-                    <Button Grid.Column="1" Content="改目录…" Margin="8,0,0,0" Click="OnPickTgzDest"/>
+                    <Button Grid.Column="1" x:Name="TgzDestPickBtn" Content="改目录…" Margin="8,0,0,0" Click="OnPickTgzDest"/>
                     <Button Grid.Column="2" x:Name="TgzStartBtn" Content="开始解压" Style="{StaticResource AccentButtonStyle}"
                             Margin="8,0,0,0" Click="OnStartExtract" IsEnabled="False"/>
                     <Button Grid.Column="3" x:Name="TgzCancelBtn" Content="取消" Visibility="Collapsed"
@@ -59,15 +66,15 @@
                     <Button Grid.Column="4" x:Name="TgzOpenBtn" Content="打开文件夹" Visibility="Collapsed"
                             Margin="8,0,0,0" Click="OnOpenTgzFolder"/>
                 </Grid>
-                <Grid x:Name="TgzProgressRow" Visibility="Collapsed" ColumnSpacing="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
+                <Grid x:Name="TgzProgressRow" Visibility="Collapsed" RowSpacing="6">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
                     <ProgressBar x:Name="TgzProgress" Style="{StaticResource SlimProgressStyle}" Minimum="0" Maximum="100"
-                                 Value="0" VerticalAlignment="Center"/>
-                    <TextBlock Grid.Column="1" x:Name="TgzProgressText" FontSize="12" VerticalAlignment="Center"
-                               FontFamily="{StaticResource MonoFont}"
+                                 Value="0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Row="1" x:Name="TgzProgressText" FontSize="12" VerticalAlignment="Center"
+                               FontFamily="{StaticResource MonoFont}" TextWrapping="Wrap"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0%"/>
                 </Grid>
                 <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap"
@@ -88,7 +95,8 @@
                 </Grid>
                 <TextBlock Text="刷入方式" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,12,0,4"/>
                 <StackPanel Orientation="Horizontal" Spacing="16">
-                    <ComboBox x:Name="VariantBox" MinWidth="280" IsEnabled="False" SelectionChanged="OnVariantChanged"/>
+                    <ComboBox x:Name="VariantBox" MinWidth="280" IsEnabled="False" SelectionChanged="OnVariantChanged"
+                              AutomationProperties.Name="刷入方式"/>
                     <TextBlock x:Name="FlashDeviceText" FontSize="12" VerticalAlignment="Center"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="未检测"/>
                     <Button x:Name="FlashDetectBtn" Content="检测 fastboot 设备" Click="OnDetect" VerticalAlignment="Center"/>
@@ -127,7 +135,34 @@
             </StackPanel>
         </Border>
 
-        <Border x:Name="SideloadCard" Grid.Row="4" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12" Visibility="Collapsed">
+        <Border x:Name="GptRestoreCard" Grid.Row="4" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12" Visibility="Collapsed">
+            <StackPanel Spacing="8">
+                <TextBlock Text="2. GPT 分区表刷写（fastboot）" Style="{StaticResource SectionHeaderTextStyle}"/>
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="GptImagesBox" PlaceholderText="选择 1 个单独刷写，或选择 6 个完整恢复" IsReadOnly="True"/>
+                    <Button Grid.Column="1" x:Name="GptPickImagesBtn" Content="选择 GPT 文件…" Margin="8,0,0,0" Click="OnPickGptImages"/>
+                </Grid>
+                <StackPanel x:Name="GptMappingsPanel" Spacing="6" Visibility="Collapsed">
+                    <TextBlock Text="文件与目标分区映射" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <StackPanel x:Name="GptMappingsRowsPanel" Spacing="6"/>
+                </StackPanel>
+                <TextBlock x:Name="GptSourceStatusText" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           TextWrapping="Wrap" Text="可选择 1 个 GPT 文件单独刷写，或选择 6 个文件完整恢复；逐个指定目标分区，gpt_bothN.bin 会自动预填编号。镜像不含可靠机型标记，刷写前需要核实文件来源机型。"/>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="RestoreGptBtn" Content="检查设备并刷写所选 GPT" Style="{StaticResource AccentButtonStyle}"
+                            Click="OnRestoreGpt" IsEnabled="False"
+                            ToolTipService.ToolTip="读取设备 product，并提醒你确认 GPT 文件来源适配此机型"/>
+                    <TextBlock FontSize="11" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                               Text="可单独写入一个指定分区，或按 partition:0–5 完整恢复；刷写前请核对机型和镜像来源。"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="SideloadCard" Grid.Row="5" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12" Visibility="Collapsed">
             <StackPanel>
                 <TextBlock Text="1. 卡刷包（recovery 全量包）" Style="{StaticResource SectionHeaderTextStyle}"/>
                 <Grid>
@@ -150,7 +185,7 @@
             </StackPanel>
         </Border>
 
-        <Border x:Name="FastbootUpdateCard" Grid.Row="4" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12" Visibility="Collapsed">
+        <Border x:Name="FastbootUpdateCard" Grid.Row="5" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12" Visibility="Collapsed">
             <StackPanel>
                 <TextBlock Text="1. fastboot update 包（zip）" Style="{StaticResource SectionHeaderTextStyle}"/>
                 <Grid>
@@ -176,15 +211,17 @@
             </StackPanel>
         </Border>
 
-        <Grid Grid.Row="5" Margin="0,0,0,12" ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
+        </Grid>
+        </ScrollViewer>
+
+        <Grid Grid.Row="1" Margin="0,4,0,12" RowSpacing="8" VerticalAlignment="Top">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
             <ProgressBar x:Name="ProgressBar" Style="{StaticResource SlimProgressStyle}" Minimum="0" Maximum="100" Value="0"
-                         Visibility="Collapsed" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="1" x:Name="ProgressText" FontSize="12"
+                         Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+            <TextBlock Grid.Row="1" x:Name="ProgressText" FontSize="12" TextWrapping="Wrap"
                        VerticalAlignment="Center" Visibility="Collapsed"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0%"/>
         </Grid>

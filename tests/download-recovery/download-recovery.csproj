@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/DownloadTaskRecovery.cs" Link="DownloadTaskRecovery.cs" />
+    <Compile Include="../../源码/Services/AbDownload/Destination/IncompleteFileUtil.cs" Link="IncompleteFileUtil.cs" />
+  </ItemGroup>
+</Project>

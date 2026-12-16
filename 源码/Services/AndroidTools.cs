@@ -12,60 +12,135 @@ public static class AndroidTools
     /// 必须按设备分开缓存：不同机型可能分别是 KernelSU / Magisk，共用一份会导致命令静默失败。
     /// </summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _suStyles = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _temporarySuPaths = new(StringComparer.Ordinal);
 
-    /// <summary>按设备取缓存键。spfx 形如 "-s &lt;serial&gt; "，天然带设备标识。</summary>
-    private static string DeviceKey(string spfx)
+    /// <summary>su 路径或缓存重置后通知 UI。在调用线程触发；UI 订阅方负责切回 UI 线程。</summary>
+    public static event Action? SuPathChanged;
+
+    private static string? SerialKey(string? serial)
     {
-        var k = (spfx ?? "").Trim();
-        return k.Length == 0 ? "default" : k;
+        if (string.IsNullOrEmpty(serial) || serial.StartsWith("-", StringComparison.Ordinal)
+            || serial.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '"' or '\'' or '|'))
+            return null;
+        return serial;
     }
 
-    /// <summary>已缓存的 su 风格；未检测过返回 null。</summary>
+    /// <summary>仅明确的 -s serial 前缀（支持双引号）具有设备身份；不猜测默认设备。</summary>
+    private static string? DeviceKey(string? spfx)
+    {
+        var m = Regex.Match(spfx ?? "", @"\A[ \t]*-s[ \t]+(?:""(?<serial>[^""]+)""|(?<serial>[^\s""]+))[ \t]*\z");
+        return m.Success ? SerialKey(m.Groups["serial"].Value) : null;
+    }
+
+    /// <summary>取指定 serial 的内存临时路径；未设置/无明确 serial 返回 null，不读取默认设置。</summary>
+    public static string? GetTemporarySuPath(string serial)
+    {
+        var key = SerialKey(serial);
+        return key is not null && _temporarySuPaths.TryGetValue(key, out var path) ? path : null;
+    }
+
+    /// <summary>设置仅本次进程有效的设备 su 路径；null/空白清除覆盖。
+    /// serial 或路径无效时抛出 ArgumentException；变化后清除此设备的所有风格缓存并通知 UI。</summary>
+    public static void SetTemporarySuPath(string serial, string? path)
+    {
+        var key = SerialKey(serial) ?? throw new ArgumentException("必须指定有效的设备 serial。", nameof(serial));
+        if (!TryValidateSuPath(path, out var error))
+            throw new ArgumentException(error, nameof(path));
+
+        var normalized = path?.Trim(' ');
+        if (string.IsNullOrEmpty(normalized))
+        {
+            if (!_temporarySuPaths.TryRemove(key, out _)) return;
+        }
+        else
+        {
+            if (_temporarySuPaths.TryGetValue(key, out var current) && current == normalized) return;
+            _temporarySuPaths[key] = normalized;
+        }
+        ResetSuStyle($"-s {OneArg(key)} ");
+    }
+
+    /// <summary>校验设备端绝对路径；null/空格表示清除。只允许 ASCII 字母、数字、/、.、_、- 和路径内空格，
+    /// 不接受引号、控制字符、shell 操作符及空格后的选项/UID 参数（如 -c、0）。空格始终作为路径的一部分执行。</summary>
+    public static bool TryValidateSuPath(string? path, out string error)
+    {
+        error = "";
+        if (path is null) return true;
+        if (path.Any(c => !(c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9'
+            or '/' or '.' or '_' or '-' or ' ')))
+        {
+            error = "su 路径只能包含英文字母、数字、/、.、_、- 和空格；不能包含引号、换行或 shell 操作符。";
+            return false;
+        }
+        var p = path.Trim(' ');
+        if (p.Length == 0) return true;
+        if (!p.StartsWith("/", StringComparison.Ordinal) || p.EndsWith("/", StringComparison.Ordinal))
+        {
+            error = "请输入设备端 su 可执行文件的绝对路径（以 / 开头，不能以 / 结尾）。";
+            return false;
+        }
+        if (Regex.IsMatch(p, @" (?:-|[0-9]+(?: |\z))"))
+        {
+            error = "su 路径不能附带参数（如 -c）；请只填写可执行文件路径。";
+            return false;
+        }
+        return true;
+    }
+
+    private static string? CachedSuStyle(string? device, string path)
+        => device is not null && _suStyles.TryGetValue(device + "|" + path, out var s) ? s : null;
+
+    /// <summary>已缓存的 su 风格；未检测过或没有明确 serial 时返回 null。</summary>
     public static string? CachedSuStyle(string spfx)
-        => _suStyles.TryGetValue(DeviceKey(spfx) + "|" + SuBin(), out var s) ? s : null;
+        => CachedSuStyle(DeviceKey(spfx), SuBin(spfx));
 
-    /// <summary>设备端 su 二进制：设置页可自定义绝对路径（KernelSU/APatch 的 su 常不在默认
-    /// PATH 里，root 探测一直失败时填）。留空 = 设备 PATH 里的默认 su。
-    /// 改动后需 ResetSuStyle 重新探测（设置页已自动处理）。</summary>
-    public static string SuBin()
+    /// <summary>设备端 su 二进制原始路径（非 shell 前缀）：有效的设备临时路径 > 有效的设置页 SuPath > su。
+    /// 无参调用保留默认设置行为；无明确 -s serial 时绝不继承临时路径或设备缓存。</summary>
+    public static string SuBin(string spfx = "")
     {
-        var p = AppSettings.GetString("SuPath")?.Trim();
-        return string.IsNullOrWhiteSpace(p) ? "su" : p;
+        var device = DeviceKey(spfx);
+        if (device is not null && _temporarySuPaths.TryGetValue(device, out var temporary))
+            return temporary;
+        var p = AppSettings.GetString("SuPath");
+        return TryValidateSuPath(p, out _) && !string.IsNullOrWhiteSpace(p) ? p.Trim(' ') : "su";
     }
 
-    /// <summary>风格 → 命令前缀（带自定义 su 二进制）。</summary>
-    private static string StylePrefix(string style) => style == "0"
-        ? $"{SuBin()} 0 "
-        : $"{SuBin()} -c ";
+    /// <summary>风格 → 命令前缀；使用本次操作捕获的路径，绝对路径在设备 shell 中整体单引号引用。</summary>
+    private static string StylePrefix(string style, string path)
+    {
+        var bin = path == "su" ? "su" : "'" + path + "'";
+        return style == "0" ? $"{bin} 0 " : $"{bin} -c ";
+    }
 
-    /// <summary>检测 su 风格并返回命令前缀。su 0 = KernelSU, su -c = Magisk。按设备（spfx）分别缓存。
-    /// 缓存键带 SuBin：改了自定义 su 路径后自动重新探测，不串旧风格。</summary>
+    /// <summary>检测 su 风格并返回命令前缀。缓存按明确的 serial + 路径隔离；无明确设备不读写缓存。
+    /// 探测、缓存和返回前缀共用一次路径快照，避免探测途中修改设置导致风格/路径错配。</summary>
     public static async Task<string> DetectSuPrefix(string adb, string spfx)
     {
-        var key = DeviceKey(spfx) + "|" + SuBin();
-        if (_suStyles.TryGetValue(key, out var cached))
-            return StylePrefix(cached);
+        var device = DeviceKey(spfx);
+        var bin = SuBin(spfx);
+        var cached = CachedSuStyle(device, bin);
+        if (cached is not null)
+            return StylePrefix(cached, bin);
 
-        var style = await DetectSuStyleAsync(adb, spfx);
-        _suStyles[key] = style;
-        return StylePrefix(style);
+        var style = await DetectSuStyleAsync(adb, spfx, bin);
+        if (device is not null) _suStyles[device + "|" + bin] = style;
+        return StylePrefix(style, bin);
     }
 
-    private static async Task<string> DetectSuStyleAsync(string adb, string spfx)
+    private static async Task<string> DetectSuStyleAsync(string adb, string spfx, string bin)
     {
         // 先测试 su 0（KernelSU 风格）。10 秒：su 首次授权弹窗/多管理器抢 su 时会先挂几秒
-        var bin = SuBin();
         var custom = !string.Equals(bin, "su", StringComparison.Ordinal);
-        var test0 = await RunToolLines(adb, $"{spfx}shell {bin} 0 id", timeout: TimeSpan.FromSeconds(10));
+        var test0 = await RunToolLines(adb, $"{spfx}shell {OneArg(StylePrefix("0", bin) + "id")}", timeout: TimeSpan.FromSeconds(10));
         if (test0.Any(l => l.Contains("uid=0", StringComparison.OrdinalIgnoreCase)))
             return "0";
 
         // 再测试 su -c（Magisk 风格）
-        var testC = await RunToolLines(adb, $"{spfx}shell {bin} -c id", timeout: TimeSpan.FromSeconds(10));
+        var testC = await RunToolLines(adb, $"{spfx}shell {OneArg(StylePrefix("c", bin) + "id")}", timeout: TimeSpan.FromSeconds(10));
         if (testC.Any(l => l.Contains("uid=0", StringComparison.OrdinalIgnoreCase)))
             return "c";
 
-        // 都不行：自定义路径时给一条明确的排查提示（每设备只探测一次，不刷屏）
+        // 都不行：自定义路径时给一条明确的排查提示（明确设备按路径缓存，避免刷屏）
         if (custom)
         {
             try
@@ -95,6 +170,31 @@ public static class AndroidTools
             : $"{suPrefix.TrimEnd()} {q}";
     }
 
+    /// <summary>用指定的本次临时路径探测 su 风格，并实际执行 id 确认 UID 0。
+    /// 临时路径只允许显式 -s serial；失败返回设备端输出，供设置界面直接展示。</summary>
+    public static async Task<(bool Ok, string Detail)> VerifyTemporarySuAsync(
+        string adb, string serial, string path, CancellationToken ct = default)
+    {
+        if (!TryValidateSuPath(path, out var error)) return (false, error);
+        if (string.IsNullOrWhiteSpace(path)) return (false, "临时 su 路径不能为空。");
+        var key = SerialKey(serial) ?? throw new ArgumentException("必须指定有效的设备 serial。", nameof(serial));
+
+        var spfx = $"-s {OneArg(key)} ";
+        var bin = path.Trim(' ');
+        var test0 = await RunToolLines(adb, $"{spfx}shell {OneArg(StylePrefix("0", bin) + "id")}",
+            ct, TimeSpan.FromSeconds(10));
+        if (test0.Any(l => l.Contains("uid=0", StringComparison.OrdinalIgnoreCase)))
+            return (true, "su 0");
+
+        var testC = await RunToolLines(adb, $"{spfx}shell {OneArg(StylePrefix("c", bin) + "id")}",
+            ct, TimeSpan.FromSeconds(10));
+        if (testC.Any(l => l.Contains("uid=0", StringComparison.OrdinalIgnoreCase)))
+            return (true, "su -c");
+
+        var detail = string.Join("\n", test0.Concat(testC).Where(l => !string.IsNullOrWhiteSpace(l)).Take(4));
+        return (false, detail.Length > 0 ? detail : "路径无法执行，或设备未授权 root。");
+    }
+
     /// <summary>Windows argv 级打包：把设备端整条命令变成「一个 adb 参数」。
     /// adb shell 对多参数是裸 join（双引号在到设备前就被吃掉）→ su -c 引号失效：
     /// cat 挂死读 stdin、ls 列错目录、--version 变 $0。单参数则原样送设备端 shell 再解析。
@@ -110,38 +210,40 @@ public static class AndroidTools
     /// 安装脚本的「按音量键确认」类提示才能实时流出（否则憋到进程退出才 flush，用户错过按键窗口）。</summary>
     public static string SuCommand(string spfx, string command, bool autoDetect = false, string? style = null, bool pty = false)
     {
-        // 未显式指定风格时优先用该设备已检测出的风格，避免套用别的机型的 su 习惯
-        var s = style ?? CachedSuStyle(spfx) ?? "0";
+        // 路径与缓存风格共用一次快照，避免临时路径/默认设置在两次读取之间变化。
+        var bin = SuBin(spfx);
+        var s = style ?? CachedSuStyle(DeviceKey(spfx), bin) ?? "0";
         var shell = pty ? "shell -t" : "shell";
-        var inner = SuShell(StylePrefix(s), command);
+        var inner = SuShell(StylePrefix(s, bin), command);
         return $"{spfx}{shell} {OneArg(inner)}";
     }
 
-    /// <summary>清除 su 风格缓存。传 spfx 只清该设备，不传则全清（设备切换/重新授权后调用）。</summary>
+    /// <summary>清除 su 风格缓存。传明确 -s serial 前缀清除该设备的所有路径缓存，不传则全清。
+    /// 不清除内存临时路径；同时通知 UI（设置页保存默认 SuPath 后也会调用）。</summary>
     public static void ResetSuStyle(string? spfx = null)
     {
         if (spfx is null) _suStyles.Clear();
-        else _suStyles.TryRemove(DeviceKey(spfx), out _);
+        else if (DeviceKey(spfx) is string device)
+        {
+            var prefix = device + "|";
+            foreach (var key in _suStyles.Keys)
+                if (key.StartsWith(prefix, StringComparison.Ordinal))
+                    _suStyles.TryRemove(key, out _);
+        }
+        SuPathChanged?.Invoke();
     }
     public static string? ToolPath(string exe)
     {
-        // 覆盖目录优先（工具更新把新版装在 %APPDATA%\RomExtractor\tools），回落内置 platform-tools
-        var p = ToolsUpdateService.ResolveFile(Path.Combine("platform-tools", exe));
-        return File.Exists(p) ? p : null;
+        return AndroidToolchain.Resolve(exe, Path.Combine(AppContext.BaseDirectory, "tools"), ToolsUpdateService.OverrideRoot);
     }
 
     /// <summary>RunToolLines / RunToolRaw / RunToolStreaming 共用的进程启动参数。</summary>
-    private static ProcessStartInfo BuildPsi(string exe, string args) => new()
+    private static ProcessStartInfo BuildPsi(string exe, string args)
     {
-        FileName = exe,
-        Arguments = args,
-        UseShellExecute = false,
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        CreateNoWindow = true,
-        StandardOutputEncoding = Encoding.UTF8,
-        StandardErrorEncoding = Encoding.UTF8
-    };
+        var startInfo = ProcessRunner.CreateStartInfo(exe, Array.Empty<string>(), encoding: Encoding.UTF8);
+        startInfo.Arguments = args;
+        return startInfo;
+    }
 
     /// <summary>等待进程退出；超时或取消都会尽力杀掉整个进程树后再抛出。</summary>
     private static async Task WaitExitAsync(Process proc, string exe, string args,
@@ -287,6 +389,29 @@ public static class AndroidTools
         CancellationToken ct = default, TimeSpan? timeout = null)
     {
         var sw = Stopwatch.StartNew();
+        if (Path.GetFileNameWithoutExtension(exe).Equals("fastboot", StringComparison.OrdinalIgnoreCase))
+        {
+            var output = new StringBuilder();
+            using var deadline = timeout is { } limit ? new CancellationTokenSource(limit) : null;
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline?.Token ?? CancellationToken.None);
+            int exitCode;
+            try
+            {
+                exitCode = await ProcessRunner.RunWithConsoleAsync(BuildPsi(exe, args), line =>
+                {
+                    if (string.IsNullOrWhiteSpace(line)) return;
+                    lock (output) output.AppendLine(line);
+                    try { onLine(line); } catch { }
+                }, stop.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline?.IsCancellationRequested == true)
+            {
+                throw new TimeoutException($"命令执行超时（{timeout!.Value.TotalSeconds:0} 秒）: {exe} {args}");
+            }
+            sw.Stop();
+            try { EncryptedLogger.LogCommand($"{exe} {args}", output.ToString().Trim(), exitCode, sw.Elapsed); } catch { }
+            return exitCode;
+        }
         using var proc = Process.Start(BuildPsi(exe, args));
         if (proc is null) return -1;
 
@@ -299,7 +424,7 @@ public static class AndroidTools
                 if (line.Length > 0) line = line.TrimEnd('\r');
                 // pty 模式行尾是 \r\n：ReadLineAsync 遇 \r 切一行、\n 再切一个空行 → 跳过空行防日志刷屏
                 if (line.Length == 0) continue;
-                capture.AppendLine(line);
+                lock (capture) capture.AppendLine(line);
                 try { onLine(line); } catch { }
             }
         }
@@ -316,32 +441,15 @@ public static class AndroidTools
 
     public static (string Partition, string Reason)? DetectPartition(string image)
     {
-        var name = Path.GetFileName(image).ToLowerInvariant();
-        if (name.Contains("init_boot")) return ("init_boot", "文件名含 init_boot");
-        if (name.Contains("vendor_boot")) return ("vendor_boot", "文件名含 vendor_boot");
-        if (name.Contains("boot") && !name.Contains("init_")) return ("boot", "文件名含 boot");
-        try
+        var info = BootImageHeader.Probe(image);
+        if (info is null) return null;
+        return info.Kind switch
         {
-            using var fs = File.OpenRead(image);
-            var buf = new byte[48];
-            if (fs.Read(buf, 0, 48) < 48) return null;
-            if (System.Text.Encoding.ASCII.GetString(buf, 0, 8) != "ANDROID!") return null;
-            // header 版本按布局定位：v2 在偏移 44；v1 在 40；v3/v4 也在 40（v2 时 40 是 page_size）
-            var vAt44 = BitConverter.ToUInt32(buf, 44);
-            var vAt40 = BitConverter.ToUInt32(buf, 40);
-            uint ver;
-            if (vAt44 == 2) ver = 2;
-            else if (vAt40 == 1) ver = 1;
-            else if (vAt40 >= 3) ver = vAt40;
-            else ver = 0;
-            return ver >= 3
-                ? ("init_boot", $"boot header v{ver}（GKI 设备，内核在 init_boot 分区）")
-                : ("boot", $"boot header v{ver}（传统设备，内核在 boot 分区）");
-        }
-        catch
-        {
-            return null;
-        }
+            "boot" => ("boot", $"boot header v{info.HeaderVersion}，镜像包含内核"),
+            "init_boot" => ("init_boot", $"boot header v{info.HeaderVersion}，仅含通用 ramdisk，无内核"),
+            "vendor_boot" => ("vendor_boot", $"vendor boot header v{info.HeaderVersion}"),
+            _ => null
+        };
     }
 
     /// <summary>从 uname -r 输出解析 KMI。
@@ -366,8 +474,13 @@ public static class AndroidTools
         var kv = k.Groups[1].Value;
         var branch = kv switch
         {
-            "5.10" => "android12", "5.15" => "android13", "6.1" => "android14",
-            "6.6" => "android15", "6.12" => "android16", "6.18" => "android17", _ => ""
+            "5.10" => "android12",
+            "5.15" => "android13",
+            "6.1" => "android14",
+            "6.6" => "android15",
+            "6.12" => "android16",
+            "6.18" => "android17",
+            _ => ""
         };
         return branch.Length == 0 ? null : $"{branch}-{kv}";
     }
@@ -447,8 +560,13 @@ public static class AndroidTools
         var sub = m2.Groups[2].Value;
         var byKernel = kv switch
         {
-            "5.10" => "android12", "5.15" => "android13", "6.1" => "android14",
-            "6.6" => "android15", "6.12" => "android16", "6.18" => "android17", _ => ""
+            "5.10" => "android12",
+            "5.15" => "android13",
+            "6.1" => "android14",
+            "6.6" => "android15",
+            "6.12" => "android16",
+            "6.18" => "android17",
+            _ => ""
         };
         var firstApi = "";
         try
@@ -459,8 +577,13 @@ public static class AndroidTools
         catch { }
         var byApi = firstApi switch
         {
-            "31" or "32" => "android12", "33" => "android13", "34" => "android14",
-            "35" => "android15", "36" => "android16", "37" => "android17", _ => ""
+            "31" or "32" => "android12",
+            "33" => "android13",
+            "34" => "android14",
+            "35" => "android15",
+            "36" => "android16",
+            "37" => "android17",
+            _ => ""
         };
         log($"[*] 自定义内核（无 KMI 分支标识），first_api_level = {(firstApi.Length == 0 ? "未知" : firstApi)}");
         if (byKernel.Length > 0 && byApi.Length > 0 && byKernel != byApi)

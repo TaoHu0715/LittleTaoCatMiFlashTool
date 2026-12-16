@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -17,54 +16,21 @@ public static class BootImageProbe
     /// <summary>解析镜像头，返回类型/版本/大小。无法识别返回 null。</summary>
     public static Info? Probe(string path)
     {
+        var header = BootImageHeader.Probe(path);
+        if (header is not null)
+            return new Info(header.Kind, header.HeaderVersion, header.OsVersion, header.KernelSize, header.RamdiskSize);
         try
         {
             using var fs = File.OpenRead(path);
-            var buf = new byte[64];
-            if (fs.Read(buf, 0, 64) < 16) return null;
+            var buf = new byte[16];
+            if (fs.Read(buf, 0, buf.Length) < buf.Length) return null;
 
             if (BitConverter.ToUInt32(buf, 0) == SparseMagic)
                 return new Info("sparse", 0, 0, 0, 0);
 
-            var magic = Encoding.ASCII.GetString(buf, 0, 8);
-            if (magic == "VNDRBOOT")
-                return new Info("vendor_boot", BitConverter.ToUInt32(buf, 8), 0, 0, 0);
-            if (magic.StartsWith("\x7fELF", StringComparison.Ordinal))
+            if (buf[0] == 0x7f && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F')
                 return new Info("elf-kernel", 0, 0, 0, 0);
-            if (magic != "ANDROID!") return null;
-
-            // header_version 在偏移 40（v0/v1/v2 与 v3/v4 同位置）；v3/v4 的 os_version 在 16
-            var v40 = BitConverter.ToUInt32(buf, 40);
-            var v44 = BitConverter.ToUInt32(buf, 44);
-            uint ver;
-            uint osVersion;
-            long kernelSize;
-            long ramdiskSize;
-            if (v40 >= 3)
-            {
-                ver = v40;
-                osVersion = BitConverter.ToUInt32(buf, 16);
-                kernelSize = BitConverter.ToUInt32(buf, 8);
-                ramdiskSize = BitConverter.ToUInt32(buf, 12);
-            }
-            else if (v40 == 1 || v40 == 2)
-            {
-                ver = v40;
-                osVersion = v44;
-                kernelSize = BitConverter.ToUInt32(buf, 8);
-                ramdiskSize = BitConverter.ToUInt32(buf, 16);
-            }
-            else
-            {
-                ver = 0;
-                osVersion = v44;
-                kernelSize = BitConverter.ToUInt32(buf, 8);
-                ramdiskSize = BitConverter.ToUInt32(buf, 16);
-            }
-
-            // GKI：kernel_size==0 的 v3/v4 镜像是 init_boot，否则是 boot
-            var kind = kernelSize == 0 && ver >= 3 ? "init_boot" : "boot";
-            return new Info(kind, ver, osVersion, kernelSize, ramdiskSize);
+            return null;
         }
         catch
         {
@@ -81,6 +47,7 @@ public static class BootImageProbe
     /// </summary>
     public static async Task<string?> DetectKmiFromBootAsync(string bootImage, Action<string>? log = null, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var magiskboot = Path.Combine(AppContext.BaseDirectory, "tools", "magiskboot", "magiskboot.exe");
         if (!File.Exists(magiskboot))
         {
@@ -95,26 +62,7 @@ public static class BootImageProbe
             var img = Path.Combine(tmp, "boot.img");
             File.Copy(bootImage, img, true);
 
-            var psi = new ProcessStartInfo
-            {
-                FileName = magiskboot,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                WorkingDirectory = tmp
-            };
-            psi.ArgumentList.Add("unpack");
-            psi.ArgumentList.Add("boot.img");
-            using var proc = new Process { StartInfo = psi };
-            proc.Start();
-            var drain = Task.Run(async () =>
-            {
-                try { await proc.StandardOutput.ReadToEndAsync(); } catch { }
-                try { await proc.StandardError.ReadToEndAsync(); } catch { }
-            });
-            if (!proc.WaitForExit(30000)) { try { proc.Kill(true); } catch { } return null; }
-            try { await drain; } catch { }
+            if (!await UnpackAsync(magiskboot, tmp, ct)) return null;
 
             var kernel = Path.Combine(tmp, "kernel");
             if (!File.Exists(kernel)) return null;
@@ -125,10 +73,11 @@ public static class BootImageProbe
             using (var fs = File.OpenRead(kernel))
             {
                 var buf = new byte[limit];
-                await fs.ReadExactlyAsync(buf);
+                await fs.ReadExactlyAsync(buf, ct);
                 return ParseKmiFromKernel(buf);
             }
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex) { log?.Invoke($"[-] 内核 KMI 提取失败: {ex.Message}"); return null; }
         finally { try { Directory.Delete(tmp, true); } catch { } }
     }
@@ -192,6 +141,7 @@ public static class BootImageProbe
     /// vermagic 散布在内核镜像任意位置，分块全量扫描。</summary>
     public static async Task<string?> DetectKernelVermagicAsync(string image, Action<string>? log = null, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var magiskboot = Path.Combine(AppContext.BaseDirectory, "tools", "magiskboot", "magiskboot.exe");
         if (!File.Exists(magiskboot))
         {
@@ -206,32 +156,30 @@ public static class BootImageProbe
             var img = Path.Combine(tmp, "boot.img");
             File.Copy(image, img, true);
 
-            var psi = new ProcessStartInfo
-            {
-                FileName = magiskboot,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                WorkingDirectory = tmp
-            };
-            psi.ArgumentList.Add("unpack");
-            psi.ArgumentList.Add("boot.img");
-            using var proc = new Process { StartInfo = psi };
-            proc.Start();
-            var drain = Task.Run(async () =>
-            {
-                try { await proc.StandardOutput.ReadToEndAsync(); } catch { }
-                try { await proc.StandardError.ReadToEndAsync(); } catch { }
-            });
-            if (!proc.WaitForExit(30000)) { try { proc.Kill(true); } catch { } return null; }
-            try { await drain; } catch { }
+            if (!await UnpackAsync(magiskboot, tmp, ct)) return null;
 
             var kernel = Path.Combine(tmp, "kernel");
             if (!File.Exists(kernel)) return null;
             return await ScanVermagicAsync(kernel, ct);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex) { log?.Invoke($"[-] 内核 vermagic 提取失败: {ex.Message}"); return null; }
         finally { try { Directory.Delete(tmp, true); } catch { } }
+    }
+
+    private static async Task<bool> UnpackAsync(string magiskboot, string workingDirectory, CancellationToken ct)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+        var startInfo = ProcessRunner.CreateStartInfo(magiskboot, new[] { "unpack", "boot.img" }, workingDirectory);
+        try
+        {
+            await ProcessRunner.RunAsync(startInfo, cancellationToken: linked.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            return false;
+        }
     }
 }

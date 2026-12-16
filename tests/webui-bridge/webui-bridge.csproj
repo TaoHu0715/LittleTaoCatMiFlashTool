@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../MockAdbShellServer.cs" Link="MockAdbShellServer.cs" />
+    <Compile Include="../../源码/Services/WebUiBridge.cs" Link="WebUiBridge.cs" />
+    <Compile Include="../../源码/Services/AndroidTools.cs" Link="AndroidTools.cs" />
+    <Compile Include="../../源码/Services/AndroidToolchain.cs" Link="AndroidToolchain.cs" />
+    <Compile Include="../../源码/Services/BootImageHeader.cs" Link="BootImageHeader.cs" />
+    <Compile Include="../../源码/Services/ProcessRunner.cs" Link="ProcessRunner.cs" />
+  </ItemGroup>
+</Project>

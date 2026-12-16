@@ -137,7 +137,8 @@
         </Grid>
 
         <!-- ═══ 右：操作栏（应用操作 + 安装应用） ═══ -->
-        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto"
+                      Padding="{StaticResource PageScrollViewerGutter}">
             <StackPanel Spacing="12">
 
                 <Border Style="{StaticResource SectionCardStyle}">

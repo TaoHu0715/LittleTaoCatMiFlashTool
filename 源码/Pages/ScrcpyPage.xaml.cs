@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Text;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -93,9 +93,7 @@ public sealed partial class ScrcpyPage : Page
             Logs.Log("warn", "[!] 多开投屏：未选择设备");
             return;
         }
-        // 覆盖目录可能被早期清单换入成残缺版（exe 在、DLL 缺），启动前先自愈补齐
-        ToolsUpdateService.EnsureDirComplete("platform-tools");
-        var scrcpyPath = ToolsUpdateService.ResolveFile("platform-tools\\scrcpy.exe") is { } sp2 && File.Exists(sp2) ? sp2 : null;
+        var scrcpyPath = AndroidTools.ToolPath("scrcpy.exe");
         if (scrcpyPath is null)
         {
             StatusText.Text = "未找到 scrcpy.exe（内置工具缺失）";
@@ -171,14 +169,14 @@ public sealed partial class ScrcpyPage : Page
         return "";
     }
 
-    private string BuildCommand()
+    private string BuildCommand(string? targetSerial = null)
     {
         var sb = new StringBuilder();
         sb.Append("scrcpy.exe");
 
-        var serial = GetSelectedSerial();
+        var serial = targetSerial ?? GetSelectedSerial();
         if (!string.IsNullOrEmpty(serial))
-            sb.Append($" -s {serial}");
+            sb.Append($" -s {AndroidTools.OneArg(serial)}");
 
         var fps = (int)FpsSlider.Value;
         var bitRate = (int)BitRateSlider.Value;
@@ -302,9 +300,7 @@ public sealed partial class ScrcpyPage : Page
             return;
         }
 
-        // 覆盖目录可能被早期清单换入成残缺版（exe 在、DLL 缺），启动前先自愈补齐
-        ToolsUpdateService.EnsureDirComplete("platform-tools");
-        var scrcpyPath = ToolsUpdateService.ResolveFile("platform-tools\\scrcpy.exe") is { } sp2 && File.Exists(sp2) ? sp2 : null;
+        var scrcpyPath = AndroidTools.ToolPath("scrcpy.exe");
         if (scrcpyPath is null)
         {
             StatusText.Text = "未找到 scrcpy.exe";
@@ -312,7 +308,7 @@ public sealed partial class ScrcpyPage : Page
             return;
         }
 
-        var args = BuildCommand().Replace("scrcpy.exe", "").Trim();
+        var args = BuildCommand(serial)["scrcpy.exe".Length..].Trim();
         Logs.Log("info", $"[*] 启动投屏：{args}");
         try { EncryptedLogger.Log("INFO", "投屏-启动", $"serial={serial}, args={args}"); } catch { }
         _userStopped = false;
@@ -321,21 +317,9 @@ public sealed partial class ScrcpyPage : Page
 
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = scrcpyPath,
-                Arguments = args,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(scrcpyPath) ?? ""
-            };
-            // 钉死用本副本的 adb：scrcpy 默认按 PATH 找 adb，机器上若另有一份不同版本的
-            // adb（如 C:\Windows\platform-tools），双方会因 server 版本不匹配互相杀 server，
-            // 投屏隧道随时被掐断秒退；ADB 环境变量优先级最高，直接绕开 PATH 轮盘
             var adbPath = AndroidTools.ToolPath("adb.exe");
-            if (!string.IsNullOrEmpty(adbPath)) psi.Environment["ADB"] = adbPath;
+            var psi = AndroidToolchain.CreateScrcpyStartInfo(scrcpyPath, args, adbPath);
+            Logs.Log("info", $"[*] 共用 ADB：{adbPath}；投屏组件：{Path.GetDirectoryName(scrcpyPath)}");
 
             _scrcpyProcess = Process.Start(psi);
             if (_scrcpyProcess is null)

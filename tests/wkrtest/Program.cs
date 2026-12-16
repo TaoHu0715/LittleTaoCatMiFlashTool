@@ -191,7 +191,7 @@ if (File.Exists(outPath))
     {
         long pos = rnd.NextInt64(0, FILE_SIZE - 4096);
         fs.Seek(pos, SeekOrigin.Begin);
-        fs.Read(tmp, 0, 4096);
+        fs.ReadExactly(tmp, 0, 4096);
         for (int j = 0; j < 4096; j++) if (tmp[j] != (byte)((pos + j) & 0xFF)) { byteOk = false; break; }
     }
     Console.WriteLine($"file-size={(sizeOk ? "OK" : "BAD:" + fi.Length)} byte-pattern={(byteOk ? "OK" : "BAD")}");
@@ -216,5 +216,7 @@ class Host : IHttpJobHost
     public bool DynamicPartCreationMode => true;
     public bool UseServerLastModifiedTime => false;
     public HttpDownloaderClient Client { get; }
+    // Only one synthetic job writes to this isolated output directory.
+    public string DedupOutputName(string folder, string name, long selfId) => name;
     public Host(HttpDownloaderClient c, int threads) { Client = c; _threads = threads; }
 }

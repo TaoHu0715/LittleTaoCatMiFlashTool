@@ -520,46 +520,69 @@ public sealed partial class AppsPage : Page
         foreach (var pkg in pkgs) await RunAdbCommand($"清除数据 {pkg}", $"shell pm clear {pkg}", serial);
     }
 
+    private bool _startingCast;
+
     /// <summary>投屏：单选=单独投屏；多选=多应用同时投屏（每个应用一个虚拟屏窗口，Android 14+）。</summary>
     private async void OnCastApp(object sender, RoutedEventArgs e)
     {
+        if (_startingCast) return;
         var pkgs = GetTargetPkgs();
         if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
 
-        var serial = await GetSerial();
-        if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
-
-        var scrcpyPath = ToolsUpdateService.ResolveFile("scrcpy\\scrcpy.exe") is { } sp2 && File.Exists(sp2) ? sp2 : null;
-        if (scrcpyPath is null) { StatusText.Text = "未找到 scrcpy.exe"; return; }
-
-        int started = 0, dup = 0, fail = 0;
-        foreach (var pkg in pkgs)
+        _startingCast = true;
+        try
         {
-            var app = _allApps.FirstOrDefault(a => a.PackageName == pkg);
-            var name = app?.AppName ?? pkg;
-            if (CastSessionManager.TryLaunch(scrcpyPath, serial, pkg, name, out var err))
+            var serial = await GetSerial();
+            if (string.IsNullOrEmpty(serial))
             {
-                started++;
-                Logs.Log("ok", $"[+] 投屏窗口: {name} ({pkg})");
+                StatusText.Text = "未检测到设备";
+                Logs.Log("warn", "[!] 应用投屏：未检测到设备");
+                return;
             }
-            else if (err == "已在投屏")
-            {
-                dup++;
-                Logs.Log("info", $"[*] {pkg} 已在投屏，跳过");
-            }
-            else
-            {
-                fail++;
-                Logs.Log("err", $"[-] {pkg} 投屏失败: {err}");
-            }
-        }
 
-        var msg = $"启动 {started} 个投屏窗口";
-        if (dup > 0) msg += $"，{dup} 个已在投屏";
-        if (fail > 0) msg += $"，{fail} 个失败";
-        StatusText.Text = msg;
-        Logs.Log(started > 0 ? "ok" : "warn", $"[*] {msg}（当前共 {CastSessionManager.Count} 个窗口运行中，投屏控制页可全部停止）");
-        try { EncryptedLogger.Log("INFO", "应用-投屏", $"selected={pkgs.Count}, started={started}, dup={dup}, fail={fail}, total={CastSessionManager.Count}"); } catch { }
+            var scrcpyPath = AndroidTools.ToolPath("scrcpy.exe");
+            if (scrcpyPath is null)
+            {
+                StatusText.Text = "未找到 scrcpy.exe（内置工具缺失）";
+                Logs.Log("err", "[-] 应用投屏：未找到 tools\\platform-tools\\scrcpy.exe，请在组件更新中修复投屏工具");
+                return;
+            }
+
+            int started = 0, dup = 0, fail = 0;
+            foreach (var pkg in pkgs)
+            {
+                var app = _allApps.FirstOrDefault(a => a.PackageName == pkg);
+                var name = app?.AppName ?? pkg;
+                if (CastSessionManager.TryLaunch(scrcpyPath, serial, pkg, name, out var err))
+                {
+                    started++;
+                    Logs.Log("info", $"[*] 正在启动投屏窗口: {name} ({pkg})");
+                }
+                else if (err == "已在投屏")
+                {
+                    dup++;
+                    Logs.Log("info", $"[*] {pkg} 已在投屏，跳过");
+                }
+                else
+                {
+                    fail++;
+                    Logs.Log("err", $"[-] {pkg} 投屏失败: {err}");
+                }
+            }
+
+            var msg = $"已发起 {started} 个投屏窗口";
+            if (dup > 0) msg += $"，{dup} 个已在投屏";
+            if (fail > 0) msg += $"，{fail} 个失败";
+            StatusText.Text = msg;
+            Logs.Log(started > 0 ? "info" : "warn", $"[*] {msg}（投屏控制页可全部停止）");
+            try { EncryptedLogger.Log("INFO", "应用-投屏", $"selected={pkgs.Count}, started={started}, dup={dup}, fail={fail}, total={CastSessionManager.Count}"); } catch { }
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"投屏失败: {ErrorText.Describe(ex)}";
+            Logs.Log("err", $"[-] 应用投屏失败: {ex.Message}");
+        }
+        finally { _startingCast = false; }
     }
 
     private void RefreshApkList()

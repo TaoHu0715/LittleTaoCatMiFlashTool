@@ -12,37 +12,6 @@ using RomExtractor.Models;
 
 namespace RomExtractor.Services;
 
-/// <summary>下载历史记录（已下载完成的任务）。</summary>
-public sealed record DownloadHistoryRecord(
-    string Url,
-    string FileName,
-    string DestPath,
-    long FileSize,
-    DateTime CompletedAt,
-    string? Hash = null,
-    bool? HashVerified = null)
-{
-    /// <summary>人类可读的大小。</summary>
-    public string SizeText =>
-        FileSize > 0 ? (FileSize >= 1_000_000_000
-            ? $"{FileSize / 1_000_000_000.0:0.##} GB"
-            : $"{FileSize / 1_000_000.0:0.##} MB") : "";
-
-    /// <summary>完成时间。</summary>
-    public string CompletedText => CompletedAt.ToString("yyyy-MM-dd HH:mm");
-}
-
-// 下面两个 DTO 必须是顶层 public：STJ 反序列化位置记录按「构造器参数名」绑定 JSON 属性，
-// 之前是 private 嵌套类型，被混淆改成 P_0/P_1 参数后（属性名保留也没用）构建 JsonTypeInfo
-// 直接抛异常——download_tasks.json 每次启动误报 corrupt、断点进度静默丢失的根因（2026-10-31）。
-// public 走 KeepPublicApi 保护，与 DownloadHistoryRecord 同理；obfuscar 的 SkipType 对嵌套类型实测不生效。
-
-/// <summary>download_tasks.json 的单条任务记录。</summary>
-public sealed record TaskRecord(string Url, string OutDir, int Workers, long Id = 0, long ContentLength = -1, long Downloaded = 0, string FileName = "");
-
-/// <summary>.abdm-part-*.json 的单段断点状态。</summary>
-public sealed record PartStateDto(long From, long? To, long Current);
-
 public static class DownloadManager
 {
     public static ObservableCollection<DownloadTask> Tasks { get; } = new();
@@ -60,15 +29,12 @@ public static class DownloadManager
     {
         try
         {
-            var defaultRoot = TaoCatPaths.DownloadRoot();
             // 快照遍历 + 兜底返回原名：引擎探测线程会回调这里，Tasks 可能正被 UI 线程增删，
             // 直接枚举会抛「集合已修改」；去重失败退回旧行为（可能重名），不能因此中断下载
             var snapshot = Tasks.ToArray();
-            string OutPathOf(DownloadTask t) =>
-                Path.Combine(t.OutDir.Length > 0 ? t.OutDir : defaultRoot, t.FileName);
             bool Taken(string candidate) => snapshot.Any(t =>
                 t.Job?.DownloadItem.Id != selfId &&
-                string.Equals(OutPathOf(t), Path.Combine(folder, candidate), StringComparison.OrdinalIgnoreCase));
+                string.Equals(t.DestPath, Path.Combine(folder, candidate), StringComparison.OrdinalIgnoreCase));
             if (!Taken(name)) return name;
             var stem = Path.GetFileNameWithoutExtension(name);
             var ext = Path.GetExtension(name);
@@ -81,7 +47,7 @@ public static class DownloadManager
         catch { return name; }
     }
 
-    /// <summary>用户自定义下载目录（null/空 = 默认 下载文件夹\TaoCat\）。</summary>
+    /// <summary>新下载任务的自定义保存目录。</summary>
     public static string? CustomOutDir { get; set; }
 
     private static long _globalSpeedLimit;
@@ -170,14 +136,16 @@ public static class DownloadManager
                 t.Job?.DownloadItem.Id ?? 0,
                 t.TotalBytes > 0 ? t.TotalBytes : (t.Job?.DownloadItem.ContentLength ?? -1),
                 t.DownloadedBytes > 0 ? t.DownloadedBytes : (t.Job?.GetDownloadedSize() ?? 0),
-                t.FileName)).ToList();
+                t.FileName,
+                t.CompletedAt.HasValue || t.Job?.DownloadItem.Status == DownloadStatus.Completed || t.State == TaskState.Finished,
+                t.CompletedAt, Version: t.PersistenceVersion)).ToList();
             Directory.CreateDirectory(Path.GetDirectoryName(TasksPath)!);
             WriteAtomic(TasksPath, JsonSerializer.Serialize(records));
         }
         catch { }
     }
 
-    /// <summary>从保存的列表恢复任务记录：未完成 → 暂停待续；文件已完整 → 「已完成」记录，返回恢复数量。
+    /// <summary>恢复未完成任务为暂停；已完成任务移入历史，即使成品已删除也不重新下载。
     /// 幂等：App 启动时已恢复过则直接返回 0（下载页构造时不会重复入列）。</summary>
     public static int RestoreTasks(DispatcherQueue queue)
     {
@@ -187,6 +155,7 @@ public static class DownloadManager
         {
             if (!File.Exists(TasksPath)) { LastRestoreCount = 0; return 0; }
             var records = JsonSerializer.Deserialize<List<TaskRecord>>(ReadAllTextShared(TasksPath)) ?? new();
+            LoadHistory();
             var restored = 0;
             foreach (var r in records)
             {
@@ -197,30 +166,36 @@ public static class DownloadManager
                     var effectiveDir = (r.OutDir ?? "").Trim();
                     // 优先用持久化的真实文件名；旧记录没有则从 URL 推断
                     var fileName = !string.IsNullOrWhiteSpace(r.FileName) ? r.FileName : SafeFileName(r.Url);
+                    // 旧版以空目录表示 TaoCat 根目录；恢复时固定为旧位置，同时保留断点。
                     var folder = effectiveDir.Length > 0 ? effectiveDir : TaoCatPaths.DownloadRoot();
 
                     var finalPath = Path.Combine(folder, fileName);
-                    var hasParts = Directory.Exists(folder)
-                                  && Directory.GetFiles(folder, fileName + ".dl-*").Length > 0;
-                    var finalFile = File.Exists(finalPath) ? new FileInfo(finalPath) : null;
-                    var finalExists = finalFile is { Length: > 0 };
-                    // 文件已完整（无断点，或大小达到预期）→ 恢复为「已完成」记录而非丢弃：
-                    // 用户要下载记录跨会话保留；Add() 的重复检测豁免「已完成」，重下同 URL 不受阻
-                    if (finalExists && (!hasParts || (r.ContentLength > 0 && finalFile!.Length >= r.ContentLength)))
+                    var completed = DownloadTaskRecovery.FindCompletedRecord(r, finalPath, History);
+                    if (completed is not null)
                     {
-                        var doneTask = new DownloadTask(r.Url, effectiveDir, queue, Math.Clamp(r.Workers, 1, 128), fileName);
-                        doneTask.Status = "已完成";
-                        doneTask.SetRestoredProgress(finalFile!.Length, finalFile.Length);
-                        Tasks.Add(doneTask);
-                        // 启动恢复出来的已完成任务也要补进历史：历史上只有「本次会话下载完成那一刻」
-                        // 会写历史，之前会话下完、或那次写入被状态判定挡掉的任务，重启后就在任务列表里
-                        // 却永远不进历史 —— 用户看到的就是「下完了历史里没有」
-                        EnsureHistoryRecord(doneTask);
+                        // 历史落盘失败时保留明确的完成任务，不能丢记录或退回暂停。
+                        if (!TrySaveHistoryRecord(completed))
+                        {
+                            var doneTask = new DownloadTask(r.Url, folder, queue, Math.Clamp(r.Workers, 1, 128), fileName)
+                            {
+                                Status = "已完成",
+                                CompletedAt = completed.CompletedAt,
+                                FileHash = completed.Hash ?? "",
+                                HashStatus = completed.HashVerified is true ? "校验通过" :
+                                    completed.HashVerified is false ? "校验失败" : ""
+                            };
+                            doneTask.SetRestoredProgress(completed.FileSize, completed.FileSize);
+                            Tasks.Add(doneTask);
+                        }
                         restored++;
                         continue;
                     }
 
-                    var task = new DownloadTask(r.Url, effectiveDir, queue, Math.Clamp(r.Workers, 1, 128), fileName);
+                    var task = new DownloadTask(r.Url, folder, queue, Math.Clamp(r.Workers, 1, 128), fileName)
+                    {
+                        // 历史暂不可读时，保留旧记录的迁移资格，避免把已删除成品的完成记录写死为暂停。
+                        PersistenceVersion = _historyLoaded ? 1 : r.Version
+                    };
 
                     // 用持久化的 id，保证 .dl 断点文件名跨重启不变
                     var id = r.Id > 0 ? r.Id : Interlocked.Increment(ref _seqNextId);
@@ -251,6 +226,7 @@ public static class DownloadManager
                     try { EncryptedLogger.Log("ERROR", "下载-恢复单条", $"url={r.Url} | {recEx}"); } catch { }
                 }
             }
+            SaveTasks();
             LastRestoreCount = restored;
             return restored;
         }
@@ -337,10 +313,9 @@ public static class DownloadManager
             string.Equals(t.Url, url, StringComparison.OrdinalIgnoreCase) && t.Status != "已完成");
         if (existing is not null) return null;
 
-        var effectiveDir = (outDir ?? CustomOutDir ?? string.Empty).Trim();
-        var task = new DownloadTask(url, effectiveDir, queue, workers, fileName);
-
-        var folder = effectiveDir.Length > 0 ? effectiveDir : TaoCatPaths.DownloadRoot();
+        var configured = (outDir ?? CustomOutDir)?.Trim();
+        var folder = string.IsNullOrEmpty(configured) ? TaoCatPaths.ManagedDownloadsDir() : configured;
+        var task = new DownloadTask(url, folder, queue, workers, fileName);
 
         // 防互删：两个不同 URL 若最终落到同一 输出目录+文件名，下载完成后会互相删除对方的成品——
         // 给新任务的文件名加 " (2)"、" (3)" 这类后缀让输出路径唯一（Windows 忽略大小写）。
@@ -437,8 +412,7 @@ public static class DownloadManager
     public static void ClearFinished()
     {
         var done = Tasks.Where(t => t.State == TaskState.Finished).ToList();
-        foreach (var t in done) Tasks.Remove(t);
-        SaveTasks();
+        foreach (var t in done) ArchiveCompleted(t);
     }
 
     /// <summary>移除单个任务，并删除其已下载的成品文件与临时文件（.part/断点状态）。
@@ -651,99 +625,112 @@ public static class DownloadManager
 
     public static System.Collections.ObjectModel.ObservableCollection<DownloadHistoryRecord> History { get; } = new();
 
-    public static void SaveHistory()
+    public static bool SaveHistory()
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(HistoryPath)!);
             WriteAtomic(HistoryPath, JsonSerializer.Serialize(History));
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            try { AbLog.E("SaveHistory", ex.ToString()); } catch { }
+            return false;
+        }
     }
 
     public static void LoadHistory()
     {
+        if (_historyLoaded) return;
         try
         {
-            _historyLoaded = true;
-            if (!File.Exists(HistoryPath)) return;
+            var records = File.Exists(HistoryPath)
+                ? JsonSerializer.Deserialize<List<DownloadHistoryRecord>>(ReadAllTextShared(HistoryPath))
+                : null;
             History.Clear();
-            var records = JsonSerializer.Deserialize<List<DownloadHistoryRecord>>(File.ReadAllText(HistoryPath));
             if (records is not null)
                 foreach (var r in records) History.Add(r);
+            _historyLoaded = true;
         }
-        catch { }
+        catch (Exception ex) { try { AbLog.E("LoadHistory", ex.ToString()); } catch { } }
     }
 
     private static bool _historyLoaded;
 
-    /// <summary>添加到下载历史。</summary>
-    public static void AddToHistory(DownloadTask task)
+    /// <summary>完成后归档，先写入历史再从任务和调度队列移除，保留所有下载文件。</summary>
+    public static void ArchiveCompleted(DownloadTask task)
     {
-        // 状态判定依赖状态文字（Status 以「已完成」开头）；这里打日志是为了下次「下完没进历史」
-        // 能直接看出是没走到这里，还是被状态挡掉——此前整条链路的失败都是静默的
-        try
+        if (!Tasks.Contains(task))
         {
-            AbLog.I("AddToHistory", $"file={task.FileName}, status={task.Status}, state={task.State}, dest={task.DestPath}");
+            // 用户提前清除完成任务后，校验回调仍可补全已有历史；不重建用户清掉的历史。
+            if (task.CompletedAt is { } completedAt && History.Any(h =>
+                string.Equals(h.Url, task.Url, StringComparison.Ordinal) &&
+                string.Equals(h.DestPath, task.DestPath, StringComparison.OrdinalIgnoreCase) &&
+                h.CompletedAt == completedAt))
+                TryAddTaskToHistory(task);
+            return;
         }
-        catch { }
-
-        if (task.State != TaskState.Finished)
+        if (!TryAddTaskToHistory(task))
         {
-            // 兜底：任务实际已落盘完成、只是状态文字没归位时，不要丢记录
-            if (File.Exists(task.DestPath) && task.TotalBytes > 0)
-            {
-                var len = new FileInfo(task.DestPath).Length;
-                if (len == task.TotalBytes)
-                {
-                    try { AbLog.W("AddToHistory", $"状态非 Finished 但文件完整（{len}），仍写入历史 file={task.FileName}"); } catch { }
-                }
-                else
-                {
-                    try { AbLog.W("AddToHistory", $"跳过：状态={task.State}, 文件长 {len} != 总长 {task.TotalBytes}"); } catch { }
-                    return;
-                }
-            }
-            else
-            {
-                try { AbLog.W("AddToHistory", $"跳过：状态={task.State}, 文件不存在或无总长"); } catch { }
-                return;
-            }
+            SaveTasks();
+            return;
         }
+        lock (_queueLock) { _pending.Remove(task); _running.Remove(task); }
+        Tasks.Remove(task);
+        SaveTasks();
+        Shake();
+    }
 
-        var record = new DownloadHistoryRecord(
+    private static bool TryAddTaskToHistory(DownloadTask task)
+    {
+        if (!task.CompletedAt.HasValue && task.State != TaskState.Finished &&
+            task.Job?.DownloadItem.Status != DownloadStatus.Completed) return false;
+        task.CompletedAt ??= DateTime.Now;
+        return TrySaveHistoryRecord(new DownloadHistoryRecord(
             task.Url,
             task.FileName,
             task.DestPath,
-            task.TotalBytes,
-            DateTime.Now,
+            Math.Max(0, task.TotalBytes >= 0 ? task.TotalBytes : task.DownloadedBytes),
+            task.CompletedAt.Value,
             string.IsNullOrEmpty(task.FileHash) ? null : task.FileHash,
             task.HashStatus.Contains("通过") ? true :
-            task.HashStatus.Contains("失败") ? false : null);
-
-        History.Insert(0, record);
-        if (History.Count > 100) History.RemoveAt(History.Count - 1);
-        SaveHistory();
+            task.HashStatus.Contains("失败") ? false : null));
     }
 
-    /// <summary>把任务补进历史（幂等）。按「目标路径 + 文件名」去重，重复调用不会产生两条记录。
-    /// 用于启动恢复这类「文件早就下完了，但当时没写历史」的场景。</summary>
-    public static void EnsureHistoryRecord(DownloadTask task)
+    private static bool TrySaveHistoryRecord(DownloadHistoryRecord record)
     {
-        try
+        LoadHistory();
+        if (!_historyLoaded) return false;
+        var existing = History.FirstOrDefault(h =>
+            string.Equals(h.Url, record.Url, StringComparison.Ordinal) &&
+            string.Equals(h.DestPath, record.DestPath, StringComparison.OrdinalIgnoreCase) &&
+            h.CompletedAt == record.CompletedAt);
+        if (existing is null)
         {
-            var dest = task.DestPath;
-            if (string.IsNullOrEmpty(dest) || !File.Exists(dest)) return;
-            // 历史未加载就先去重等于对着空表比较，必然重复 → 先按需加载
-            if (!_historyLoaded) LoadHistory();
-            if (History.Any(h => string.Equals(h.DestPath, dest, StringComparison.OrdinalIgnoreCase))) return;
-            AddToHistory(task);
+            History.Insert(0, record);
         }
-        catch (Exception ex) { try { AbLog.E("EnsureHistoryRecord", ex.ToString()); } catch { } }
+        else
+        {
+            var updated = record with
+            {
+                Hash = record.Hash ?? existing.Hash,
+                HashVerified = record.HashVerified ?? existing.HashVerified
+            };
+            if (updated != existing) History[History.IndexOf(existing)] = updated;
+        }
+        while (History.Count > 100) History.RemoveAt(History.Count - 1);
+        return SaveHistory();
     }
+
+    public static void AddToHistory(DownloadTask task) => TryAddTaskToHistory(task);
+
+    public static void EnsureHistoryRecord(DownloadTask task) => TryAddTaskToHistory(task);
 
     public static void ClearHistory()
     {
+        LoadHistory();
+        if (!_historyLoaded) return;
         History.Clear();
         SaveHistory();
     }
@@ -797,8 +784,8 @@ public static class DownloadManager
         };
         var outBox = new TextBox
         {
-            Header = "保存到（留空 = 默认 下载文件夹\\TaoCat\\）",
-            PlaceholderText = "默认：下载文件夹\\TaoCat\\",
+            Header = "保存到",
+            PlaceholderText = TaoCatPaths.ManagedDownloadsDir(),
             IsReadOnly = true,
             Text = CustomOutDir ?? ""
         };

@@ -8,6 +8,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="36"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -35,9 +36,12 @@
                        TextTrimming="CharacterEllipsis"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             <Button Grid.Column="1" Content="刷新" Click="OnReload"/>
-            <Button Grid.Column="2" Content="浏览器打开" Click="OnOpenExternal"/>
+            <Button Grid.Column="2" Content="浏览器打开" Click="OnOpenExternal"
+                    ToolTipService.ToolTip="外部浏览器没有 root 命令桥，模块配置请在内置窗口查看。"/>
         </Grid>
 
-        <WebView2 x:Name="Web" Grid.Row="2"/>
+        <TextBlock x:Name="BridgeStatus" Grid.Row="2" Margin="10,3,10,6" FontSize="12"
+                   TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        <WebView2 x:Name="Web" Grid.Row="3"/>
     </Grid>
 </Window>

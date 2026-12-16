@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Dispatching;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using RomExtractor.Services;
@@ -15,9 +15,13 @@ public sealed partial class FlashPage : Page
     private CancellationTokenSource? _ctsLineFlash;
     private CancellationTokenSource? _ctsSideload;
     private CancellationTokenSource? _ctsFbUpdate;
-    // 线刷包解压（.tgz/.tar）：与刷机流程互不干扰，独立令牌
+    // 线刷包解压：与刷机流程互不干扰，独立令牌
     private CancellationTokenSource? _ctsTgz;
     private string _tgzDest = "";
+    private XiaomiGptSelection[] _gptSelections = Array.Empty<XiaomiGptSelection>();
+    private readonly List<(string Path, ComboBox Target)> _gptMappingControls = new();
+
+    private static bool IsSupportedGptSelectionCount(int count) => count is 1 or 6;
 
 
     public FlashPage()
@@ -32,6 +36,7 @@ public sealed partial class FlashPage : Page
         var flash = FlashModeBtn.IsChecked == true;
         var fbUpdate = FastbootUpdateBtn.IsChecked == true;
         FlashCard.Visibility = flash ? Visibility.Visible : Visibility.Collapsed;
+        GptRestoreCard.Visibility = flash ? Visibility.Visible : Visibility.Collapsed;
         FastbootUpdateCard.Visibility = fbUpdate ? Visibility.Visible : Visibility.Collapsed;
         SideloadCard.Visibility = (!flash && !fbUpdate) ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -61,6 +66,146 @@ public sealed partial class FlashPage : Page
         {
             FlashDetectBtn.IsEnabled = true;
         }
+    }
+
+    private async void OnRestoreGpt(object sender, RoutedEventArgs e)
+    {
+        if (FlashModeBtn.IsChecked != true) return;
+        if (!IsSupportedGptSelectionCount(_gptSelections.Length))
+        {
+            Logs.Log("warn", "[!] 请选择一个 GPT 文件单独刷写，或选择六个文件完整恢复");
+            return;
+        }
+
+        XiaomiGptRestorePlan plan;
+        try
+        {
+            plan = XiaomiGptRestore.BuildPlan(_gptSelections);
+        }
+        catch (Exception ex)
+        {
+            RestoreGptBtn.IsEnabled = false;
+            GptSourceStatusText.Text = "GPT 文件检查失败，请重新选择并核对文件映射。";
+            Logs.Log("err", $"[-] 无法建立分区表恢复清单：{ErrorText.Describe(ex)}");
+            return;
+        }
+
+        var fb = AndroidTools.ToolPath("fastboot.exe");
+        if (fb is null)
+        {
+            Logs.Log("err", "[-] 未找到内置 fastboot");
+            return;
+        }
+
+        string serial;
+        string deviceProduct;
+        try
+        {
+            var devices = await AndroidTools.RunToolLines(fb, "devices", timeout: TimeSpan.FromSeconds(15));
+            var connected = devices
+                .Where(line => !line.StartsWith("List of devices", StringComparison.OrdinalIgnoreCase))
+                .Select(line => Regex.Match(line, @"^\s*(?<serial>\S+)\s+fastboot\s*$", RegexOptions.IgnoreCase))
+                .Where(match => match.Success)
+                .Select(match => match.Groups["serial"].Value)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (connected.Length != 1)
+                throw new InvalidOperationException(connected.Length == 0
+                    ? "未检测到 fastboot 设备。请让手机进入 fastboot 模式后重试。"
+                    : "检测到多台 fastboot 设备。请只连接目标手机后重试。");
+            serial = connected[0];
+            var productOutput = await AndroidTools.RunToolLines(fb, $"-s {serial} getvar product",
+                timeout: TimeSpan.FromSeconds(15));
+            deviceProduct = XiaomiGptRestore.ReadDeviceProduct(productOutput);
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("err", $"[-] GPT 恢复前检查失败：{ErrorText.Describe(ex)}");
+            return;
+        }
+
+        var imageSummary = string.Join("\n", plan.Images.Select(image =>
+            $"• fastboot flash {image.Target}  {Path.GetFileName(image.Path)}  ({new FileInfo(image.Path).Length / 1024.0:F0} KiB)"));
+        var confirmBox = new TextBox
+        {
+            PlaceholderText = $"输入 {deviceProduct} 确认已核对 GPT 来源机型",
+            MinWidth = 360,
+            MaxLength = 80
+        };
+        var confirmContent = new StackPanel { Spacing = 10 };
+        confirmContent.Children.Add(new TextBlock
+        {
+            Text = $"设备：{serial}\n设备 product：{deviceProduct}\nGPT 文件目录：{Path.GetDirectoryName(plan.Images[0].Path)}\n\n将写入：\n{imageSummary}\n\nGPT 二进制文件本身无法可靠确认适用机型。请确认所选文件来自适配 product={deviceProduct} 的线刷包，并确认映射正确。写入会覆盖对应 GPT 分区表数据，可能使现有分区边界和数据不可访问。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        confirmContent.Children.Add(new TextBlock { Text = "确认已核对 GPT 来源适配此设备后，输入上方 device product：", TextWrapping = TextWrapping.Wrap });
+        confirmContent.Children.Add(confirmBox);
+        var confirm = new ContentDialog
+        {
+            Title = "确认恢复分区表",
+            Content = confirmContent,
+            PrimaryButtonText = "写入 GPT",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+        confirm.Opened += (_, _) => confirmBox.Focus(FocusState.Programmatic);
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+        if (!confirmBox.Text.Trim().Equals(deviceProduct, StringComparison.OrdinalIgnoreCase))
+        {
+            Logs.Log("warn", "[!] product 确认不匹配，未写入分区表");
+            return;
+        }
+
+        RestoreGptBtn.IsEnabled = false;
+        FlashStartBtn.IsEnabled = false;
+        FlashDetectBtn.IsEnabled = false;
+        GptPickImagesBtn.IsEnabled = false;
+        BeginProgress(true);
+        var succeeded = false;
+        var completed = 0;
+        try
+        {
+            Logs.Log("warn", $"[!] 开始写入 {plan.Images.Count} 个 GPT 镜像：设备 {deviceProduct}，文件来自 {Path.GetDirectoryName(plan.Images[0].Path)}");
+            for (var i = 0; i < plan.Images.Count; i++)
+            {
+                var image = plan.Images[i];
+                Logs.Log("info", $"[*]（{i + 1}/{plan.Images.Count}）fastboot flash {image.Target} {Path.GetFileName(image.Path)}");
+                var lines = new List<string>();
+                var exitCode = await AndroidTools.RunToolStreaming(fb,
+                    $"-s {serial} flash {image.Target} \"{image.Path}\"",
+                    line => { LogLine(line); lock (lines) lines.Add(line); },
+                    timeout: TimeSpan.FromMinutes(3));
+                var ok = exitCode == 0
+                    && lines.Any(line => line.Contains("OKAY", StringComparison.OrdinalIgnoreCase))
+                    && !lines.Any(line => line.Contains("FAILED", StringComparison.OrdinalIgnoreCase));
+                if (!ok) throw new IOException($"{Path.GetFileName(image.Path)} 写入 {image.Target} 未确认成功，已停止后续操作；请保留设备在 fastboot 模式并检查日志。");
+                completed++;
+            }
+            succeeded = true;
+            Logs.Log("ok", plan.Images.Count == 1
+                ? $"[+] 已单独写入 {plan.Images[0].Target} 的 GPT 镜像。"
+                : "[+] GPT 分区表完整恢复完成。请继续执行这份固件对应的完整线刷脚本。");
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("err", $"[-] GPT 恢复中止（已完成 {completed}/{plan.Images.Count} 个 LUN）：{ErrorText.Describe(ex)}");
+        }
+        finally
+        {
+            RestoreGptBtn.IsEnabled = IsSupportedGptSelectionCount(_gptSelections.Length);
+            FlashStartBtn.IsEnabled = VariantBox.Items.Count > 0;
+            FlashDetectBtn.IsEnabled = true;
+            GptPickImagesBtn.IsEnabled = true;
+            EndProgress();
+        }
+
+        await ShowFlashResultAsync(succeeded ? (plan.Images.Count == 1 ? "单分区 GPT 写入完成" : "分区表恢复完成") : "GPT 写入未完成",
+            succeeded
+                ? plan.Images.Count == 1
+                    ? $"已按映射写入 {plan.Images[0].Target}。其他分区未改动。请确保后续操作与此镜像来源及机型匹配。"
+                    : "GPT 已按所选镜像写入。请继续刷入这些镜像对应的完整线刷脚本。"
+                : $"GPT 恢复未完整完成（已完成 {completed}/{plan.Images.Count} 个 LUN）。请查看日志；不要断开 USB 或尝试刷入其他机型的固件。");
     }
 
     private async void OnDetectAdb(object sender, RoutedEventArgs e)
@@ -109,17 +254,126 @@ public sealed partial class FlashPage : Page
         }
     }
 
-    // ═══ 线刷包解压（.tgz / .tar）═══
+    private async void OnPickGptImages(object sender, RoutedEventArgs e)
+    {
+        var window = App.MainWindowInstance;
+        if (window is null) return;
+        var files = await PickerHelper.NewFilePicker(window, "选择 1 个单独刷写，或选择 6 个完整恢复的 GPT 文件", new[] { ".bin" }).PickMultipleFilesAsync();
+        if (files.Count == 0) return;
+
+        ResetGptMappingRows();
+        GptImagesBox.Text = string.Join("、", files.Select(file => file.Name));
+        if (!IsSupportedGptSelectionCount(files.Count))
+        {
+            Logs.Log("warn", $"[!] 请选择一个文件单独刷写，或选择六个文件完整恢复；当前选择了 {files.Count} 个");
+            GptSourceStatusText.Text = $"当前选择 {files.Count} 个文件。请选择 1 个单独刷写，或选择 6 个文件完整恢复。";
+            return;
+        }
+
+        try
+        {
+            var paths = files.Select(file => Path.GetFullPath(file.Path)).ToArray();
+            if (paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length)
+                throw new InvalidDataException("同一个文件被重复选择。");
+            var folder = Path.GetDirectoryName(paths[0]);
+            if (paths.Any(path => !Path.GetDirectoryName(path)!.Equals(folder, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("所选 GPT 文件必须来自同一个文件夹，避免混用不同线刷包。");
+
+            GptMappingsRowsPanel.Children.Add(new TextBlock
+            {
+                Text = paths.Length == 1
+                    ? "为这个文件指定目标分区。标准 gpt_bothN.bin 会自动填入 N；其他文件名请按来源映射手动选择。"
+                    : "逐个指定文件对应的目标分区。标准 gpt_bothN.bin 会自动填入 N；其他文件名请按来源映射手动选择。",
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 11
+            });
+
+            foreach (var path in paths)
+            {
+                var combo = new ComboBox { Width = 160, HorizontalAlignment = HorizontalAlignment.Right };
+                combo.Items.Add(new ComboBoxItem { Content = "选择目标…", Tag = -1 });
+                foreach (var lun in Enumerable.Range(0, 6))
+                    combo.Items.Add(new ComboBoxItem { Content = $"partition:{lun}", Tag = lun });
+
+                var match = Regex.Match(Path.GetFileName(path), @"^gpt_both(?<lun>[0-5])\.bin$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                combo.SelectedIndex = match.Success ? int.Parse(match.Groups["lun"].Value) + 1 : 0;
+                combo.SelectionChanged += OnGptMappingChanged;
+
+                var row = new Grid { ColumnSpacing = 12 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var name = new TextBlock
+                {
+                    Text = Path.GetFileName(path),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(name, 0);
+                Grid.SetColumn(combo, 1);
+                row.Children.Add(name);
+                row.Children.Add(combo);
+                GptMappingsRowsPanel.Children.Add(row);
+                _gptMappingControls.Add((path, combo));
+            }
+
+            GptMappingsPanel.Visibility = Visibility.Visible;
+            GptSourceStatusText.Text = "请依据对应固件包的可信说明映射；不要根据文件选择顺序猜测。刷写前仍需核实文件来源机型。";
+            RefreshGptMappingPlan();
+        }
+        catch (Exception ex)
+        {
+            ResetGptMappingRows();
+            GptSourceStatusText.Text = "GPT 文件检查失败；请选择同一文件夹中的 1 个或 6 个 .bin 文件，并核对映射。";
+            Logs.Log("err", $"[-] GPT 镜像选择无效：{ErrorText.Describe(ex)}");
+        }
+    }
+
+    private void OnGptMappingChanged(object sender, SelectionChangedEventArgs e) => RefreshGptMappingPlan();
+
+    private void ResetGptMappingRows()
+    {
+        _gptSelections = Array.Empty<XiaomiGptSelection>();
+        RestoreGptBtn.IsEnabled = false;
+        _gptMappingControls.Clear();
+        GptMappingsRowsPanel.Children.Clear();
+        GptMappingsPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void RefreshGptMappingPlan()
+    {
+        RestoreGptBtn.IsEnabled = false;
+        _gptSelections = Array.Empty<XiaomiGptSelection>();
+        try
+        {
+            var selections = _gptMappingControls.Select(row => new XiaomiGptSelection(
+                row.Path,
+                (row.Target.SelectedItem as ComboBoxItem)?.Tag is int lun ? lun : -1));
+            var plan = XiaomiGptRestore.BuildPlan(selections);
+            _gptSelections = plan.Images.Select(image => new XiaomiGptSelection(image.Path, image.Lun)).ToArray();
+            GptImagesBox.Text = string.Join("；", plan.Images.Select(image =>
+                $"{image.Target} ← {Path.GetFileName(image.Path)}"));
+            GptSourceStatusText.Text = plan.Images.Count == 1
+                ? $"映射有效：1 个文件 → {plan.Images[0].Target}。刷写前仍需核实文件来源机型。"
+                : "映射有效：六个文件对应 partition:0–5。刷写前仍需核实文件来源机型。";
+            RestoreGptBtn.IsEnabled = true;
+        }
+        catch (Exception ex)
+        {
+            GptSourceStatusText.Text = $"映射尚未完成或无效：{ErrorText.Describe(ex)}";
+        }
+    }
+
+    // ═══ 线刷包解压 ═══
 
     private async void OnPickTgz(object sender, RoutedEventArgs e)
     {
         var window = App.MainWindowInstance;
         if (window is null) return;
-        var file = await PickerHelper.NewFilePicker(window, "选择线刷压缩包", new[] { ".tgz", ".gz", ".tar" }).PickSingleFileAsync();
+        var file = await PickerHelper.NewFilePicker(window, "选择线刷压缩包", new[] { ".tgz", ".gz", ".tar", ".zip", ".7z", ".rar" }).PickSingleFileAsync();
         if (file is null) return;
         if (!ArchiveExtractor.IsSupported(file.Path))
         {
-            Logs.Log("warn", "[!] 不支持的压缩包格式（仅 .tgz / .tar.gz / .tar）");
+            Logs.Log("warn", "[!] 不支持的压缩包格式（支持 .tgz / .tar.gz / .tar / .zip / .7z / .rar）");
             return;
         }
         TgzBox.Text = file.Path;
@@ -139,16 +393,52 @@ public sealed partial class FlashPage : Page
         TgzDestBox.Text = _tgzDest;
     }
 
+    private async Task<string?> RequestArchivePasswordAsync(string archivePath, bool retry)
+    {
+        var passwordBox = new PasswordBox
+        {
+            PlaceholderText = "压缩包密码",
+            MinWidth = 280
+        };
+        var content = new StackPanel { Spacing = 10 };
+        content.Children.Add(new TextBlock
+        {
+            Text = Path.GetFileName(archivePath),
+            TextWrapping = TextWrapping.Wrap
+        });
+        content.Children.Add(new TextBlock
+        {
+            Text = retry ? "密码未能解开此压缩包，请重新输入。" : "此压缩包已加密，请输入解压密码。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        content.Children.Add(passwordBox);
+        var dialog = new ContentDialog
+        {
+            Title = retry ? "重新输入解压密码" : "压缩包需要密码",
+            Content = content,
+            PrimaryButtonText = "解压",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+        dialog.Opened += (_, _) => passwordBox.Focus(FocusState.Programmatic);
+        var result = await dialog.ShowAsync();
+        var password = result == ContentDialogResult.Primary ? passwordBox.Password : null;
+        passwordBox.Password = "";
+        return password;
+    }
+
     private async void OnStartExtract(object sender, RoutedEventArgs e)
     {
         var archive = TgzBox.Text.Trim();
+        var destination = _tgzDest;
         if (archive.Length == 0 || !File.Exists(archive)) { Logs.Log("err", "[-] 请先选择压缩包"); return; }
-        if (_tgzDest.Length == 0) { Logs.Log("err", "[-] 请先选择解压目录"); return; }
+        if (destination.Length == 0) { Logs.Log("err", "[-] 请先选择解压目录"); return; }
 
         // 磁盘空间预检：线刷包解出后体积约为压缩包的 2 倍上下（镜像占比越高越接近 2 倍）。
         // 解到 90% 盘满比一开始拒绝难受得多——低于 1.2 倍直接拒绝，低于 2.5 倍警告但放行
         var archiveSize = new FileInfo(archive).Length;
-        var destDrive = Path.GetPathRoot(Path.GetFullPath(_tgzDest));
+        var destDrive = Path.GetPathRoot(Path.GetFullPath(destination));
         if (destDrive is not null)
         {
             try
@@ -170,12 +460,12 @@ public sealed partial class FlashPage : Page
         }
 
         // 目标目录已有内容 → 明确确认（覆盖同名文件）
-        if (Directory.Exists(_tgzDest) && Directory.EnumerateFileSystemEntries(_tgzDest).Any())
+        if (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any())
         {
             var dlg = new ContentDialog
             {
                 Title = "解压目录已有内容",
-                Content = $"{_tgzDest}\n\n同名文件将被覆盖，是否继续？",
+                Content = $"{destination}\n\n同名文件将被覆盖，是否继续？",
                 PrimaryButtonText = "覆盖解压",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close,
@@ -190,35 +480,55 @@ public sealed partial class FlashPage : Page
         var ct = _ctsTgz!.Token;
 
         TgzStartBtn.IsEnabled = false;
+        TgzPickBtn.IsEnabled = false;
+        TgzDestPickBtn.IsEnabled = false;
         TgzCancelBtn.Visibility = Visibility.Visible;
         TgzOpenBtn.Visibility = Visibility.Collapsed;
         TgzProgressRow.Visibility = Visibility.Visible;
         TgzProgress.Value = 0;
 
         var sizeGb = new FileInfo(archive).Length / (1024.0 * 1024.0 * 1024.0);
-        Logs.Log("info", $"[*] 解压线刷包：{Path.GetFileName(archive)}（{sizeGb:F2} GB）→ {_tgzDest}");
-        try { EncryptedLogger.Log("INFO", "线刷包解压", $"archive={archive}, dest={_tgzDest}"); } catch { }
+        Logs.Log("info", $"[*] 解压线刷包：{Path.GetFileName(archive)}（{sizeGb:F2} GB）→ {destination}");
+        try { EncryptedLogger.Log("INFO", "线刷包解压", $"archive={archive}, dest={destination}"); } catch { }
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await ArchiveExtractor.ExtractAsync(archive, _tgzDest,
-                p => _queue.TryEnqueue(() =>
+            string? password = null;
+            while (true)
+            {
+                try
                 {
-                    TgzProgress.Value = p.Percent;
-                    var eta = TimeSpan.FromSeconds(p.EtaSeconds).ToString("mm\\:ss");
-                    TgzProgressText.Text =
-                        $"{p.Percent,5:F1}% · 已出 {p.WrittenBytes / 1073741824.0:F2} GB · {p.SpeedMBps:F0} MB/s · 剩 {eta} · {p.CurrentFile}";
-                }),
-                msg => Logs.Log("warn", msg),
-                ct);
+                    await ArchiveExtractor.ExtractFlashPackageWithPasswordAsync(archive, destination, password,
+                        p => _queue.TryEnqueue(() =>
+                        {
+                            TgzProgress.Value = p.Percent;
+                            var eta = TimeSpan.FromSeconds(p.EtaSeconds).ToString("mm\\:ss");
+                            TgzProgressText.Text =
+                                $"{p.Percent,5:F1}% · 已出 {p.WrittenBytes / 1073741824.0:F2} GB · {p.SpeedMBps:F0} MB/s · 剩 {eta} · {p.CurrentFile}";
+                        }),
+                        msg => Logs.Log("warn", msg),
+                        ct);
+                    break;
+                }
+                catch (ArchivePasswordException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var enteredPassword = await RequestArchivePasswordAsync(archive, password is not null);
+                    if (enteredPassword is null) throw new OperationCanceledException("已取消输入解压密码", ct);
+                    password = enteredPassword;
+                    TgzProgress.Value = 0;
+                    TgzProgressText.Text = "正在使用密码重新解压…";
+                }
+            }
+            password = null;
 
             sw.Stop();
-            Logs.Log("ok", $"[+] 解压完成：{sw.Elapsed.TotalSeconds:F1} 秒 → {_tgzDest}");
+            Logs.Log("ok", $"[+] 解压完成：{sw.Elapsed.TotalSeconds:F1} 秒 → {destination}");
             try { EncryptedLogger.Log("INFO", "线刷包解压", "result=done"); } catch { }
 
-            // 自动寻找 flash_all*.bat 填入线刷脚本（flash_all.bat 优先；lock 变体排最后——回锁脚本需主动确认）
-            var bats = SafeFindBats(_tgzDest);
+            // 自动寻找 flash_all*.bat，按内容检查结果排序后填入；执行前仍重新检查并确认。
+            var bats = SafeFindBats(destination);
             if (bats.Count > 0)
             {
                 var prefer = bats[0];
@@ -247,22 +557,22 @@ public sealed partial class FlashPage : Page
         {
             TgzCancelBtn.Visibility = Visibility.Collapsed;
             TgzStartBtn.IsEnabled = true;
+            TgzPickBtn.IsEnabled = true;
+            TgzDestPickBtn.IsEnabled = true;
         }
     }
 
-    /// <summary>在解压结果里找线刷脚本：flash_all.bat 最优先，lock 变体最后（回锁需主动选）。</summary>
+    /// <summary>按脚本内容排列解压结果，优先展示未检出清数据和回锁指令的脚本。</summary>
     private static List<string> SafeFindBats(string dir)
     {
         try
         {
             return Directory.EnumerateFiles(dir, "flash_all*.bat", SearchOption.AllDirectories)
-                .OrderBy(b =>
-                {
-                    var n = Path.GetFileName(b);
-                    if (n.Equals("flash_all.bat", StringComparison.OrdinalIgnoreCase)) return 0;
-                    if (n.IndexOf("lock", StringComparison.OrdinalIgnoreCase) >= 0) return 2;
-                    return 1;
-                })
+                .Select(path => new { Path = path, Analysis = FlashScriptAnalyzer.AnalyzeToolInvocation(path) })
+                .OrderBy(item => item.Analysis.HasRelock ? 3 :
+                    !item.Analysis.IsComplete ? 2 : item.Analysis.HasDataWipe ? 1 : 0)
+                .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(item => item.Path)
                 .ToList();
         }
         catch { return new List<string>(); }
@@ -283,44 +593,33 @@ public sealed partial class FlashPage : Page
     }
 
     /// <summary>检查线刷脚本是否包含回锁或格式化 data 等风险指令。返回 true=可继续，false=用户取消选择。</summary>
-    private async Task<bool> CheckScriptRisksAsync(string batPath)
+    private async Task<bool> CheckScriptRisksAsync(string batPath, FlashScriptAnalysis? analysis = null)
     {
         try
         {
-            var bytes = File.ReadAllBytes(batPath);
-            // 用 Latin-1 按字节解码，保证 ASCII 指令（oem lock / format ...）能被匹配，
-            // 不受 GBK/UTF-8 中文注释乱码影响
-            var text = System.Text.Encoding.Latin1.GetString(bytes);
+            analysis ??= FlashScriptAnalyzer.AnalyzeToolInvocation(batPath);
             var fileName = Path.GetFileName(batPath);
             var risks = new List<string>();
-
-            // 1) 回锁检测：oem lock 指令 或 文件名含 lock（如 flash_all_lock.bat / flash_all_except_storage_lock.bat）
-            var hasLockCmd = System.Text.RegularExpressions.Regex.IsMatch(text, @"oem\s+lock", RegexOptions.IgnoreCase);
-            var hasLockName = fileName.IndexOf("lock", StringComparison.OrdinalIgnoreCase) >= 0;
-            if (hasLockCmd || hasLockName)
-                risks.Add($"脚本包含「回锁」操作{(hasLockName ? $"（文件名 {fileName} 含 lock）" : "（fastboot oem lock）")}，刷完后 bootloader 会被重新锁定");
-
-            // 2) 格式化 data 检测：format:ext4:userdata / format userdata / erase userdata
-            var hasFormatData = System.Text.RegularExpressions.Regex.IsMatch(text,
-                @"(?:fastboot\s+)?(?:format\s+[a-z0-9:]*userdata|format\s+userdata|format:ext4:userdata|erase\s+userdata)",
-                RegexOptions.IgnoreCase);
-            if (hasFormatData)
-                risks.Add("脚本包含「格式化 data」操作，会清空手机全部用户数据（应用、照片、文件等）");
-
-            // 3) 直接刷入数据分区检测：flash userdata / metadata / metadata_fixup 等同样会清空或破坏用户数据
-            var hasFlashDataPartition = System.Text.RegularExpressions.Regex.IsMatch(text,
-                @"(?:fastboot\s+)?flash\s+(?:userdata|metadata(?:_fixup)?)\b",
-                RegexOptions.IgnoreCase);
-            if (hasFlashDataPartition)
-                risks.Add("脚本包含「直接刷入数据分区」（flash userdata / metadata 等），会清空用户数据或初始化手机存储");
+            if (analysis.HasRelock)
+                risks.Add("包含 Bootloader 回锁指令：执行后会重新锁定设备，请确认全部分区均为本机适配的官方原版");
+            if (analysis.HasDataWipe)
+                risks.Add("包含可能清空或破坏用户数据的指令：涉及擦除、格式化、刷入数据分区或解锁等操作");
+            if (!analysis.IsComplete)
+                risks.Add("部分脚本内容无法确认，不能保证保留数据或不回锁");
 
             if (risks.Count == 0) return true;
 
-            Logs.Log("warn", $"[!] {fileName} 检出 {risks.Count} 项风险：{string.Join("；", risks)}");
+            var evidence = analysis.Evidence.Count > 0
+                ? "\n\n指令依据：\n" + string.Join("\n", analysis.Evidence.Take(8)) : "";
+            var uncertain = analysis.Uncertainties.Count > 0
+                ? "\n\n未确认内容：\n" + string.Join("\n", analysis.Uncertainties.Take(5)) : "";
+            Logs.Log("warn", $"[!] {fileName}：{analysis.Description}；{string.Join("；", risks)}");
+            foreach (var item in analysis.Evidence) Logs.Log("warn", $"[!] {item}");
+            foreach (var item in analysis.Uncertainties) Logs.Log("warn", $"[?] {item}");
             var dlg = new ContentDialog
             {
                 Title = "脚本风险提醒",
-                Content = $"{fileName} 检出以下高风险操作：\n\n• {string.Join("\n• ", risks)}\n\n请确认你确实需要执行这些操作，是否继续使用该脚本？",
+                Content = $"{fileName}\n{analysis.Description}\n\n• {string.Join("\n• ", risks)}{evidence}{uncertain}\n\n条件分支中的指令也会列入提醒，实际是否执行取决于脚本运行情况。是否继续使用该脚本？",
                 PrimaryButtonText = "继续使用",
                 CloseButtonText = "取消选择",
                 DefaultButton = ContentDialogButton.Close,
@@ -365,7 +664,6 @@ public sealed partial class FlashPage : Page
         FlashStartBtn.IsEnabled = false;
         var src = SrcBox.Text.Trim();
         if (src.Length == 0) return;
-        Logs.Clear();
         Logs.Log("info", "[*] 读取线刷包脚本…");
         try
         {
@@ -407,7 +705,19 @@ public sealed partial class FlashPage : Page
     private void OnVariantChanged(object sender, SelectionChangedEventArgs e)
     {
         if (VariantBox.SelectedItem is ComboBoxItem vi && vi.Tag is string variant)
-            Logs.Log("info", $"[*] 刷入方式: {variant}");
+        {
+            var src = SrcBox.Text.Trim();
+            if (!src.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                SrcBox.Text = FastbootFlasher.ResolveScriptPath(src, variant);
+                vi.Content = $"{variant}（{FastbootFlasher.DescribeVariant(SrcBox.Text)}）";
+            }
+            // 旧解析清单属于上一个脚本，切换后必须重新分析。
+            _flashSel.Clear();
+            FlashPartList.Children.Clear();
+            FlashPartPanel.Visibility = Visibility.Collapsed;
+            Logs.Log("info", $"[*] 刷入方式: {vi.Content}");
+        }
     }
 
     private void LogLine(string line)
@@ -453,6 +763,7 @@ public sealed partial class FlashPage : Page
         var v = s.PartPercent >= 0 ? s.PartPercent : s.Percent;
         if (v < 0)
         {
+            ProgressBar.IsIndeterminate = true;
             // 分区/全局总量还没扫出来（或首段未标定）：维持不确定态，只换文字
             ProgressText.Text = s.Phase == "执行中" ? "刷机中…" : s.Phase;
             return;
@@ -481,13 +792,39 @@ public sealed partial class FlashPage : Page
             return;
         }
 
-        // 先确认手机确实在 fastboot 模式
-        var fb = AndroidTools.ToolPath("fastboot.exe");
-        if (fb is null) { Logs.Log("err", "[-] 未找到 fastboot"); return; }
-        // 防重入：禁用必须落在第一个 await 之前，否则探测/确认框窗口期内双击会并发跑两个刷写进程
-        // （中途中断在写的 fastboot 有变砖风险）
+        // 防重入，同时在读取风险提示前固定最终选中的脚本。
         FlashStartBtn.IsEnabled = false;
         FlashDetectBtn.IsEnabled = false;
+        FlashScriptAnalysis scriptAnalysis;
+        try
+        {
+            src = FastbootFlasher.ResolveScriptPath(src, variant);
+            scriptAnalysis = FlashScriptAnalyzer.AnalyzeToolInvocation(src);
+            vi.Content = $"{variant}（{scriptAnalysis.Description}）";
+            if (!await CheckScriptRisksAsync(src, scriptAnalysis))
+            {
+                FlashStartBtn.IsEnabled = true;
+                FlashDetectBtn.IsEnabled = true;
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("err", $"[-] 无法选择线刷脚本：{ex.Message}");
+            FlashStartBtn.IsEnabled = true;
+            FlashDetectBtn.IsEnabled = true;
+            return;
+        }
+
+        // 先确认手机确实在 fastboot 模式
+        var fb = AndroidTools.ToolPath("fastboot.exe");
+        if (fb is null)
+        {
+            Logs.Log("err", "[-] 未找到 fastboot");
+            FlashStartBtn.IsEnabled = true;
+            FlashDetectBtn.IsEnabled = true;
+            return;
+        }
         Logs.Log("info", "[*] 检测 fastboot 设备…");
         var fLines = await AndroidTools.RunToolLines(fb, "devices", timeout: TimeSpan.FromSeconds(15));
         if (!fLines.Any(l => l.Contains("fastboot", StringComparison.OrdinalIgnoreCase) && !l.StartsWith("List", StringComparison.OrdinalIgnoreCase)))
@@ -503,7 +840,7 @@ public sealed partial class FlashPage : Page
         var dlg = new ContentDialog
         {
             Title = "确认线刷",
-            Content = $"将执行线刷：{Path.GetFileName(src)}（{variant}）\n\n会按官方顺序刷入全部分区（含 bootloader/modem 等），是否清除数据以脚本为准。\n刷机途中切勿断开 USB！",
+            Content = $"将执行线刷：{Path.GetFileName(src)}\n脚本内容检查：{scriptAnalysis.Description}\n\n将按脚本顺序执行指令，条件分支及设备端行为以实际执行为准。\n刷机途中切勿断开 USB！",
             PrimaryButtonText = "开始线刷",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
@@ -532,6 +869,8 @@ public sealed partial class FlashPage : Page
         progress.Updated += s => _queue.TryEnqueue(() => ApplyProgress(s));
 
         var flashLines = new List<string>();
+        var resultTitle = "线刷未成功";
+        var resultMessage = "脚本未能成功执行完毕，请查看下方日志确认失败原因。";
         try
         {
             var ok = await FastbootFlasher.FlashAsync(src, variant, msg =>
@@ -548,22 +887,53 @@ public sealed partial class FlashPage : Page
             try { EncryptedLogger.LogCommand($"flash_{variant} ({Path.GetFileName(src)})", string.Join("\n", flashLines), ok ? 0 : 1, TimeSpan.Zero); } catch { }
             Logs.Log(ok ? "ok" : "err", ok ? "[+] 线刷完成！" : "[-] 线刷未成功（见日志）");
             try { EncryptedLogger.Log(ok ? "INFO" : "ERROR", "线刷结果", $"ok={ok}, variant={variant}"); } catch { }
+            resultTitle = ok ? "线刷完成" : "线刷未成功";
+            resultMessage = ok
+                ? $"线刷脚本 {Path.GetFileName(src)} 已执行完成。\n\n如设备正在启动，请耐心等待首次开机。"
+                : $"线刷脚本 {Path.GetFileName(src)} 未能成功执行完毕。\n\n请查看下方日志确认失败原因。";
         }
         catch (OperationCanceledException)
         {
             Logs.Log("warn", "[!] 已取消");
             try { EncryptedLogger.Log("WARN", "线刷结果", "用户取消"); } catch { }
+            resultTitle = "线刷已取消";
+            resultMessage = "线刷已取消，部分分区可能已写入。\n\n请查看下方日志确认执行到哪一步。";
         }
         catch (Exception ex)
         {
             Logs.Log("err", $"[-] {ex.Message}");
             try { EncryptedLogger.Log("ERROR", "线刷", ex.ToString()); } catch { }
+            resultMessage = $"线刷过程中发生异常：{ErrorText.Describe(ex)}\n\n请查看下方日志确认执行结果。";
         }
         finally
         {
             FlashStartBtn.IsEnabled = VariantBox.Items.Count > 0;
             FlashDetectBtn.IsEnabled = true;
             EndProgress();
+        }
+        await ShowFlashResultAsync(resultTitle, resultMessage);
+    }
+
+    private async Task ShowFlashResultAsync(string title, string message)
+    {
+        try
+        {
+            var root = XamlRoot ?? App.MainWindowInstance?.Content?.XamlRoot;
+            if (root is null) return;
+            var resultDialog = new ContentDialog
+            {
+                Title = title,
+                Content = message,
+                CloseButtonText = "知道了",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = root
+            };
+            await resultDialog.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("warn", $"[!] 无法显示线刷结果提示：{ex.Message}");
+            try { EncryptedLogger.Log("WARN", "线刷结果弹窗", ex.ToString()); } catch { }
         }
     }
 
@@ -829,7 +1199,8 @@ public sealed partial class FlashPage : Page
                                 return;
                             }
                             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-                                "explorer.exe", $"/select,\"{en.ImagePath}\"") { UseShellExecute = true });
+                                "explorer.exe", $"/select,\"{en.ImagePath}\"")
+                            { UseShellExecute = true });
                         }
                         catch { }
                     };
@@ -1025,6 +1396,8 @@ public sealed partial class FlashPage : Page
         BeginProgress(true);
         var done = 0;
         var aborted = false;
+        string? resultTitle = null;
+        string? resultMessage = null;
         try
         {
             foreach (var en in sel)
@@ -1036,118 +1409,124 @@ public sealed partial class FlashPage : Page
                 switch (en.Kind)
                 {
                     case ScriptKind.Flash:
-                    {
-                        // 逐分区进度：总量=镜像文件大小，分母精确（「某分区刷写了多少」同款引擎）
-                        var p = new FastbootProgress();
-                        p.SetKnownTotal(en.Size);
-                        p.BeginFile(en.Partition, en.Size);
-                        p.Updated += s => _queue.TryEnqueue(() => ApplyProgress(s));
-                        var flags = en.Flags.Length > 0 ? en.Flags + " " : "";
-                        var lines = new List<string>();
-                        await AndroidTools.RunToolStreaming(fb,
-                            $"-s {serial} {flags}flash {en.Partition} \"{en.ImagePath}\"",
-                            l => { LogLine(l); lines.Add(l); });
-                        ok = lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase))
-                          && !lines.Any(l => l.Contains("FAILED", StringComparison.OrdinalIgnoreCase)
-                                          || l.Contains("error", StringComparison.OrdinalIgnoreCase));
-                        break;
-                    }
-                    case ScriptKind.Erase:
-                    {
-                        var lines = await AndroidTools.RunToolLines(fb, $"-s {serial} erase {en.Partition}",
-                            ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(120));
-                        ok = lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase))
-                          && !lines.Any(l => l.Contains("FAILED", StringComparison.OrdinalIgnoreCase));
-                        break;
-                    }
-                    case ScriptKind.Reboot when en.Partition == "bootloader":
-                    {
-                        await AndroidTools.RunToolLines(fb, "reboot-bootloader", ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(20));
-                        // 等设备以 fastboot 重新枚举（最多 60 秒），后面的指令才有目标
-                        for (var w = 0; w < 60; w++)
                         {
-                            await Task.Delay(1000, CancellationToken.None);
-                            var devs = await AndroidTools.RunToolLines(fb, "devices", ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(10), logCmd: false);
-                            if (devs.Any(l => l.Contains('\t') && !l.StartsWith("List", StringComparison.OrdinalIgnoreCase))) break;
+                            // 逐分区进度：总量=镜像文件大小，分母精确（「某分区刷写了多少」同款引擎）
+                            var p = new FastbootProgress();
+                            p.Updated += s => _queue.TryEnqueue(() => ApplyProgress(s));
+                            p.SetKnownTotal(en.Size);
+                            p.BeginFile(en.Partition, en.Size);
+                            var flags = en.Flags.Length > 0 ? en.Flags + " " : "";
+                            var lines = new List<string>();
+                            try
+                            {
+                                var exitCode = await AndroidTools.RunToolStreaming(fb,
+                                    $"-s {serial} {flags}flash {en.Partition} \"{en.ImagePath}\"",
+                                    l => { LogLine(l); lock (lines) lines.Add(l); p.OnLine(l); });
+                                ok = exitCode == 0 && !p.Current.Failed
+                                  && lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase));
+                                p.End(ok);
+                            }
+                            catch { p.End(false); throw; }
+                            break;
                         }
-                        var again = await AndroidTools.RunToolLines(fb, "devices", ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(10), logCmd: false);
-                        ok = again.Any(l => l.Contains('\t') && !l.StartsWith("List", StringComparison.OrdinalIgnoreCase));
-                        if (!ok) Logs.Log("err", "[-] 重启后 60 秒内未等回 fastboot 设备");
-                        break;
-                    }
+                    case ScriptKind.Erase:
+                        {
+                            var lines = await AndroidTools.RunToolLines(fb, $"-s {serial} erase {en.Partition}",
+                                ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(120));
+                            ok = lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase))
+                              && !lines.Any(l => l.Contains("FAILED", StringComparison.OrdinalIgnoreCase));
+                            break;
+                        }
+                    case ScriptKind.Reboot when en.Partition == "bootloader":
+                        {
+                            await AndroidTools.RunToolLines(fb, "reboot-bootloader", ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(20));
+                            // 等设备以 fastboot 重新枚举（最多 60 秒），后面的指令才有目标
+                            for (var w = 0; w < 60; w++)
+                            {
+                                await Task.Delay(1000, CancellationToken.None);
+                                var devs = await AndroidTools.RunToolLines(fb, "devices", ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(10), logCmd: false);
+                                if (devs.Any(l => l.Contains('\t') && !l.StartsWith("List", StringComparison.OrdinalIgnoreCase))) break;
+                            }
+                            var again = await AndroidTools.RunToolLines(fb, "devices", ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(10), logCmd: false);
+                            ok = again.Any(l => l.Contains('\t') && !l.StartsWith("List", StringComparison.OrdinalIgnoreCase));
+                            if (!ok) Logs.Log("err", "[-] 重启后 60 秒内未等回 fastboot 设备");
+                            break;
+                        }
                     case ScriptKind.Reboot:
                         // 最后一步的重启系统：输出无 OKAY 也不算失败
                         await AndroidTools.RunToolLines(fb, "reboot", ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(20));
                         break;
                     case ScriptKind.SetActive:
-                    {
-                        var lines = await AndroidTools.RunToolLines(fb, $"-s {serial} set_active {en.Partition}",
-                            ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(60));
-                        ok = lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase))
-                          && !lines.Any(l => l.Contains("FAILED", StringComparison.OrdinalIgnoreCase));
-                        break;
-                    }
-                    default: // Oem
-                    {
-                        var raw = en.Partition;
-                        var isUnlock = raw.Contains("unlock", StringComparison.OrdinalIgnoreCase);
-                        var isLock = !isUnlock && raw.Contains("lock", StringComparison.OrdinalIgnoreCase);
-                        if (isUnlock || isLock)
                         {
-                            // 执行到回锁/解锁指令跟前再弹一次：开头提醒过"建议用 bat"，这里给最后一道闸
-                            var kind = isUnlock ? "解锁" : "回锁";
-                            var lockWarn = isUnlock
-                                ? "解锁会清除设备全部数据，且设备安全性降低。"
-                                : "回锁前请确认设备各分区均为官方原版（含 vbmeta）：锁定失败或状态不符可能直接变砖，锁定后将无法引导第三方系统。";
-                            var lockDlg = new ContentDialog
-                            {
-                                Title = $"即将执行{kind}指令",
-                                Content = $"即将执行: fastboot {raw}\n\n{lockWarn}\n\n确认执行吗？",
-                                PrimaryButtonText = "确认执行",
-                                SecondaryButtonText = "跳过此项",
-                                CloseButtonText = "中止后续",
-                                DefaultButton = ContentDialogButton.Close,
-                                XamlRoot = XamlRoot
-                            };
-                            var lr = await lockDlg.ShowAsync();
-                            if (lr == ContentDialogResult.None)
-                            {
-                                aborted = true;
-                                Logs.Log("warn", "[!] 已在锁定/解锁指令处中止：后续指令不再执行");
-                                ok = true;
-                                break;
-                            }
-                            if (lr == ContentDialogResult.Secondary)
-                            {
-                                Logs.Log("warn", $"[!] 已跳过: {raw}");
-                                skipItem = true;
-                                ok = true;
-                                break;
-                            }
-                            Logs.Log("warn", $"[!] 用户确认执行{kind}: {raw}");
+                            var lines = await AndroidTools.RunToolLines(fb, $"-s {serial} set_active {en.Partition}",
+                                ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(60));
+                            ok = lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase))
+                              && !lines.Any(l => l.Contains("FAILED", StringComparison.OrdinalIgnoreCase));
+                            break;
                         }
-                        var lines = await AndroidTools.RunToolLines(fb, $"-s {serial} {raw}",
-                            ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(60));
-                        ok = lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase))
-                          && !lines.Any(l => l.Contains("FAILED", StringComparison.OrdinalIgnoreCase));
-                        break;
-                    }
+                    default: // Oem
+                        {
+                            var raw = en.Partition;
+                            var isUnlock = raw.Contains("unlock", StringComparison.OrdinalIgnoreCase);
+                            var isLock = !isUnlock && raw.Contains("lock", StringComparison.OrdinalIgnoreCase);
+                            if (isUnlock || isLock)
+                            {
+                                // 执行到回锁/解锁指令跟前再弹一次：开头提醒过"建议用 bat"，这里给最后一道闸
+                                var kind = isUnlock ? "解锁" : "回锁";
+                                var lockWarn = isUnlock
+                                    ? "解锁会清除设备全部数据，且设备安全性降低。"
+                                    : "回锁前请确认设备各分区均为官方原版（含 vbmeta）：锁定失败或状态不符可能直接变砖，锁定后将无法引导第三方系统。";
+                                var lockDlg = new ContentDialog
+                                {
+                                    Title = $"即将执行{kind}指令",
+                                    Content = $"即将执行: fastboot {raw}\n\n{lockWarn}\n\n确认执行吗？",
+                                    PrimaryButtonText = "确认执行",
+                                    SecondaryButtonText = "跳过此项",
+                                    CloseButtonText = "中止后续",
+                                    DefaultButton = ContentDialogButton.Close,
+                                    XamlRoot = XamlRoot
+                                };
+                                var lr = await lockDlg.ShowAsync();
+                                if (lr == ContentDialogResult.None)
+                                {
+                                    aborted = true;
+                                    Logs.Log("warn", "[!] 已在锁定/解锁指令处中止：后续指令不再执行");
+                                    resultTitle = "执行已中止";
+                                    resultMessage = $"已执行 {done}/{sel.Count} 项指令，后续指令未执行。\n\n请查看下方日志确认已完成的操作。";
+                                    ok = true;
+                                    break;
+                                }
+                                if (lr == ContentDialogResult.Secondary)
+                                {
+                                    Logs.Log("warn", $"[!] 已跳过: {raw}");
+                                    skipItem = true;
+                                    ok = true;
+                                    break;
+                                }
+                                Logs.Log("warn", $"[!] 用户确认执行{kind}: {raw}");
+                            }
+                            var lines = await AndroidTools.RunToolLines(fb, $"-s {serial} {raw}",
+                                ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(60));
+                            ok = lines.Any(l => l.Contains("OKAY", StringComparison.OrdinalIgnoreCase))
+                              && !lines.Any(l => l.Contains("FAILED", StringComparison.OrdinalIgnoreCase));
+                            break;
+                        }
                     case ScriptKind.Check:
-                    {
-                        // 真校验：getvar 取实际值，与脚本期望比对——不等价于 findstr 的正则细节，
-                        // 但「product 是不是这台设备的代号」这类判断语义完全一致
-                        var lines2 = await AndroidTools.RunToolLines(fb, $"-s {serial} getvar {en.Partition}",
-                            ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(30), logCmd: false);
-                        foreach (var l in lines2) Logs.Log("info", $"[getvar] {l}");
-                        var valLine = lines2.FirstOrDefault(l => l.Contains(':'));
-                        actual = valLine is null ? "" : valLine[(valLine.IndexOf(':') + 1)..].Trim();
-                        ok = actual.Contains(en.Flags, StringComparison.OrdinalIgnoreCase);
-                        if (ok)
-                            Logs.Log("ok", $"[+] 校验通过: {en.Partition} = {actual}（期望含 \"{en.Flags}\"）");
-                        else
-                            Logs.Log("err", $"[-] 校验失败: 期望含 \"{en.Flags}\"，实际 {(actual.Length > 0 ? actual : "（无输出）")}——脚本在此处会 exit /B 1，已停止");
-                        break;
-                    }
+                        {
+                            // 真校验：getvar 取实际值，与脚本期望比对——不等价于 findstr 的正则细节，
+                            // 但「product 是不是这台设备的代号」这类判断语义完全一致
+                            var lines2 = await AndroidTools.RunToolLines(fb, $"-s {serial} getvar {en.Partition}",
+                                ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(30), logCmd: false);
+                            foreach (var l in lines2) Logs.Log("info", $"[getvar] {l}");
+                            var valLine = lines2.FirstOrDefault(l => l.Contains(':'));
+                            actual = valLine is null ? "" : valLine[(valLine.IndexOf(':') + 1)..].Trim();
+                            ok = actual.Contains(en.Flags, StringComparison.OrdinalIgnoreCase);
+                            if (ok)
+                                Logs.Log("ok", $"[+] 校验通过: {en.Partition} = {actual}（期望含 \"{en.Flags}\"）");
+                            else
+                                Logs.Log("err", $"[-] 校验失败: 期望含 \"{en.Flags}\"，实际 {(actual.Length > 0 ? actual : "（无输出）")}——脚本在此处会 exit /B 1，已停止");
+                            break;
+                        }
                 }
                 if (aborted) break; // 用户在弹窗里选择中止后续
                 if (skipItem)
@@ -1217,12 +1596,21 @@ public sealed partial class FlashPage : Page
                     Logs.Log("info", "[*] 重启系统…");
                     await AndroidTools.RunToolLines(fb, "reboot", ct: CancellationToken.None, timeout: TimeSpan.FromSeconds(20));
                 }
+                resultTitle = "刷入完成";
+                resultMessage = $"所选的 {done} 项指令已全部执行完成。\n\n如设备正在启动，请耐心等待首次开机。";
+            }
+            else if (!aborted)
+            {
+                resultTitle = "执行结束";
+                resultMessage = $"已完成 {done}/{sel.Count} 项指令，跳过 {sel.Count - done} 项。\n\n请查看下方日志确认跳过的操作。";
             }
         }
         catch (Exception ex)
         {
             Logs.Log("err", $"[-] {ex.Message}");
             try { EncryptedLogger.Log("ERROR", "线刷-脚本指令", ex.ToString()); } catch { }
+            resultTitle = "执行异常";
+            resultMessage = $"已完成 {done}/{sel.Count} 项指令。\n\n{ErrorText.Describe(ex)}\n\n请查看下方日志确认执行结果。";
         }
         finally
         {
@@ -1230,6 +1618,8 @@ public sealed partial class FlashPage : Page
             FlashSelGoBtn.IsEnabled = true;
             EndProgress();
         }
+        if (resultTitle is not null && resultMessage is not null)
+            await ShowFlashResultAsync(resultTitle, resultMessage);
     }
 
     /// <summary>指令的短描述（确认弹窗与日志用）。</summary>
@@ -1493,7 +1883,7 @@ public sealed partial class FlashPage : Page
             // fastboot update 流式化：update 逐分区打 Sending/Writing 行，实时刷进进度条；
             // RunToolStreaming 内部自动留 CMD 日志（替代原手工 LogCommand）
             var lines = new List<string>();
-            await AndroidTools.RunToolStreaming(fb, $"update \"{zip}\"", line =>
+            var updateExitCode = await AndroidTools.RunToolStreaming(fb, $"update \"{zip}\"", line =>
             {
                 Logs.Log("info", line);
                 lock (fbLines) fbLines.Add(line);
@@ -1502,19 +1892,21 @@ public sealed partial class FlashPage : Page
             }, ct: ct, timeout: TimeSpan.FromMinutes(10));
             List<string> upLines;
             lock (lines) upLines = lines.ToList();
-            var updateOk = upLines.Count > 0 && !upLines.Any(l => l.Contains("FAILED", StringComparison.OrdinalIgnoreCase)
-                                                              || l.Contains("ERROR", StringComparison.OrdinalIgnoreCase));
+            var updateOk = updateExitCode == 0 && upLines.Count > 0 && !progress.Current.Failed
+                && !upLines.Any(FastbootProgress.IsFailureLine);
             progress.End(updateOk);
             Logs.Log(updateOk ? "ok" : "err", updateOk ? "[+] fastboot update 完成！" : "[-] fastboot update 未成功（见日志）");
             try { EncryptedLogger.Log(updateOk ? "INFO" : "ERROR", "fastboot update结果", $"ok={updateOk}, wipe={wipe}"); } catch { }
         }
         catch (OperationCanceledException)
         {
+            progress.End(false);
             Logs.Log("warn", "[!] 已取消");
             try { EncryptedLogger.Log("WARN", "fastboot update结果", "用户取消"); } catch { }
         }
         catch (Exception ex)
         {
+            progress.End(false);
             Logs.Log("err", $"[-] {ex.Message}");
             try { EncryptedLogger.Log("ERROR", "fastboot update", ex.ToString()); } catch { }
         }

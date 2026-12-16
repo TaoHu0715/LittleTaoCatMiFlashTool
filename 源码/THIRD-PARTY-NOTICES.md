@@ -13,8 +13,8 @@
 | **Magisk Alpha** | magiskinit / magisk / init-ld / stub / boot_patch.sh | — | GPL-3.0 | https://github.com/vvb2060/Magisk |
 | **KitsuneMagisk (Magisk Delta)** | magiskinit / magisk32 / magisk64 / stub / boot_patch.sh | 31.1-canary (5869bd7f) | GPL-3.0 | https://github.com/Jordan231111/KitsuneMagisk |
 | **KernelSU** | kernelsu.ko / ksuinit / ksud | 3.3.1 | GPL-3.0 | https://github.com/tiann/KernelSU |
-| **SukiSU-Ultra** | kernelsu.ko / ksuinit | 4.3.0 | GPL-3.0 | https://github.com/SukiSU-Ultra/SukiSU-Ultra |
-| **ReSukiSU** | kernelsu.ko / ksuinit | 4.2.0-rc3 | GPL-3.0 | https://github.com/ReSukiSU/ReSukiSU |
+| **SukiSU Nova** | kernelsu.ko / ksuinit | 3.0.0 | GPL-3.0 | https://github.com/SukiSU-Nova/SukiSU-Nova |
+| **BakaSU (formerly ReSukiSU)** | kernelsu.ko / ksuinit | 4.2.0-rc3 | GPL-3.0 | https://github.com/Baka-SU/BakaSU |
 | **KernelPatch (APatch)** | kptools.exe / kpimg | 0.13.9 | GPL-2.0 | https://github.com/bmax121/KernelPatch |
 | **BusyBox (busybox-w32)** | sh.exe（运行 Magisk boot_patch.sh） | — | GPL-2.0 | https://github.com/rmyorston/busybox-w32 |
 | **AnyBase Kernel (ABK)** | 云端构建内核（产物经 GitHub API 下载，不随本工具分发） | — | GPL-3.0 | https://github.com/xingguangcuican6666/ABK_repo |
@@ -31,7 +31,7 @@
 | **payload-dumper-go** | 从 payload.bin 提取分区 | 2.1.0 | Apache-2.0 | https://github.com/ssut/payload-dumper-go |
 | **AOSP partition_tools** | lpunpack / lpdumps / simg2img / img2simg | android-15.0.0_r25 | Apache-2.0 | https://android.googlesource.com/platform/system/extras/ (+ system/core/libsparse) |
 | **magiskboot_build** | magiskboot 的 Windows 构建工具链 | — | Apache-2.0 | https://github.com/ookiineko/magiskboot_build |
-| **scrcpy** | 投屏 / 多开投屏窗口 | 5.0.1 | Apache-2.0 | https://github.com/Genymobile/scrcpy |
+| **scrcpy** | 投屏 / 多开投屏窗口 | 3.1 | Apache-2.0 | https://github.com/Genymobile/scrcpy |
 | **AB Download Manager** | 多线程断点续传下载引擎（`Services/AbDownload/`，Kotlin→C# 移植并修改） | — | Apache-2.0 | https://github.com/amir1376/ab-download-manager |
 
 > `licenses/Apache-2.0.txt` 为其许可证全文。
@@ -55,21 +55,25 @@
 
 > GPL-2.0 组件（mke2fs / make_f2fs）的许可证全文见 `licenses/GPL-2.0.txt`；其余许可证全文可从上述官方地址获取。
 
+ARM64 主程序另附未经修改的官方 **libusb 1.0.29 ARM64** 动态库，位于 `tools/native/arm64/libusb-1.0.dll`，与 platform-tools 内的 x64 版本隔离。来自官方 `libusb-1.0.29.7z` 的 `MinGW-llvm-aarch64/dll/`，完整对应源码为 https://github.com/libusb/libusb/tree/v1.0.29 ，二进制及归档 SHA-256 见同目录 `source.json`。许可证全文见 `licenses/libusb-LGPL-2.1.txt`（LGPL-2.1-or-later）。本程序通过动态链接调用，用户可用兼容 ABI 的 ARM64 libusb 替换该文件。
+
 ## 3. 平台 / 框架
 
 | 组件 | 版本 | 许可证 |
 |------|------|--------|
-| .NET 8 Runtime | 8.x | MIT |
+| .NET 10 Runtime | 10.x | MIT |
 | Windows App SDK (Microsoft.WindowsAppSDK) | 1.6.x | MIT |
 | Microsoft.Windows.SDK.BuildTools | — | MIT |
 | System.Management (NuGet) | 10.0.x | MIT |
-| System.Security.Cryptography.ProtectedData (NuGet) | 8.0.x | MIT |
+| System.Security.Cryptography.ProtectedData (NuGet) | 10.0.x | MIT |
+| SharpZipLib（线刷包 TAR / GNU 大镜像解析） | 1.4.2 | MIT · `licenses/SharpZipLib-MIT.txt` · https://github.com/icsharpcode/SharpZipLib |
+| SharpCompress（ZIP / 7z / RAR 与加密归档读取） | 0.50.12 | MIT · `licenses/SharpCompress-LICENSE.txt` · https://github.com/adamhathcock/sharpcompress |
 
 ## 4. 厂商专有组件（非开源，随附用于设备通信）
 
 | 组件 | 用途 | 版权 |
 |------|------|------|
-| **Android SDK Platform-Tools** (adb, fastboot) 36.0.0 | ADB / fastboot 通信 | © Google LLC · Android SDK License（源码 Apache-2.0） |
+| **Android Platform-Tools（MeowArchMobile 构建）** (adb, fastboot) 36.0.0-meowarch | ADB / fastboot 通信 | 基于 AOSP，按用户提供的二进制原样替换；来源及校验值见 `tools/platform-tools/meowarch-build.json`，保留 `NOTICE.txt` 中原有许可声明 |
 | **Qualcomm QDL 工具** (fh_loader.exe / QSaharaServer.exe / qcedlcmdhelper.exe) | EDL(9008) 刷写 | © Qualcomm Technologies, Inc.（专有） |
 | **OPLUS USB Driver 4.0.1.6** | USB 驱动 | © OPPO / OnePlus（专有） |
 

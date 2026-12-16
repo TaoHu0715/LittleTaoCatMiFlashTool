@@ -19,6 +19,22 @@ UI备份_*/
 发布_test/
 发布_test_obf/
 rc_it2/
+/release_winui3_*/
+/build-validation/
+/archive_validation_*/
+/artifacts/
+
+# Stopped Flutter/Rust migration and local UI experiments; keep them on disk,
+# but do not mix them into the current WinUI source repository.
+/flutter_material3_preview/
+/rust/
+/UI_LiquidGlass_Desktop_Lab/
+/UI_LiquidGlass_Full_Lab/
+/发布_*/
+/scripts/Install-RustTargets.ps1
+/scripts/Package-RustInstallers.ps1
+/scripts/Test-RustInstallers.ps1
+/scripts/rust-installer.iss
 
 # ---- 截图验收残渣（仅根目录，不影响 源码/Assets）----
 /*.png
@@ -48,8 +64,17 @@ desktop.ini
 .DS_Store
 # ---- 证书（私钥绝不能进仓库）----
 证书/
+/signing/
 *.pfx
 *.cer
 
 # ---- 原型构建产物 ----
 UI_LiquidGlass_Prototype/*.exe
+
+# ---- 根目录临时验收素材 ----
+/nul
+/rect_*.txt
+/compose_matrix.ps1
+/tint_matrix.ps1
+/wallpaper_demo.ps1
+/window_shuffle.ps1

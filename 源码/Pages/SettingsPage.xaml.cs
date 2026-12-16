@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using RomExtractor.Services;
+using System.Runtime.InteropServices;
 
 namespace RomExtractor.Pages;
 
@@ -207,7 +208,7 @@ public sealed partial class SettingsPage : Page
 
         AddInfoRow(AboutStack, "版本", ver);
         AddInfoRow(AboutStack, "作者", "GENSHIN-HUTAO");
-        AddInfoRow(AboutStack, "运行时", ".NET 8 / WinUI 3 (Windows App SDK)");
+        AddInfoRow(AboutStack, "运行时", $"{RuntimeInformation.FrameworkDescription} / WinUI 3 (Windows App SDK)");
         AddInfoRow(AboutStack, "运行模式", DetectRunMode());
     }
 
@@ -251,7 +252,7 @@ public sealed partial class SettingsPage : Page
         {
             ("Windows App SDK (WinUI 3)", "MIT License — © Microsoft Corporation", "https://github.com/microsoft/microsoft-ui-xaml"),
             (".NET Runtime", "MIT License — © .NET Foundation and Contributors", "https://github.com/dotnet/runtime"),
-            ("Android SDK Platform Tools (fastboot / adb)", "Apache License 2.0 / Android SDK License — © Google LLC", "https://developer.android.com/tools/releases/platform-tools"),
+            ("Android Platform Tools 36.0.0-meowarch (fastboot / adb)", "AOSP / MeowArchMobile；原许可声明见 tools/platform-tools/NOTICE.txt", "https://developer.android.com/tools/releases/platform-tools"),
             ("scrcpy", "Apache License 2.0 — © Genymobile", "https://github.com/Genymobile/scrcpy"),
             ("FFmpeg", "LGPL / GPL — © FFmpeg Project", "https://ffmpeg.org"),
             ("SDL2", "zlib License — © Sam Lantinga / SDL Team", "https://github.com/libsdl-org/SDL"),
@@ -265,8 +266,8 @@ public sealed partial class SettingsPage : Page
             ("Magisk Alpha", "GPL-3.0 — © vvb2060", "https://github.com/vvb2060/Magisk"),
             ("KitsuneMagisk (Magisk Delta)", "GPL-3.0 — © HuskyDG / KitsuneMagisk", "https://github.com/Jordan231111/KitsuneMagisk"),
             ("KernelSU (ksud / ksuinit / LKM)", "GPL-3.0 — © tiann", "https://github.com/tiann/KernelSU"),
-            ("SukiSU-Ultra", "GPL-3.0 — © SukiSU Team", "https://github.com/SukiSU-Ultra/SukiSU-Ultra"),
-            ("ReSukiSU", "GPL-3.0 — © ReSukiSU Team", "https://github.com/ReSukiSU/ReSukiSU"),
+            ("SukiSU Nova", "GPL-3.0 — © SukiSU Team", "https://github.com/SukiSU-Nova/SukiSU-Nova"),
+            ("BakaSU（原 ReSukiSU）", "GPL-3.0 — © BakaSU / ReSukiSU Team", "https://github.com/Baka-SU/BakaSU"),
             ("KernelPatch (kptools / kpimg)", "GPL-2.0 — © bmax121", "https://github.com/bmax121/KernelPatch"),
             ("APatch", "GPL-3.0 — © bmax121", "https://github.com/bmax121/APatch"),
             ("payload-dumper-go", "Apache License 2.0 — © ssut", "https://github.com/ssut/payload-dumper-go"),
@@ -297,12 +298,16 @@ public sealed partial class SettingsPage : Page
 
         row.Children.Add(new TextBlock
         {
-            Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+            Text = label,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
             Foreground = sec
         });
         var val = new TextBlock
         {
-            Text = value, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+            Text = value,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
         };
         Grid.SetColumn(val, 1);
@@ -320,24 +325,34 @@ public sealed partial class SettingsPage : Page
         {
             parent.Children.Add(new Border
             {
-                Height = 1, Background = stroke, Margin = new Thickness(0, 0, 0, 10)
+                Height = 1,
+                Background = stroke,
+                Margin = new Thickness(0, 0, 0, 10)
             });
         }
 
         parent.Children.Add(new TextBlock
         {
-            Text = name, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Text = name,
+            FontSize = 12,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 2)
         });
         parent.Children.Add(new TextBlock
         {
-            Text = license, FontSize = 11, Foreground = sec,
+            Text = license,
+            FontSize = 11,
+            Foreground = sec,
             Margin = new Thickness(0, 0, 0, 2)
         });
         parent.Children.Add(new HyperlinkButton
         {
-            Content = url, NavigateUri = new Uri(url), FontSize = 10,
-            Foreground = ter, Padding = new Thickness(0), Margin = new Thickness(0, 0, 0, 2),
+            Content = url,
+            NavigateUri = new Uri(url),
+            FontSize = 10,
+            Foreground = ter,
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 0, 2),
             HorizontalAlignment = HorizontalAlignment.Left
         });
     }

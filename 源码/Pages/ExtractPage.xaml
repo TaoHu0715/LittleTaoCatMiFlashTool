@@ -93,7 +93,8 @@
                                     <Button Grid.Column="2" Content="清空" Click="OnClearSelection" Style="{StaticResource ToolButtonStyle}"/>
                                 </Grid>
                                 <!-- ItemsControl 而非 ListView：ListView 容器层会吞掉 Pivot 内 CheckBox 的点击（实证） -->
-                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="420">
+                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="420"
+                                              Padding="{StaticResource PageScrollViewerGutter}">
                                     <ItemsControl x:Name="PartList">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
@@ -117,7 +118,8 @@
                                 </Grid.RowDefinitions>
                                 <TextBlock Text="提取产物" Style="{StaticResource SectionHeaderTextStyle}"/>
                                 <!-- 挂在 TextBlock 上的 ScrollViewer 附加属性不生效，必须真包一层 ScrollViewer 才能滚 -->
-                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                                              Padding="{StaticResource PageScrollViewerGutter}">
                                     <TextBlock x:Name="ResultBox" FontFamily="{StaticResource MonoFont}" FontSize="12"
                                                TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                 </ScrollViewer>

@@ -52,7 +52,9 @@ public sealed partial class MainWindow : Window
         ["patch"] = typeof(PatchPage),
         ["downloads"] = typeof(DownloadPage),
         ["flash"] = typeof(FlashPage),
+#if !HIDE_EDL_FLASHING
         ["edl"] = typeof(EdlPage),
+#endif
         ["fastboot_read"] = typeof(FastbootReadPage),
         ["apps"] = typeof(AppsPage),
         ["filemanager"] = typeof(FileManagerPage),
@@ -66,7 +68,11 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        ApplyLightControlResources(IsSavedLightTheme());
         InitializeComponent();
+#if HIDE_EDL_FLASHING
+        EdlNavigationItem.Visibility = Visibility.Collapsed;
+#endif
         GlobalLogs = GlobalLogBox;
         Title = "Little Tao Cat Mi Flash Tool";
         SystemBackdrop = _acrylicBackdrop; // 唯一材质：亚克力（原 Mica 初始背板已随材质选项移除）
@@ -134,15 +140,12 @@ public sealed partial class MainWindow : Window
             try { CrashLog.WriteException("NavFailed", e.Exception); } catch { }
             e.Handled = true;
         };
-        // 菜单已分组，MenuItems[0] 不再是 NavigationViewItem（可能是分组标题），必须按类型取
+        // 菜单已分组，MenuItems[0] 可能是分组标题，按设备详情页标签选择默认页。
         var initialItem = Nav.MenuItems.OfType<NavigationViewItem>()
             .FirstOrDefault(x => x.Tag?.ToString() == "deviceinfo")
             ?? Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault();
-        Nav.SelectedItem = initialItem;
-        if (initialItem is null)
-        {
-            ContentFrame.Navigate(typeof(DeviceInfoPage), null, new EntranceNavigationTransitionInfo());
-        }
+        if (initialItem is not null) Nav.SelectedItem = initialItem;
+        else ContentFrame.Navigate(typeof(DeviceInfoPage), null, new EntranceNavigationTransitionInfo());
 
         LoadSavedTheme();
         StartSystemThemeListener();
@@ -170,21 +173,30 @@ public sealed partial class MainWindow : Window
             {
                 RefreshGlobalDeviceBox();
             }
-                else if (e.Key == Windows.System.VirtualKey.Escape)
+            else if (e.Key == Windows.System.VirtualKey.Escape)
+            {
+                if (ContentFrame.CanGoBack)
                 {
-                    if (ContentFrame.CanGoBack)
-                    {
-                        ContentFrame.GoBack(new EntranceNavigationTransitionInfo());
-                    }
+                    ContentFrame.GoBack(new EntranceNavigationTransitionInfo());
                 }
+            }
         };
 
-        DeviceMonitor.StartDeviceWatch();
+        // StartDeviceWatch 由 App.xaml.cs 在 StartSession 之后调用：这里调用会早于会话开启，
+        // 通道日志被 EncryptedLogger 丢弃，且重入保护会让 App 那次调用早退、永远写不出日志
         DeviceMonitor.DevicesChanged += () =>
         {
             try { DispatcherQueue.TryEnqueue(() => { RefreshGlobalDeviceBox(); UpdateSidebarFromMonitor(); }); } catch { }
         };
         RefreshGlobalDeviceBox();
+        SelectedSerialChanged += OnSuDeviceSelectionChanged;
+        AndroidTools.SuPathChanged += OnSuPathChanged;
+        Closed += (_, _) =>
+        {
+            SelectedSerialChanged -= OnSuDeviceSelectionChanged;
+            AndroidTools.SuPathChanged -= OnSuPathChanged;
+        };
+        RefreshTemporarySuPathStatus();
 
     }
 
@@ -238,6 +250,62 @@ public sealed partial class MainWindow : Window
             if (!d.ContainsKey("AppWindowBaseBrush"))
                 d["AppWindowBaseBrush"] = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, r, g, b));
         }
+    }
+
+    private static bool IsSavedLightTheme()
+    {
+        try
+        {
+            return AppSettings.GetString("Theme") switch
+            {
+                "dark" => false,
+                "light" => true,
+                _ => ResolveSystemTheme() == ElementTheme.Light,
+            };
+        }
+        catch { return false; }
+    }
+
+    internal static void ApplyLightControlResources(bool light)
+    {
+        try
+        {
+            var res = Application.Current.Resources;
+            var keys = new[]
+            {
+                "TextControlBackground", "TextControlBackgroundPointerOver",
+                "TextControlBackgroundFocused", "TextControlBackgroundDisabled",
+                "TextControlButtonBackground", "TextControlButtonBackgroundPointerOver",
+                "TextControlButtonBackgroundPressed",
+                "ComboBoxBackground", "ComboBoxBackgroundPointerOver",
+                "ComboBoxBackgroundPressed", "ComboBoxBackgroundDisabled",
+                "ComboBoxBackgroundUnfocused", "ComboBoxBackgroundFocused",
+                "CardBackgroundFillColorDefaultBrush", "CardBackgroundFillColorSecondaryBrush",
+            };
+            if (!light)
+            {
+                foreach (var key in keys) res.Remove(key);
+                return;
+            }
+
+            SolidColorBrush B(byte a) => new(Color.FromArgb(a, 255, 255, 255));
+            res["TextControlBackground"] = B(0x3C);
+            res["TextControlBackgroundPointerOver"] = B(0x50);
+            res["TextControlBackgroundFocused"] = B(0x68);
+            res["TextControlBackgroundDisabled"] = B(0x22);
+            res["TextControlButtonBackground"] = B(0x22);
+            res["TextControlButtonBackgroundPointerOver"] = B(0x38);
+            res["TextControlButtonBackgroundPressed"] = B(0x50);
+            res["ComboBoxBackground"] = B(0x3C);
+            res["ComboBoxBackgroundPointerOver"] = B(0x50);
+            res["ComboBoxBackgroundPressed"] = B(0x60);
+            res["ComboBoxBackgroundDisabled"] = B(0x22);
+            res["ComboBoxBackgroundUnfocused"] = B(0x3C);
+            res["ComboBoxBackgroundFocused"] = B(0x68);
+            res["CardBackgroundFillColorDefaultBrush"] = B(0x30);
+            res["CardBackgroundFillColorSecondaryBrush"] = B(0x24);
+        }
+        catch { }
     }
 
     /// <summary>可调透明度的亚克力：系统默认 TintOpacity 0.5 偏闷，降到 0.35 让壁纸模糊透出更多，
@@ -294,8 +362,8 @@ public sealed partial class MainWindow : Window
         }
 
         /// <summary>液态玻璃材质：恒为 Thin 配方 + 深色材质主题（浅色配方的白亮度层会奶白），
-        /// 两种主题只有 tint 色不同——浅色白霜（磨砂玻璃感），深色近黑（烟熏玻璃感）。
-        /// 实证：窗口悬在深色窗口上时近黑 tint = 死灰板，白霜 tint 才有玻璃质感。</summary>
+        /// 深色主题恒为近黑烟熏。浅色主题的色调由隐藏配置 GlassTint 切换：
+        /// frost12(默认白霜 0.12) / frost22(浓白霜 0.22) / smoke(近黑烟熏) / accent(莫奈强调色玻璃)。</summary>
         private void ApplyTint(bool dark)
         {
             if (_controller is null) return;
@@ -307,12 +375,32 @@ public sealed partial class MainWindow : Window
                     _controller.TintColor = Windows.UI.Color.FromArgb(255, 13, 16, 23);
                     _controller.TintOpacity = 0.08f;
                     _controller.FallbackColor = Windows.UI.Color.FromArgb(180, 13, 16, 23);
+                    return;
                 }
-                else
+                switch (AppSettings.GetString("GlassTint"))
                 {
-                    _controller.TintColor = Windows.UI.Color.FromArgb(255, 250, 250, 252);
-                    _controller.TintOpacity = 0.12f;
-                    _controller.FallbackColor = Windows.UI.Color.FromArgb(140, 250, 250, 252);
+                    case "frost22":
+                        _controller.TintColor = Windows.UI.Color.FromArgb(255, 250, 250, 252);
+                        _controller.TintOpacity = 0.22f;
+                        _controller.FallbackColor = Windows.UI.Color.FromArgb(170, 250, 250, 252);
+                        break;
+                    case "smoke":
+                        _controller.TintColor = Windows.UI.Color.FromArgb(255, 13, 16, 23);
+                        _controller.TintOpacity = 0.08f;
+                        _controller.FallbackColor = Windows.UI.Color.FromArgb(180, 13, 16, 23);
+                        break;
+                    case "accent":
+                        var accent = new Windows.UI.ViewManagement.UISettings()
+                            .GetColorValue(Windows.UI.ViewManagement.UIColorType.Accent);
+                        _controller.TintColor = accent;
+                        _controller.TintOpacity = 0.05f; // 最透配方：壁纸透到极致
+                        _controller.FallbackColor = Windows.UI.Color.FromArgb(100, accent.R, accent.G, accent.B);
+                        break;
+                    default: // frost12
+                        _controller.TintColor = Windows.UI.Color.FromArgb(255, 250, 250, 252);
+                        _controller.TintOpacity = 0.12f;
+                        _controller.FallbackColor = Windows.UI.Color.FromArgb(140, 250, 250, 252);
+                        break;
                 }
             }
             catch { }
@@ -407,26 +495,33 @@ public sealed partial class MainWindow : Window
                 border.Background = null;
             }
 
-            // 侧栏与内容区分色：统一深色材质配方后两种主题都全透明。深玻璃上浅色主题的可读性：
-            // 标题栏/窗格垫 55% 白霜（品牌字与侧栏深字可读），内容区垫 20% 薄洗（页标题等卡外文字可读），
-            // 卡片本身由 Liquid* 注入加白（下方）
+            // 侧栏只用轻薄的亚克力色罩，与透明内容区自然衔接，避免形成一整块突兀的深色矩形。
+            // 浅色主题同样降低白霜浓度；卡片和选中项继续负责提供局部层次与对比度。
             var res = Application.Current.Resources;
             var darkTheme = (Content as FrameworkElement)?.ActualTheme == ElementTheme.Dark;
             Brush B(byte a, byte r, byte g, byte b) => new SolidColorBrush(Color.FromArgb(a, r, g, b));
             if (AppTitleBar is { } titleBar)
             {
-                titleBar.Background = darkTheme ? null : B(140, 243, 244, 248);
+                titleBar.Background = darkTheme ? null : B(80, 243, 244, 248);
             }
-            res["NavigationViewContentBackground"] = darkTheme ? B(0, 0, 0, 0) : B(50, 255, 255, 255);
-            res["NavigationViewExpandedPaneBackground"] = darkTheme ? B(108, 10, 12, 18) : B(140, 243, 244, 248);
-            // 液态玻璃卡片刷按主题注入：深玻璃上浅色主题需要 50%+ 白垫底，深字才可读。
+            res["NavigationViewContentBackground"] = darkTheme ? B(0, 0, 0, 0) : B(20, 255, 255, 255);
+            res["NavigationViewExpandedPaneBackground"] = darkTheme ? B(64, 10, 12, 18) : B(56, 243, 244, 248);
+            // 设备框只叠一层薄底色，不再使用接近不透明的系统卡片填充。
+            SidebarDeviceCard.Background = darkTheme ? B(48, 8, 11, 18) : B(32, 255, 255, 255);
+            // 浅色卡片约 33% 白底，内层进一步减薄，保留文字可读性与背景透出。
             // 页面里引用的是 ThemeResource，注入后切主题即重解析
-            res["LiquidCardBg"] = darkTheme ? B(0x0D, 255, 255, 255) : B(0x8C, 255, 255, 255);
-            res["LiquidItemBg"] = darkTheme ? B(0x0A, 255, 255, 255) : B(0x7A, 255, 255, 255);
-            res["LiquidSubBg"] = darkTheme ? B(0x12, 255, 255, 255) : B(0x85, 255, 255, 255);
-            res["LiquidToolBg"] = darkTheme ? B(0x12, 255, 255, 255) : B(0x85, 255, 255, 255);
-            res["LiquidButtonBg"] = darkTheme ? B(0x10, 255, 255, 255) : B(0x59, 255, 255, 255);
-            res["LiquidButtonBgHover"] = darkTheme ? B(0x1A, 255, 255, 255) : B(0x7A, 255, 255, 255);
+            res["LiquidCardBg"] = darkTheme ? B(0x0D, 255, 255, 255) : B(0x54, 255, 255, 255);
+            res["LiquidItemBg"] = darkTheme ? B(0x0A, 255, 255, 255) : B(0x38, 255, 255, 255);
+            res["LiquidSubBg"] = darkTheme ? B(0x12, 255, 255, 255) : B(0x40, 255, 255, 255);
+            res["LiquidToolBg"] = darkTheme ? B(0x18, 255, 255, 255) : B(0x28, 255, 255, 255);
+            res["LiquidButtonBg"] = darkTheme ? B(0x18, 255, 255, 255) : B(0x28, 255, 255, 255);
+
+            // WinUI 默认输入控件和部分旧页面仍引用系统卡片刷，浅色主题下会变成整块白底。
+            // 只覆盖常规状态；弹出列表继续使用系统 Acrylic，保证选项文字有足够对比度。
+            ApplyLightControlResources(!darkTheme);
+            // 状态层叠加而不替换底色，强调按钮悬停不会丢失莫奈色。
+            res["LiquidButtonHoverOverlay"] = darkTheme ? B(0x18, 255, 255, 255) : B(0x0A, 0, 0, 0);
+            res["LiquidButtonPressedOverlay"] = darkTheme ? B(0x20, 0, 0, 0) : B(0x16, 0, 0, 0);
 
             // 应用级资源覆盖不会触发 NavigationView 已解析的模板刷重算——重设它的 RequestedTheme
             // 强制重解析。注意必须镜像根的实际主题：切回 Default 会跟随系统主题，
@@ -620,6 +715,7 @@ public sealed partial class MainWindow : Window
     private void RefreshGlobalDeviceBox()
     {
         var devices = DeviceMonitor.Devices;
+        RefreshTemporarySuPathStatus();
         var currentKey = string.Join(",", devices.Select(d => $"{d.Serial}:{d.Mode}"));
         var displayedSerials = GlobalDeviceBox.Items
             .OfType<ComboBoxItem>()
@@ -1036,6 +1132,135 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void OnSuDeviceSelectionChanged(string? serial) => RefreshTemporarySuPathStatus();
+
+    private void OnSuPathChanged() => DispatcherQueue.TryEnqueue(RefreshTemporarySuPathStatus);
+
+    private static bool CanSetTemporarySuPath(string? serial) =>
+        !string.IsNullOrWhiteSpace(serial) && DeviceMonitor.Devices.Any(d =>
+            d.Serial == serial && d.Mode == "ADB");
+
+    private void RefreshTemporarySuPathStatus()
+    {
+        if (TemporarySuPathStatus is null) return;
+        var serial = SelectedSerial;
+        var temporary = string.IsNullOrEmpty(serial) ? null : AndroidTools.GetTemporarySuPath(serial);
+        var saved = AppSettings.GetString("SuPath")?.Trim();
+        var available = CanSetTemporarySuPath(serial);
+        TemporarySuPathStatus.Text = !string.IsNullOrEmpty(temporary) ? $"临时：{temporary}"
+            : !string.IsNullOrEmpty(saved) ? $"默认：{saved}" : "自动 su（设备 PATH）";
+        ToolTipService.SetToolTip(TemporarySuPathStatus,
+            $"{TemporarySuPathStatus.Text}\n仅本次启动有效，按设备隔离。" +
+            (available ? "" : "\n连接并选择 ADB 设备后可设置临时路径。"));
+    }
+
+    private async void OnTemporarySuPathClick(object sender, RoutedEventArgs e)
+    {
+        var serial = SelectedSerial;
+        var available = CanSetTemporarySuPath(serial);
+        var saved = AppSettings.GetString("SuPath")?.Trim();
+        var input = new TextBox
+        {
+            Text = string.IsNullOrEmpty(serial) ? "" : AndroidTools.GetTemporarySuPath(serial) ?? "",
+            PlaceholderText = "例如 /data/adb/ksu/bin/su",
+            Header = "本次临时 su 绝对路径",
+            IsEnabled = available,
+            MinWidth = 320
+        };
+        var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var panel = new StackPanel { Spacing = 12 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = available ? $"当前设备：{serial}" : "请先连接并选择可用的 ADB 设备。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"全局默认：{(string.IsNullOrEmpty(saved) ? "自动 su（设备 PATH）" : saved)}\n" +
+                   "临时路径只用于这台设备，重启工具后清除；留空应用或点恢复默认可撤销覆盖。\n" +
+                   "应用仅切换路径，不会自动执行 Root 命令或验证权限。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        panel.Children.Add(input);
+        panel.Children.Add(error);
+        var settings = new Button { Content = "打开全局默认设置" };
+        panel.Children.Add(settings);
+        var dialog = new ContentDialog
+        {
+            Title = "临时 su 路径（仅本次启动）",
+            Content = panel,
+            PrimaryButtonText = "应用临时路径",
+            SecondaryButtonText = "恢复默认",
+            CloseButtonText = "关闭",
+            IsPrimaryButtonEnabled = available,
+            IsSecondaryButtonEnabled = available && !string.IsNullOrEmpty(AndroidTools.GetTemporarySuPath(serial!)),
+            XamlRoot = Content.XamlRoot
+        };
+        bool TargetUnchanged() => SelectedSerial == serial && CanSetTemporarySuPath(serial);
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            // 点击主按钮默认会关闭 ContentDialog；验证是异步的，先取消关闭，等结果再决定。
+            args.Cancel = true;
+            if (!TargetUnchanged())
+            {
+                error.Text = "设备已切换或断开，请关闭后重新打开，未修改任何路径。";
+                return;
+            }
+            var path = input.Text;
+            if (!AndroidTools.TryValidateSuPath(path, out var message))
+            {
+                error.Text = message;
+                return;
+            }
+            var adb = AndroidTools.ToolPath("adb.exe");
+            if (adb is null)
+            {
+                error.Text = "未找到 adb.exe，无法验证临时 su 路径。";
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                error.Text = "临时 su 路径不能为空；清除覆盖请点“恢复默认”。";
+                return;
+            }
+
+            input.IsEnabled = false;
+            error.Text = "正在验证临时 su（请留意手机上的 root 授权提示）…";
+            var (ok, detail) = await AndroidTools.VerifyTemporarySuAsync(adb, serial!, path);
+            input.IsEnabled = true;
+            if (!ok)
+            {
+                error.Text = $"验证失败：{detail}\n路径未应用。请检查文件是否可执行、su 风格及授权状态。";
+                try { EncryptedLogger.Log("WARN", "TemporarySuPath", $"verify=false, serial={serial}, path={path}, detail={detail}"); } catch { }
+                return;
+            }
+
+            AndroidTools.SetTemporarySuPath(serial!, path);
+            RefreshTemporarySuPathStatus();
+            error.Text = $"验证通过（{detail}），已应用临时路径。";
+            dialog.Hide();
+        };
+        dialog.SecondaryButtonClick += (_, args) =>
+        {
+            if (!TargetUnchanged())
+            {
+                args.Cancel = true;
+                error.Text = "设备已切换或断开，未修改任何路径。";
+                return;
+            }
+            AndroidTools.SetTemporarySuPath(serial!, null);
+            RefreshTemporarySuPathStatus();
+        };
+        settings.Click += (_, _) =>
+        {
+            dialog.Hide();
+            Nav.SelectedItem = null;
+            NavigateToTag("settings", "设置");
+        };
+        try { await dialog.ShowAsync(); }
+        catch (Exception ex) { CrashLog.WriteException("TemporarySuPath", ex); }
+    }
+
     private void OnSidebarSettings(object sender, RoutedEventArgs e)
     {
         // 按钮导航 NavigationView 不知情，先清掉选中，避免高亮错停在上一个页面
@@ -1043,7 +1268,26 @@ public sealed partial class MainWindow : Window
         NavigateToTag("settings", "设置");
     }
 
-    /// <summary>打开命令行窗口：cd 到内置 platform-tools，可直接敲 adb / fastboot。</summary>
+    private void OnSidebarDeviceManager(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = System.IO.Path.Combine(systemDir, "mmc.exe"),
+                Arguments = $"\"{System.IO.Path.Combine(systemDir, "devmgmt.msc")}\"",
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            CrashLog.WriteException("DeviceManager", ex);
+            GlobalLogBox.Log("err", $"[-] 无法打开设备管理器: {ErrorText.Describe(ex)}");
+        }
+    }
+
+    /// <summary>在内置 MeowArch platform-tools 目录打开命令行。</summary>
     private void OpenAdbCmd()
     {
         try
@@ -1058,7 +1302,7 @@ public sealed partial class MainWindow : Window
             var psi = new System.Diagnostics.ProcessStartInfo
             {
                 FileName = "cmd.exe",
-                Arguments = $"/K cd /d \"{dir}\"",
+                Arguments = "/D /K",
                 WorkingDirectory = dir,
                 UseShellExecute = true,
             };
@@ -1126,7 +1370,7 @@ public sealed partial class MainWindow : Window
         // 技术栈
         AddHeader(stack, "技术栈");
         AddText(stack, $"· WinUI 3 + Windows App SDK {WindowsAppSdkVersion()}");
-        AddText(stack, "· .NET 8 (Self-Contained)");
+        AddText(stack, $"· {RuntimeInformation.FrameworkDescription} (Self-Contained)");
         AddText(stack, "· C# + XAML");
         AddText(stack, "· Inno Setup 安装打包");
 
@@ -1176,7 +1420,7 @@ public sealed partial class MainWindow : Window
         AddText(stack, "· 多请求分片逻辑 (PartSplitSupport) 适配多请求 Range 连接方式");
         AddText(stack, "");
         AddText(stack, "内置组件：");
-        AddCredit(stack, "Android SDK Platform Tools v36.0.0 (Apache 2.0) — Google", "https://developer.android.com/tools/releases/platform-tools");
+        AddCredit(stack, "Android Platform Tools v36.0.0-meowarch (AOSP / MeowArchMobile)", "https://developer.android.com/tools/releases/platform-tools");
         AddCredit(stack, "scrcpy (Apache 2.0) — Genymobile", "https://github.com/Genymobile/scrcpy");
         AddCredit(stack, "FFmpeg (LGPL/GPL) — FFmpeg Project", "https://ffmpeg.org");
         AddCredit(stack, "SDL2 (zlib) — Sam Lantinga / SDL Team", "https://github.com/libsdl-org/SDL");
@@ -1191,8 +1435,8 @@ public sealed partial class MainWindow : Window
         AddText(stack, "· Magisk Alpha — 稳定性优化");
         AddCredit(stack, "Magisk Delta / KitsuneMagisk — 功能增强", "https://github.com/HuskyDG/MagiskDelta");
         AddCredit(stack, "KernelSU (GPLv3) — tiann", "https://github.com/tiann/KernelSU");
-        AddCredit(stack, "SukiSU-Ultra (GPLv3) — KernelSU susfs 扩展支持", "https://github.com/SukiSU-Ultra/SukiSU-Ultra");
-        AddCredit(stack, "ReSukiSU (GPLv3) — SukiSU 的 GKI 分支", "https://github.com/ReSukiSU/ReSukiSU");
+        AddCredit(stack, "SukiSU Nova (GPLv3) — KernelSU susfs 扩展支持", "https://github.com/SukiSU-Nova/SukiSU-Nova");
+        AddCredit(stack, "BakaSU（原 ReSukiSU，GPLv3）— SukiSU 的 GKI 分支", "https://github.com/Baka-SU/BakaSU");
         AddCredit(stack, "KernelPatch / APatch (GPLv2) — bmax121", "https://github.com/bmax121/KernelPatch");
         AddCredit(stack, "APatch — kptools 内核集成支持", "https://github.com/bmax121/APatch");
         AddText(stack, "");

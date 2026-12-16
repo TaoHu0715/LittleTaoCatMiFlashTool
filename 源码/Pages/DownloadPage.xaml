@@ -50,7 +50,7 @@
                     </Grid.ColumnDefinitions>
                     <FontIcon Glyph="&#xE8B7;" FontSize="14" VerticalAlignment="Center"
                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <TextBox Grid.Column="1" x:Name="OutDirBox" IsReadOnly="True" PlaceholderText="默认：下载文件夹\TaoCat\"/>
+                    <TextBox Grid.Column="1" x:Name="OutDirBox" IsReadOnly="True" AutomationProperties.Name="新任务保存目录"/>
                     <Button Grid.Column="2" Content="选择文件夹…" Click="OnPickOutDir"/>
                     <Button Grid.Column="3" Content="恢复默认" Click="OnResetOutDir"/>
                 </Grid>
@@ -98,7 +98,7 @@
                 <Grid>
             <ListView x:Name="TaskList" SelectionMode="None" Background="Transparent"
                       ScrollViewer.VerticalScrollBarVisibility="Auto"
-                      Padding="0,0,4,0">
+                      Padding="{StaticResource PageScrollViewerGutter}">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem">
                         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -180,9 +180,12 @@
                                             ToolTipService.ToolTip="暂停 / 继续">
                                         <FontIcon Glyph="{x:Bind PauseResumeGlyph, Mode=OneWay}" FontSize="14"/>
                                     </Button>
-                                    <Button Click="OnOpenFolder" Width="36" Height="36" Padding="0"
-                                            ToolTipService.ToolTip="打开所在文件夹">
-                                        <FontIcon Glyph="&#xE838;" FontSize="14"/>
+                                    <Button Click="OnOpenFolder" Height="36" Padding="8,0"
+                                            AutomationProperties.Name="定位文件" ToolTipService.ToolTip="在资源管理器中定位此下载">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <FontIcon Glyph="&#xE8B7;" FontSize="14"/>
+                                            <TextBlock Text="定位" VerticalAlignment="Center"/>
+                                        </StackPanel>
                                     </Button>
                                     <Button Click="OnSetPriority" Width="36" Height="36" Padding="0"
                                             ToolTipService.ToolTip="调整优先级">
@@ -253,7 +256,7 @@
                 <PivotItem Header="下载历史">
                 <Grid>
                     <ListView x:Name="HistoryList" SelectionMode="None" Background="Transparent"
-                              ScrollViewer.VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
+                              ScrollViewer.VerticalScrollBarVisibility="Auto" Padding="{StaticResource PageScrollViewerGutter}">
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem">
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -285,7 +288,7 @@
                                             <TextBlock Text="{x:Bind DestPath}" FontSize="11" TextTrimming="CharacterEllipsis"
                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                                         </StackPanel>
-                                        <Button Grid.Column="1" Content="打开文件夹" VerticalAlignment="Center"
+                                        <Button Grid.Column="1" Content="定位文件" VerticalAlignment="Center"
                                                 Click="OnOpenHistoryFolder"/>
                                     </Grid>
                                 </Border>

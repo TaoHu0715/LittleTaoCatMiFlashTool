@@ -16,24 +16,32 @@ public sealed partial class WebUiWindow : Window
     private readonly string _serial;
     private readonly string _url;
     private readonly int _port;
+    private readonly string? _moduleDirectory;
+    private readonly CancellationTokenSource _lifetime = new();
+    private bool _closed;
+    private long _navigationEpoch;
 
     /// <summary>受信来源（模块 WebUI 自身的 httpd）。JS 桥消息与页内导航都限制在这个源内，
     /// 否则页面里引用的任何第三方 JS / 用户点出去的任意网页都能通过桥拿到手机 root shell。</summary>
     private readonly string _allowedOrigin;
 
-    public WebUiWindow(string adb, string serial, string url, int port)
+    public WebUiWindow(string adb, string serial, string url, int port, string? moduleId = null)
     {
         InitializeComponent();
         _adb = adb;
         _serial = serial;
         _url = url;
         _port = port;
+        if (moduleId is not null && !System.Text.RegularExpressions.Regex.IsMatch(moduleId, @"\A[A-Za-z0-9_.-]+\z"))
+            throw new ArgumentException("模块 ID 无效。");
+        _moduleDirectory = moduleId is null ? null : "/data/adb/modules/" + moduleId;
         _allowedOrigin = Uri.TryCreate(url, UriKind.Absolute, out var u)
             ? u.GetLeftPart(UriPartial.Authority)
             : "";
 
-        Title = "模块 WebUI";
+        Title = $"模块 WebUI · {moduleId} · {serial}";
         UrlText.Text = url;
+        BridgeStatus.Text = $"设备：{serial} · 模块：{moduleId} · 正在检查 root 命令连接…";
 
         // 像主窗口一样接管标题栏，保证最小化/最大化/关闭按钮颜色与应用主题一致
         ExtendsContentIntoTitleBar = true;
@@ -138,17 +146,20 @@ public sealed partial class WebUiWindow : Window
         {
             // WebView2 默认把用户数据放在 exe 同目录；安装到 Program Files 后无写权限，
             // 会「初始化失败」。用官方环境变量指定到 %LOCALAPPDATA% 下的可写目录。
+            var identity = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(_serial + "\0" + _moduleDirectory)))[..24];
             var userData = System.IO.Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Little Tao Cat Mi Flash Tool", "WebView2");
+                "Little Tao Cat Mi Flash Tool", "WebView2", identity);
             System.IO.Directory.CreateDirectory(userData);
-            Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", userData);
-
-            await Web.EnsureCoreWebView2Async();
+            var environment = await CoreWebView2Environment.CreateWithOptionsAsync(null, userData, null);
+            if (_closed) return;
+            await Web.EnsureCoreWebView2Async(environment);
 
             var core = Web.CoreWebView2;
             core.Settings.AreDefaultContextMenusEnabled = true;
             core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsWebMessageEnabled = true;
             await core.AddScriptToExecuteOnDocumentCreatedAsync(WebUiBridge.ShimScript);
             core.WebMessageReceived += OnWebMessage;
             // 跨源导航一律拦下转系统浏览器：桥注入在所有文档上，
@@ -162,14 +173,30 @@ public sealed partial class WebUiWindow : Window
                     // 跨源 → 转系统浏览器打开（窗口内导航禁止）
                     await OpenInBrowserAsync(e.Uri);
                 }
+                else _navigationEpoch++;
             };
             core.NavigationCompleted += (_, _) => UrlText.Text = core.Source;
-            Web.Source = new Uri(_url);
+            await NavigateVerifiedAsync();
         }
         catch (Exception ex)
         {
-            UrlText.Text = $"WebView2 初始化失败: {ErrorText.Describe(ex)}（可点「浏览器打开」）";
+            if (!_closed) UrlText.Text = $"WebView2 初始化失败: {ErrorText.Describe(ex)}";
         }
+    }
+
+    private async Task NavigateVerifiedAsync()
+    {
+        var result = await WebUiBridge.ExecRootAsync(_adb, _serial, "id -u", cancellationToken: _lifetime.Token);
+        if (_closed) return;
+        if (result.errno != 0 || result.stdout.Trim() != "0")
+        {
+            BridgeStatus.Text = $"设备：{_serial} · root 命令连接失败；请在手机授权 ADB shell 的 root 权限，再点刷新。" +
+                (string.IsNullOrWhiteSpace(result.stderr) ? "" : "\n" + result.stderr.Trim());
+            return;
+        }
+        BridgeStatus.Text = $"设备：{_serial} · root 已确认 · 正在加载 {_moduleDirectory}…";
+        if (Web.Source is not null && IsAllowedOrigin(Web.Source.AbsoluteUri)) Web.CoreWebView2.Reload();
+        else Web.Source = new Uri(_url);
     }
 
     /// <summary>uri 是否属于模块 WebUI 自身的来源。</summary>
@@ -194,6 +221,7 @@ public sealed partial class WebUiWindow : Window
     {
         // 只有模块 WebUI 自身页面允许调用桥：第三方页面的 postMessage 一律忽略
         if (!IsAllowedOrigin(e.Source)) return;
+        var epoch = _navigationEpoch;
 
         string raw;
         try { raw = e.TryGetWebMessageAsString(); }
@@ -221,26 +249,33 @@ public sealed partial class WebUiWindow : Window
             return;
         }
 
-        switch (method)
+        try
         {
-            case "exec":
+            switch (method)
             {
-                var cmd = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("cmd", out var c)
-                    ? c.GetString() ?? "" : "";
-                var r = await WebUiBridge.ExecRootAsync(_adb, _serial, cmd);
-                PostResult(id, new { errno = r.errno, stdout = r.stdout, stderr = r.stderr });
-                break;
+                case "exec":
+                case "spawn":
+                    {
+                        var cmd = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("cmd", out var c)
+                            ? c.GetString() ?? "" : "";
+                        if (method == "spawn") cmd = WebUiBridge.BuildSpawnCommand(cmd, args.GetProperty("argv"));
+                        var options = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("opts", out var o) ? o : default;
+                        var r = await WebUiBridge.ExecRootAsync(_adb, _serial, cmd, options, _moduleDirectory, _lifetime.Token);
+                        if (_closed || epoch != _navigationEpoch) return;
+                        if (r.errno != 0) BridgeStatus.Text = $"设备：{_serial} · 模块命令失败（{r.errno}）：{r.stderr.Trim()}";
+                        PostResult(id, new { errno = r.errno, stdout = r.stdout, stderr = r.stderr });
+                        break;
+                    }
+                default:
+                    PostResult(id, new { errno = -1, stdout = "", stderr = $"unsupported method: {method}" });
+                    break;
             }
-            case "listPackages":
-            case "getPackagesInfo":
-            {
-                var pkgs = await WebUiBridge.ListPackagesAsync(_adb, _serial);
-                PostResult(id, new { result = pkgs });
-                break;
-            }
-            default:
-                PostResult(id, new { errno = -1, stdout = "", stderr = $"unsupported method: {method}" });
-                break;
+        }
+        catch (Exception ex)
+        {
+            if (_closed || epoch != _navigationEpoch) return;
+            BridgeStatus.Text = $"设备：{_serial} · 模块命令桥失败：{ex.Message}";
+            PostResult(id, new { errno = -1, stdout = "", stderr = ex.Message });
         }
     }
 
@@ -248,20 +283,23 @@ public sealed partial class WebUiWindow : Window
     {
         switch (method)
         {
-            case "fullScreen":
-            {
-                var on = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("value", out var v) && v.GetBoolean();
-                try
-                {
-                    var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-                    var wid = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
-                    var appWindow = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(wid);
-                    if (on) appWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen);
-                    else appWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.Overlapped);
-                }
-                catch { }
+            case "bridgeReady":
+                BridgeStatus.Text = $"设备：{_serial} · root 命令桥已连接 · {_moduleDirectory}";
                 break;
-            }
+            case "fullScreen":
+                {
+                    var on = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("value", out var v) && v.GetBoolean();
+                    try
+                    {
+                        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                        var wid = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
+                        var appWindow = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(wid);
+                        if (on) appWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen);
+                        else appWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.Overlapped);
+                    }
+                    catch { }
+                    break;
+                }
             case "toast":
             case "enableEdgeToEdge":
             default:
@@ -279,9 +317,13 @@ public sealed partial class WebUiWindow : Window
         catch { }
     }
 
-    private void OnReload(object sender, RoutedEventArgs e)
+    private async void OnReload(object sender, RoutedEventArgs e)
     {
-        try { Web.CoreWebView2?.Reload(); } catch { }
+        try
+        {
+            if (Web.CoreWebView2 is not null) await NavigateVerifiedAsync();
+        }
+        catch (Exception ex) { if (!_closed) BridgeStatus.Text = ex.Message; }
     }
 
     private void OnOpenExternal(object sender, RoutedEventArgs e)
@@ -291,6 +333,8 @@ public sealed partial class WebUiWindow : Window
 
     private void OnClosed(object sender, WindowEventArgs args)
     {
+        _closed = true;
+        _lifetime.Cancel();
         try { Web.Close(); } catch { }
         // 移除端口转发，避免残留
         try
@@ -303,6 +347,8 @@ public sealed partial class WebUiWindow : Window
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
+            psi.ArgumentList.Add("-s");
+            psi.ArgumentList.Add(_serial);
             psi.ArgumentList.Add("forward");
             psi.ArgumentList.Add("--remove");
             psi.ArgumentList.Add($"tcp:{_port}");

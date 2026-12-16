@@ -1,32 +1,36 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>RomExtractor</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
-    <Platforms>x64</Platforms>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'ARM64'">win-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
     <UseWinUI>true</UseWinUI>
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
     <SelfContained>true</SelfContained>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <WindowsAppSDKBootstrapAutoInitialize>true</WindowsAppSDKBootstrapAutoInitialize>
+    <!-- 此版 WebView2 的 targets 会按构建机 SDK 架构覆盖 ARM64 目标，显式选择原生组件。 -->
+    <WebView2EnableCsWinRTProjectionExcludeCoreRef Condition="'$(RuntimeIdentifier)' == 'win-arm64'">true</WebView2EnableCsWinRTProjectionExcludeCoreRef>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>RomExtractor</AssemblyName>
     <!-- 版本号需与 setup.iss 的 AppVersion 手工同步。
          Version 必须是合法 NuGet 版本（不认 0.0.3Beta 这种无连字符写法），预发布标签放 InformationalVersion -->
-    <Version>0.0.3</Version>
-    <InformationalVersion>0.0.3Beta</InformationalVersion>
+    <Version>0.0.5</Version>
+    <InformationalVersion>0.0.5Beta</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Company>GENSHIN-HUTAO</Company>
     <Authors>GENSHIN-HUTAO</Authors>
     <Product>Little Tao Cat Mi Flash Tool</Product>
     <Copyright>Copyright © 2026 GENSHIN-HUTAO</Copyright>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <DefineConstants Condition="'$(HideEdlFlashing)' == 'true'">$(DefineConstants);HIDE_EDL_FLASHING</DefineConstants>
     <!-- 不继承 NuGet 包声明的框架引用：System.Reactive（Zeroconf 的传递依赖）在其
          net*-windows 资产上声明 Microsoft.WindowsDesktop.App，会把整个 WPF/WinForms
          运行时（约 59 MB 未压缩）拖进自包含发布，安装包胖 20+ MB。本应用不使用
@@ -49,14 +53,25 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.14" />
     <!-- Zeroconf 的传递依赖，钉在 6.x 取较新版本；框架引用的剥离见上方 DisableTransitiveFrameworkReferences -->
     <PackageReference Include="System.Reactive" Version="6.0.1" />
+    <PackageReference Include="SharpZipLib" Version="1.4.2" />
+    <PackageReference Include="SharpCompress" Version="0.50.12" />
     <PackageReference Include="QRCoder" Version="1.8.1" />
     <PackageReference Include="Zeroconf" Version="3.7.16" />
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="tools\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="tools\**\*" Exclude="tools\native\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="tools\native\arm64\**\*" Condition="'$(RuntimeIdentifier)' == 'win-arm64'" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="licenses\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-arm64\native_uap\Microsoft.Web.WebView2.Core.dll" Condition="'$(RuntimeIdentifier)' == 'win-arm64'" Link="Microsoft.Web.WebView2.Core.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <Target Name="SelectArm64WebView2Loader" BeforeTargets="AssignTargetPaths" Condition="'$(RuntimeIdentifier)' == 'win-arm64'">
+    <ItemGroup>
+      <Content Remove="@(Content)" Condition="'%(Content.Filename)%(Content.Extension)' == 'WebView2Loader.dll'" />
+      <Content Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-arm64\native\WebView2Loader.dll" Link="runtimes\win-arm64\native\WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>

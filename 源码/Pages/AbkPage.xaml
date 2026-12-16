@@ -29,8 +29,9 @@
         <Pivot Grid.Row="1" x:Name="AbkPivot" Title="" Padding="0,4,0,0" SelectionChanged="OnAbkPivotChanged">
             <PivotItem Header="构建配置" Margin="0">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
-                              HorizontalScrollBarVisibility="Disabled" ZoomMode="Disabled">
-                    <StackPanel Padding="0,0,12,0">
+                              HorizontalScrollBarVisibility="Disabled" ZoomMode="Disabled"
+                              Padding="{StaticResource PageScrollViewerGutter}">
+                    <StackPanel>
 
                 <!-- ① 授权 -->
                 <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
@@ -158,6 +159,7 @@
                                     <ComboBoxItem Content="android14" Tag="android14"/>
                                     <ComboBoxItem Content="android15" Tag="android15"/>
                                     <ComboBoxItem Content="android16" Tag="android16"/>
+                                    <ComboBoxItem Content="android17" Tag="android17"/>
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="0" Grid.Column="1">
@@ -168,6 +170,7 @@
                                     <ComboBoxItem Content="6.1" Tag="6.1"/>
                                     <ComboBoxItem Content="6.6" Tag="6.6"/>
                                     <ComboBoxItem Content="6.12" Tag="6.12"/>
+                                    <ComboBoxItem Content="6.18" Tag="6.18"/>
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="0" Grid.Column="2">
@@ -178,20 +181,19 @@
 
                             <StackPanel Grid.Row="1" Grid.Column="0">
                                 <TextBlock Text="KernelSU 变体" Style="{StaticResource FieldLabelStyle}"/>
-                                <ComboBox x:Name="KsuBox" SelectedIndex="3">
+                                <ComboBox x:Name="KsuBox" SelectedIndex="0">
                                     <ComboBoxItem Content="None（无 Root）" Tag="None"/>
+                                    <ComboBoxItem Content="NyaSU" Tag="NyaSU"/>
                                     <ComboBoxItem Content="Official" Tag="Official"/>
+                                    <ComboBoxItem Content="BakaSU" Tag="BakaSU"/>
                                     <ComboBoxItem Content="SukiSU" Tag="SukiSU"/>
-                                    <ComboBoxItem Content="ReSukiSU" Tag="ReSukiSU"/>
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="1" Grid.Column="1">
                                 <TextBlock Text="KSU 分支" Style="{StaticResource FieldLabelStyle}"/>
-                                <ComboBox x:Name="BranchBox" SelectedIndex="2">
+                                <ComboBox x:Name="BranchBox" SelectedIndex="0" IsEnabled="False"
+                                          ToolTipService.ToolTip="上游工作流当前只接受 Stable(标准)，该值固定提交">
                                     <ComboBoxItem Content="Stable(标准)" Tag="Stable(标准)"/>
-                                    <ComboBoxItem Content="Dev(开发)" Tag="Dev(开发)"/>
-                                    <ComboBoxItem Content="Latest(最新)" Tag="Latest(最新)"/>
-                                    <ComboBoxItem Content="Custom(自定义)" Tag="Custom(自定义)"/>
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel Grid.Row="1" Grid.Column="2">
@@ -224,9 +226,13 @@
                                 <ToggleSwitch x:Name="DdkSw" Grid.Row="0" Grid.Column="2" Header="DDK 防格机 LSM" OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
                                 <ToggleSwitch x:Name="NtsyncSw" Grid.Row="1" Grid.Column="0" Header="NTsync" OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
                                 <ToggleSwitch x:Name="NetSw" Grid.Row="1" Grid.Column="1" Header="网络增强（IPSet+BBR）" OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
-                                <ToggleSwitch x:Name="KpmSw" Grid.Row="1" Grid.Column="2" Header="KPM" OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
+                                <ToggleSwitch x:Name="KpmSw" Grid.Row="1" Grid.Column="2" Header="KPM（上游暂未启用）"
+                                              IsEnabled="False" ToolTipService.ToolTip="当前标准构建工作流固定关闭 KPM"
+                                              OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
                                 <ToggleSwitch x:Name="RekernelSw" Grid.Row="2" Grid.Column="0" Header="Re-Kernel" OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
-                                <ToggleSwitch x:Name="CancelSusfsSw" Grid.Row="2" Grid.Column="1" Header="启用 SUSFS" OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
+                                <ToggleSwitch x:Name="CancelSusfsSw" Grid.Row="2" Grid.Column="1" Header="SUSFS（上游暂未启用）"
+                                              IsEnabled="False" ToolTipService.ToolTip="当前标准构建工作流固定关闭 SUSFS"
+                                              OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
                                 <ToggleSwitch x:Name="SuppOpSw" Grid.Row="2" Grid.Column="2" Header="一加 8E 支持" OffContent="" OnContent="" MinWidth="0" FontSize="12"/>
                             </Grid>
 
@@ -241,7 +247,7 @@
                             </Expander>
 
                             <Expander Grid.Row="5" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
-                                      Header="KPM 扩展选项">
+                                      Header="KPM 扩展选项（当前工作流未启用）" IsEnabled="False">
                                 <StackPanel Spacing="8" Margin="0,6,0,0">
                                     <TextBlock Text="启用自定义 KPM 超级密码" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center"/>
                                     <ToggleSwitch x:Name="KpmPwdSw" OffContent="" OnContent="" MinWidth="0" FontSize="12" Toggled="OnKpmPwdToggled"/>
@@ -295,7 +301,8 @@
                             </Expander>
 
                             <Expander Grid.Row="8" Grid.ColumnSpan="3" Margin="0,4,0,0" HorizontalAlignment="Stretch"
-                                      Header="外部模块（勾选后随内核编译集成）" ToolTipService.ToolTip="模块目录来自 ABK 仓库 abk-modules.json">
+                                      Header="ABK 模块目录（选择后作为构建模块仓库提交）"
+                                      ToolTipService.ToolTip="适配上游 nyasu_modules：每行一个 Git 仓库 URL，模块集可筛选子模块">
                                 <StackPanel Margin="0,6,0,0">
                                     <Grid ColumnSpacing="8" RowSpacing="6">
                                         <Grid.ColumnDefinitions>
@@ -367,10 +374,13 @@
                                                             <DataTemplate>
                                                                 <Grid ColumnSpacing="8" Margin="0,2">
                                                                     <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="Auto"/>
                                                                         <ColumnDefinition Width="*"/>
                                                                         <ColumnDefinition Width="Auto"/>
                                                                     </Grid.ColumnDefinitions>
-                                                                    <StackPanel>
+                                                                    <CheckBox Grid.Column="0" IsChecked="{Binding Checked, Mode=TwoWay}"
+                                                                              VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                                    <StackPanel Grid.Column="1">
                                                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                                                             <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold"/>
                                                                             <TextBlock Text="{Binding Id}" FontSize="11" VerticalAlignment="Center"
@@ -379,23 +389,6 @@
                                                                         <TextBlock Text="{Binding Description}" FontSize="11" TextWrapping="Wrap"
                                                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                                                    MaxLines="2" TextTrimming="CharacterEllipsis"/>
-                                                                    </StackPanel>
-                                                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                                        <TextBlock Text="阶段" FontSize="11" VerticalAlignment="Center"
-                                                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                                                        <ItemsControl ItemsSource="{Binding StageOptions}">
-                                                                            <ItemsControl.ItemsPanel>
-                                                                                <ItemsPanelTemplate>
-                                                                                    <StackPanel Orientation="Horizontal"/>
-                                                                                </ItemsPanelTemplate>
-                                                                            </ItemsControl.ItemsPanel>
-                                                                            <ItemsControl.ItemTemplate>
-                                                                                <DataTemplate>
-                                                                                    <CheckBox IsChecked="{Binding Checked, Mode=TwoWay}" Margin="2,0"
-                                                                                              Content="{Binding Hint}" FontSize="11"/>
-                                                                                </DataTemplate>
-                                                                            </ItemsControl.ItemTemplate>
-                                                                        </ItemsControl>
                                                                     </StackPanel>
                                                                 </Grid>
                                                             </DataTemplate>
@@ -407,10 +400,10 @@
                                     </ItemsControl>
                                     <TextBlock x:Name="ModulesHint" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               Text="点击「刷新模块列表」从仓库根目录 abk-modules.json 拉取官方模块；每行可勾选模块并独立勾选阶段（after_patch=补丁后 / before_build=编译前，可多选），勾选后将以 module:仓库URL;阶段 格式写入 custom_external_modules 随构建提交，多个用 | 分隔。"/>
+                                               Text="从 ABK_repo 拉取目录。勾选普通模块会提交仓库 URL；模块集可展开并单独选择子模块，最终按上游 nyasu_modules 的逐行仓库格式提交。"/>
                                     <TextBox x:Name="ModulesPreview" IsReadOnly="True" FontFamily="{StaticResource MonoFont}"
                                              FontSize="11" TextWrapping="Wrap" MaxHeight="64" Margin="0,6,0,0"
-                                             PlaceholderText="custom_external_modules 预览"/>
+                                             PlaceholderText="nyasu_modules 预览"/>
                                 </StackPanel>
                             </Expander>
 
@@ -419,12 +412,6 @@
 
                         <!-- LOS 自定义源码模式参数 -->
                         <StackPanel x:Name="LosParamsPanel" Visibility="Collapsed" Margin="0,10,0,0" Spacing="8">
-                            <Border Background="{ThemeResource SystemFillColorCautionBackgroundBrush}"
-                                    CornerRadius="6" Padding="10,8" Margin="0,0,0,4">
-                                <TextBlock TextWrapping="Wrap" FontSize="12"
-                                           Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                           Text="⚠ 上游 workflows 目录里没有 kernel-source.yml（官方 CLI 可用的工作流只有 kernel-custom.yml / oneplus-custom.yml / kernel-a12~a16 这批）。本模式按 kernel-source.yml 提交，若失败请改用「标准构建 (AOSP)」。"/>
-                            </Border>
                             <TextBlock Text="内核版本配置" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,4"/>
                             <StackPanel>
                                 <TextBlock Text="源码仓库" Style="{StaticResource FieldLabelStyle}"/>
@@ -438,13 +425,18 @@
                                 <TextBlock Text="仓库访问方式" Style="{StaticResource FieldLabelStyle}"/>
                                 <ComboBox x:Name="SourceAccessBox" SelectedIndex="0">
                                     <ComboBoxItem Content="公开 HTTPS Git" Tag="public_https"/>
-                                    <ComboBoxItem Content="私有 HTTPS Git" Tag="private_https"/>
-                                    <ComboBoxItem Content="SSH" Tag="ssh"/>
+                                    <ComboBoxItem Content="私有 GitHub HTTPS（需在 fork 配置 Token）" Tag="private_https"/>
                                 </ComboBox>
                             </StackPanel>
                             <StackPanel>
-                                <TextBlock Text="工具链 / manifest 月份" Style="{StaticResource FieldLabelStyle}"/>
-                                <TextBox x:Name="SourceCommitBox" PlaceholderText="如 2024-11，留空=最新"/>
+                                <TextBlock Text="AOSP manifest 补丁月份" Style="{StaticResource FieldLabelStyle}"/>
+                                <TextBox x:Name="SourceCommitBox" Text="2025-09"
+                                         PlaceholderText="必填：YYYY-MM 或 lts"/>
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="内核版本覆盖（可选）" Style="{StaticResource FieldLabelStyle}"/>
+                                <TextBox x:Name="SourceKernelVersionOverrideBox"
+                                         PlaceholderText="留空=从源码 Makefile 自动检测，如 6.1.75"/>
                             </StackPanel>
                             <StackPanel>
                                 <TextBlock Text="设备名称或代号（可选）" Style="{StaticResource FieldLabelStyle}"/>
@@ -543,22 +535,27 @@
                             <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,4,0,0">
                                 <StackPanel>
                                     <TextBlock Text="KSU 变体" Style="{StaticResource FieldLabelStyle}"/>
-                                    <ComboBox x:Name="OpKsuBox" Width="130" SelectedIndex="1">
-                                        <ComboBoxItem Content="Official" Tag="Official"/>
-                                        <ComboBoxItem Content="SukiSU" Tag="SukiSU"/>
-                                        <ComboBoxItem Content="ReSukiSU" Tag="ReSukiSU"/>
+                                    <ComboBox x:Name="OpKsuBox" Width="130" SelectedIndex="0">
                                         <ComboBoxItem Content="None" Tag="None"/>
+                                        <ComboBoxItem Content="NyaSU" Tag="NyaSU"/>
+                                        <ComboBoxItem Content="Official" Tag="Official"/>
+                                        <ComboBoxItem Content="BakaSU" Tag="BakaSU"/>
+                                        <ComboBoxItem Content="SukiSU" Tag="SukiSU"/>
                                     </ComboBox>
                                 </StackPanel>
                             </StackPanel>
                             <StackPanel Spacing="8" Margin="0,6,0,0">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="启用 SUSFS" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
-                                    <ToggleSwitch x:Name="OpSusfsToggle" IsOn="False" Toggled="OnOpToggleChanged"/>
+                                    <TextBlock Text="SUSFS（上游当前禁用）" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
+                                    <ToggleSwitch x:Name="OpSusfsToggle" IsOn="False" IsEnabled="False"
+                                                  ToolTipService.ToolTip="当前 OnePlus 工作流固定关闭 SUSFS"
+                                                  Toggled="OnOpToggleChanged"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="启用 KPM" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
-                                    <ToggleSwitch x:Name="OpKpmToggle" IsOn="False" Toggled="OnOpToggleChanged"/>
+                                    <TextBlock Text="KPM（上游当前禁用）" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
+                                    <ToggleSwitch x:Name="OpKpmToggle" IsOn="False" IsEnabled="False"
+                                                  ToolTipService.ToolTip="当前 OnePlus 工作流固定关闭 KPM"
+                                                  Toggled="OnOpToggleChanged"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <TextBlock Text="LZ4KD" VerticalAlignment="Center" Style="{StaticResource FieldLabelStyle}"/>
@@ -584,6 +581,18 @@
                                 </StackPanel>
                             </StackPanel>
                         </StackPanel>
+
+                        <Expander Header="附加 NyaSU 模块仓库（适用于当前构建模式）"
+                                  Margin="0,10,0,0" IsExpanded="False">
+                            <StackPanel Spacing="6" Margin="0,6,0,0">
+                                <TextBlock Text="每行填写一个 Git 仓库 URL；模块集子模块可写成 仓库URL#children=id1,id2。"
+                                           Style="{StaticResource HintTextStyle}"/>
+                                <TextBox x:Name="NyaSuModulesBox" TextWrapping="Wrap"
+                                         AcceptsReturn="True" MinHeight="72" MaxHeight="144"
+                                         TextChanged="OnNyaSuModulesChanged"
+                                         PlaceholderText="https://github.com/owner/module-repository.git"/>
+                            </StackPanel>
+                        </Expander>
                     </StackPanel>
                 </Border>
 
@@ -593,8 +602,9 @@
 
             <PivotItem Header="构建运行" Margin="0">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
-                              HorizontalScrollBarVisibility="Disabled" ZoomMode="Disabled">
-                    <StackPanel Padding="0,0,12,0">
+                              HorizontalScrollBarVisibility="Disabled" ZoomMode="Disabled"
+                              Padding="{StaticResource PageScrollViewerGutter}">
+                    <StackPanel>
 
                 <!-- ③ 运行 -->
                 <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
@@ -704,8 +714,9 @@
 
             <PivotItem Header="构建产物" Margin="0">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
-                              HorizontalScrollBarVisibility="Disabled" ZoomMode="Disabled">
-                    <StackPanel Padding="0,0,12,0">
+                              HorizontalScrollBarVisibility="Disabled" ZoomMode="Disabled"
+                              Padding="{StaticResource PageScrollViewerGutter}">
+                    <StackPanel>
 
                 <!-- ④ 产物 -->
                 <Border Style="{StaticResource SectionCardStyle}">

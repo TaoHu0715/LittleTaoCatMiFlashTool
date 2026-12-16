@@ -49,13 +49,24 @@ public sealed partial class LogcatPage : Page
         InitializeComponent();
         _queue = DispatcherQueue.GetForCurrentThread();
         LogcatSourceBox.SelectionChanged += OnLogcatSourceChanged;
-        Loaded += (_, _) =>
-        {
-            // TextBox 的滚动条在模板里，取一次内部 ScrollViewer 监听用户滚动
-            _previewScroll ??= FindScrollViewer(LogcatPreviewBox);
-            if (_previewScroll is not null)
-                _previewScroll.ViewChanged += OnPreviewScrollChanged;
-        };
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        // 缓存页面反复导航时先移除旧订阅，再绑定当前模板里的滚动条。
+        DetachPreviewScroll();
+        _previewScroll = FindScrollViewer(LogcatPreviewBox);
+        if (_previewScroll is not null) _previewScroll.ViewChanged += OnPreviewScrollChanged;
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e) => DetachPreviewScroll();
+
+    private void DetachPreviewScroll()
+    {
+        if (_previewScroll is not null) _previewScroll.ViewChanged -= OnPreviewScrollChanged;
+        _previewScroll = null;
     }
 
     private static ScrollViewer? FindScrollViewer(DependencyObject root)
@@ -102,14 +113,44 @@ public sealed partial class LogcatPage : Page
     {
         if (_logcatCts is not null || _logcatStarting || _bugreportRunning) return; // 已有抓取/报告在跑
         _logcatStarting = true; // 先占位：下面有多个 await，不占位快速双击会并发起两条 adb 抓取
+        string? file = null;
+        try
+        {
+            file = await StartLogcatCaptureAsync();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogcatStatusText.Text = $"logcat 启动失败: {ex.Message}";
+            Logs.Log("err", $"[-] logcat 启动失败: {ex.Message}");
+        }
+        finally
+        {
+            // 启动检查、PID 解析、创建文件和实际抓取共用同一个收尾出口。
+            lock (_logcatLock)
+            {
+                var writer = _logcatWriter;
+                _logcatWriter = null;
+                try { writer?.Dispose(); } catch { }
+            }
+            _logcatCts?.Dispose();
+            _logcatCts = null;
+            _logcatStarting = false;
+            SetCaptureUi(busy: false);
+        }
+        if (file is not null) CompleteLogcatCapture(file);
+    }
+
+    private async Task<string?> StartLogcatCaptureAsync()
+    {
         var adb = AndroidTools.ToolPath("adb.exe");
-        if (adb is null) { LogcatStatusText.Text = "未找到 adb.exe"; _logcatStarting = false; return; }
+        if (adb is null) { LogcatStatusText.Text = "未找到 adb.exe"; return null; }
         var serial = ResolveTargetSerial();
-        if (string.IsNullOrEmpty(serial)) { LogcatStatusText.Text = "请先连接一台 adb 设备并选中它（右上角设备列表）"; _logcatStarting = false; return; }
+        if (string.IsNullOrEmpty(serial)) { LogcatStatusText.Text = "请先连接一台 adb 设备并选中它（右上角设备列表）"; return null; }
 
         // 只有真正处于 device 状态才开流：离线/未授权时 adb 会把错误文本当内容吐进文件
         var state = (await SafeLinesAsync(adb, $"-s {serial} get-state", CancellationToken.None)).FirstOrDefault()?.Trim();
-        if (state != "device") { LogcatStatusText.Text = "设备不在 adb 状态（未连接 / 未授权 / 离线），请检查后重试"; _logcatStarting = false; return; }
+        if (state != "device") { LogcatStatusText.Text = "设备不在 adb 状态（未连接 / 未授权 / 离线），请检查后重试"; return null; }
 
         var dmesg = LogcatSourceBox.SelectedIndex == 1;
         var wantRoot = LogcatRootFirst.IsChecked == true;
@@ -144,8 +185,7 @@ public sealed partial class LogcatPage : Page
             {
                 LogcatStatusText.Text = "未取得 root（设备未 root / 拒绝授权 / su 不可用），已中止；取消勾选「用 root 抓取」可按普通权限抓";
                 Logs.Log("err", "[-] logcat: 勾选了 root 抓取但 su 未授权");
-                _logcatStarting = false;
-                return;
+                return null;
             }
         }
         if (dmesg && suPrefix.Length == 0)
@@ -198,8 +238,7 @@ public sealed partial class LogcatPage : Page
             {
                 LogcatStatusText.Text = $"选中的进程都没在运行：{string.Join("、", procSel)}；请先启动目标应用或点「刷新列表」";
                 Logs.Log("err", "[-] logcat: 进程过滤未匹配到任何 PID");
-                _logcatStarting = false;
-                return;
+                return null;
             }
             pidArg = string.Join(",", pids);
             Logs.Log("info", $"[*] 进程过滤：{string.Join("、", procSel)} → PID {pidArg}");
@@ -213,7 +252,7 @@ public sealed partial class LogcatPage : Page
             Directory.CreateDirectory(dir);
             _logcatWriter = new StreamWriter(file, false, new UTF8Encoding(false)) { AutoFlush = false };
         }
-        catch (Exception ex) { LogcatStatusText.Text = $"无法创建输出文件: {ex.Message}"; _logcatStarting = false; return; }
+        catch (Exception ex) { LogcatStatusText.Text = $"无法创建输出文件: {ex.Message}"; return null; }
         _logcatFile = file;
         Interlocked.Exchange(ref _logcatLines, 0);
         Interlocked.Exchange(ref _logcatRaw, 0);
@@ -256,43 +295,39 @@ public sealed partial class LogcatPage : Page
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { _queue.TryEnqueue(() => Logs.Log("err", $"[-] logcat 抓取出错: {ex.Message}")); }
-        finally
+        return file;
+    }
+
+    private void CompleteLogcatCapture(string file)
+    {
+        // 回到 UI 线程收尾（async void 的延续上下文）；设备拔线时 adb 自然退出也走这里
+        // 结束时预览若还停在暂停态，把最终尾部内容刷上屏（之后不会再有更新）
+        if (!_previewFollow)
         {
-            // 回到 UI 线程收尾（async void 的延续上下文）；设备拔线时 adb 自然退出也走这里
-            _logcatStarting = false;
-            // 结束时预览若还停在暂停态，把最终尾部内容刷上屏（之后不会再有更新）
-            if (!_previewFollow)
-            {
-                _previewFollow = true;
-                FlushLogcatPreview();
-            }
-            var lines = Interlocked.Read(ref _logcatLines);
-            var raw = Interlocked.Read(ref _logcatRaw);
-            try { lock (_logcatLock) { _logcatWriter?.Flush(); _logcatWriter?.Dispose(); } } catch { }
-            _logcatWriter = null;
-            _logcatCts?.Dispose();
-            _logcatCts = null;
-            SetCaptureUi(busy: false);
-            if (lines == 0)
-            {
-                try { File.Delete(file); } catch { } // 空文件没有价值，不留垃圾
-                LogcatStatusText.Text = raw > 0
-                    ? $"没有匹配关键字的行（共读取 {raw:N0} 行）"
-                    : "没有抓到内容（设备可能已断开 / 该缓冲没有输出）";
-                LogcatOpenFolderBtn.IsEnabled = false;
-                Logs.Log("err", raw > 0 ? $"[-] logcat 无匹配行（共读取 {raw:N0} 行）" : "[-] logcat 没有抓到内容");
-            }
-            else
-            {
-                var filtered = raw > lines ? $"（关键字过滤：共读取 {raw:N0} 行）" : "";
-                LogcatStatusText.Text = _logcatCapHit
-                    ? $"已达大小上限 {FmtBytes(_logcatCapBytes)}，已停止并保存 {lines:N0} 行 → {file}"
-                    : $"已保存 {lines:N0} 行{filtered} → {file}";
-                LogcatOpenFolderBtn.IsEnabled = File.Exists(file);
-                Logs.Log("ok", $"[+] logcat 已保存 {lines:N0} 行 → {file}");
-            }
-            try { EncryptedLogger.Log(lines > 0 ? "INFO" : "ERROR", "抓取logcat结果", $"lines={lines}, raw={raw}, capHit={_logcatCapHit}, file={file}"); } catch { }
+            _previewFollow = true;
+            FlushLogcatPreview();
         }
+        var lines = Interlocked.Read(ref _logcatLines);
+        var raw = Interlocked.Read(ref _logcatRaw);
+        if (lines == 0)
+        {
+            try { File.Delete(file); } catch { } // 空文件没有价值，不留垃圾
+            LogcatStatusText.Text = raw > 0
+                ? $"没有匹配关键字的行（共读取 {raw:N0} 行）"
+                : "没有抓到内容（设备可能已断开 / 该缓冲没有输出）";
+            LogcatOpenFolderBtn.IsEnabled = false;
+            Logs.Log("err", raw > 0 ? $"[-] logcat 无匹配行（共读取 {raw:N0} 行）" : "[-] logcat 没有抓到内容");
+        }
+        else
+        {
+            var filtered = raw > lines ? $"（关键字过滤：共读取 {raw:N0} 行）" : "";
+            LogcatStatusText.Text = _logcatCapHit
+                ? $"已达大小上限 {FmtBytes(_logcatCapBytes)}，已停止并保存 {lines:N0} 行 → {file}"
+                : $"已保存 {lines:N0} 行{filtered} → {file}";
+            LogcatOpenFolderBtn.IsEnabled = File.Exists(file);
+            Logs.Log("ok", $"[+] logcat 已保存 {lines:N0} 行 → {file}");
+        }
+        try { EncryptedLogger.Log(lines > 0 ? "INFO" : "ERROR", "抓取logcat结果", $"lines={lines}, raw={raw}, capHit={_logcatCapHit}, file={file}"); } catch { }
     }
 
     private void SetCaptureUi(bool busy)
@@ -471,7 +506,8 @@ public sealed partial class LogcatPage : Page
         {
             if (!File.Exists(_logcatFile)) return;
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-                "explorer.exe", $"/select,\"{_logcatFile}\"") { UseShellExecute = true });
+                "explorer.exe", $"/select,\"{_logcatFile}\"")
+            { UseShellExecute = true });
         }
         catch { }
     }

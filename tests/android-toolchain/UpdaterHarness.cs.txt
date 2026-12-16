@@ -1,0 +1,117 @@
+global using System;
+global using System.IO;
+global using System.Linq;
+global using System.Collections.Generic;
+global using System.Threading;
+global using System.Threading.Tasks;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+namespace RomExtractor.Services;
+
+public static class AbkStore { public static string? Load() => null; }
+public static class GitHubService
+{
+    public static bool HasAuthToken => true;
+    public static void NewClient(string token) => throw new InvalidOperationException("No network client is allowed.");
+    public sealed class GhRelease { public string TagName = "offline-test"; public List<GhReleaseAsset> Assets = new(); }
+    public sealed class GhReleaseAsset { public string Name = "", BrowserDownloadUrl = ""; public string? Digest; }
+    public static GhRelease Release = new();
+    public static Task<GhRelease?> GetNewestReleaseAsync(string repo, CancellationToken ct) => Task.FromResult<GhRelease?>(Release);
+    public static Task DownloadReleaseAssetAsync(string url, string dest, IProgress<(long Got, long Total)>? progress,
+        CancellationToken ct, string? sha256 = null, Action<string>? log = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!Path.IsPathFullyQualified(url) || !File.Exists(url)) throw new InvalidOperationException("Only existing local fixture paths are allowed.");
+        File.Copy(url, dest, true); return Task.CompletedTask;
+    }
+}
+
+public static class UpdaterChecks
+{
+    public static async Task<int> RunAsync(string manifestPath, string scratch)
+    {
+        var checks = 0;
+        void Check(bool value, string message)
+        {
+            if (!value) throw new InvalidOperationException("FAIL: " + message);
+            checks++; Console.WriteLine("PASS: " + message);
+        }
+        using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var component = manifest.RootElement.GetProperty("components").EnumerateArray().Single(c => c.GetProperty("id").GetString() == "scrcpy");
+        File.WriteAllText(Path.Combine(UpdateTestPaths.BuiltinRoot, "versions.json"), JsonSerializer.Serialize(new { schema = 1, components = new[] { component } }));
+        Check(component.GetProperty("atomic").GetBoolean(), "scrcpy updates are configured as atomic");
+        var builtin = Path.Combine(UpdateTestPaths.BuiltinRoot, "platform-tools");
+        var target = Path.Combine(UpdateTestPaths.OverrideRoot, "platform-tools");
+        var builtinSnapshot = Snapshot(builtin);
+        foreach (var sdl in new[] { "SDL2.dll", "SDL3.dll" })
+        {
+            var fixture = Path.Combine(scratch, "archive-" + sdl);
+            Fixtures.Bundle(fixture, sdl, 5);
+            Fixtures.File(fixture, "libextra-new-dependency.dll", 5);
+            if (sdl == "SDL3.dll") Fixtures.File(fixture, "scrcpy.png", 5);
+            Fixtures.File(fixture, "AdbWinApi.dll", 99); Fixtures.File(fixture, "AdbWinUsbApi.dll", 99);
+            Fixtures.File(fixture, "adb.exe", 99);
+            Fixtures.File(target, "old-runtime-not-to-carry.dll", 1);
+            var zip = MakeZip(fixture, scratch);
+            GitHubService.Release.Assets = new() { new() { Name = "scrcpy-win64-offline.zip", BrowserDownloadUrl = zip } };
+            GitHubService.Release.TagName = sdl + "-offline";
+            var tag = await ToolsUpdateService.ApplyAsync("scrcpy", null, null, CancellationToken.None);
+            Check(tag == sdl + "-offline" && AndroidToolchain.IsCompleteScrcpyBundle(target), "whole-runtime update accepts the release's matching " + sdl);
+            Check(File.Exists(Path.Combine(target, "libextra-new-dependency.dll")), "new release DLL dependencies are included without hardcoded version names");
+            Check(File.Exists(Path.Combine(target, "scrcpy.png")) == (sdl == "SDL3.dll"),
+                "release icons are preserved when present, and are optional when absent");
+            Check(!Fixtures.SharedNames.Any(n => File.Exists(Path.Combine(target, n))), "scrcpy update does not install stock ADB or its DLLs over the shared connection set");
+            Check(!File.Exists(Path.Combine(target, "old-runtime-not-to-carry.dll")), "scrcpy update does not carry incompatible old native files forward");
+            Check(Snapshot(builtin) == builtinSnapshot, "scrcpy update leaves the imported MeowArch files and builtin runtime unchanged");
+            var status = (await ToolsUpdateService.CheckAllAsync(null, CancellationToken.None)).Single();
+            Check(status.CurrentVersion == tag && status.AppliedVersion == tag, "component status reports the applied runtime version");
+        }
+        var original = Snapshot(target);
+        foreach (var defect in new[] { "scrcpy-server", "swresample-99.dll", "SDL3.dll", "corrupt-dll" })
+        {
+            var fixture = Path.Combine(scratch, "bad-" + defect); Fixtures.Bundle(fixture, "SDL3.dll", 8);
+            if (defect == "corrupt-dll") File.WriteAllText(Path.Combine(fixture, "avcodec-99.dll"), new string('x', 512));
+            else File.Delete(Path.Combine(fixture, defect));
+            GitHubService.Release.Assets[0].BrowserDownloadUrl = MakeZip(fixture, scratch);
+            try
+            {
+                await ToolsUpdateService.ApplyAsync("scrcpy", null, null, CancellationToken.None);
+                throw new InvalidOperationException("Broken runtime was accepted.");
+            }
+            catch (Exception ex) when (ex is not InvalidOperationException)
+            {
+                Check(Snapshot(target) == original && Snapshot(builtin) == builtinSnapshot,
+                    "incomplete/corrupt update preserves the complete previous runtime: " + defect);
+            }
+        }
+        using var canceled = new CancellationTokenSource(); canceled.Cancel();
+        try
+        {
+            await ToolsUpdateService.ApplyAsync("scrcpy", null, null, canceled.Token);
+            throw new InvalidOperationException("Canceled update was accepted.");
+        }
+        catch (OperationCanceledException) { Check(Snapshot(target) == original, "canceled update preserves the previous runtime"); }
+
+        File.Delete(Path.Combine(target, "scrcpy-server"));
+        ToolsUpdateService.EnsureDirComplete("platform-tools");
+        Check(!File.Exists(Path.Combine(target, "scrcpy-server")), "legacy directory repair no longer mixes bundled files into an updated scrcpy");
+        var fallback = (await ToolsUpdateService.CheckAllAsync(null, CancellationToken.None)).Single();
+        Check(fallback.CurrentVersion == "3.1" && fallback.AppliedVersion is null && fallback.Error!.Contains("内置版本"),
+            "invalid legacy override reports the builtin runtime actually selected");
+        ToolsUpdateService.RestoreBuiltin("scrcpy");
+        Check(!Directory.Exists(target) && Snapshot(builtin) == builtinSnapshot &&
+            AndroidToolchain.Resolve("adb.exe", UpdateTestPaths.BuiltinRoot, UpdateTestPaths.OverrideRoot) == Path.Combine(builtin, "adb.exe"),
+            "restoring scrcpy preserves the shared connection set");
+        return checks;
+    }
+    private static string MakeZip(string source, string scratch)
+    {
+        var zip = Path.Combine(scratch, Guid.NewGuid().ToString("N") + ".zip");
+        using var archive = ZipFile.Open(zip, ZipArchiveMode.Create);
+        foreach (var file in Directory.EnumerateFiles(source)) archive.CreateEntryFromFile(file, "scrcpy-test/" + Path.GetFileName(file));
+        return zip;
+    }
+    private static string Snapshot(string directory) => string.Join("\n", Directory.EnumerateFiles(directory).OrderBy(Path.GetFileName)
+        .Select(p => Path.GetFileName(p) + ":" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p)))));
+}

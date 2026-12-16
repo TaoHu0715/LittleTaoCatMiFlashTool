@@ -26,14 +26,14 @@
             </VisualStateGroup>
         </VisualStateManager.VisualStateGroups>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="2*" MinHeight="120"/>
         </Grid.RowDefinitions>
 
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Padding="{StaticResource PageScrollViewerGutter}">
+        <StackPanel Spacing="0">
         <StackPanel Style="{StaticResource PageHeaderPanelStyle}">
             <Border Style="{StaticResource PageBadgeStyle}">
                 <FontIcon Glyph="&#xE90F;" Style="{StaticResource PageBadgeIconStyle}"/>
@@ -41,7 +41,7 @@
             <TextBlock x:Name="PageTitle" Text="9008 深度刷机（Qualcomm EDL）" Style="{StaticResource PageTitleTextStyle}" Margin="0" VerticalAlignment="Center"/>
         </StackPanel>
         <!-- 状态栏（两行：设备状态 | 字库信息与设备选择，窄窗口不横向溢出） -->
-        <Border Grid.Row="1" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
+        <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
             <!-- 横向 ScrollViewer 兜底：窄窗口时出滚动条，不把字库/设备控件裁出窗外 -->
             <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
                           VerticalScrollBarVisibility="Disabled" Padding="0">
@@ -89,7 +89,7 @@
         </Border>
 
         <!-- 配置区 -->
-        <Border Grid.Row="2" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
+        <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,12">
             <Grid ColumnSpacing="10" RowSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -123,7 +123,7 @@
         </Border>
 
         <!-- 操作栏：两行按钮 + 进度；搜索/重启等在分区卡工具栏（star 行吸收高度，矮窗口不裁切） -->
-        <Grid Grid.Row="3" Margin="0,0,0,8" RowSpacing="6">
+        <Grid Margin="0,0,0,8" RowSpacing="6">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
@@ -158,7 +158,10 @@
         </Grid>
 
         <!-- 分区表 -->
-        <Border Grid.Row="4" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,8">
+        </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="1" Style="{StaticResource SectionCardStyle}" Margin="0,0,0,8">
             <Grid RowDefinitions="Auto,*">
                 <Grid Grid.Row="0" Margin="8,6" ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
@@ -175,7 +178,8 @@
                     <Button Grid.Column="2" x:Name="RebootBtn" Content="重启" FontSize="12" Click="OnReboot"/>
                     <Button Grid.Column="3" x:Name="CancelBtn" Content="取消" FontSize="12" IsEnabled="False" Click="OnCancel"/>
                 </Grid>
-                <ListView x:Name="PartList" Grid.Row="1" SelectionMode="None" Background="Transparent" Padding="0"
+                <ListView x:Name="PartList" Grid.Row="1" SelectionMode="None" Background="Transparent"
+                          Padding="{StaticResource PageScrollViewerGutter}"
                           ItemContainerStyle="{StaticResource ListItemContainerStyle}">
                 <ListView.Header>
                     <Grid Padding="10,6" ColumnSpacing="8" MinWidth="400" Background="{ThemeResource SubtleFillColorSecondaryBrush}">

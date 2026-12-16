@@ -3,19 +3,6 @@ using System.Xml.Linq;
 
 namespace RomExtractor.Services.Edl;
 
-/// <summary>rawprogram*.xml 里的一个分区条目。</summary>
-public sealed class RawProgramEntry
-{
-    public string FileName { get; init; } = "";
-    public string Label { get; init; } = "";
-    public int PhysicalPartition { get; init; }
-    public long StartSector { get; init; }
-    public long NumSectors { get; init; }
-    public int SectorSize { get; init; } = 4096;
-    public bool Sparse { get; init; }
-    public long SizeKB { get; init; }
-}
-
 /// <summary>patch*.xml 里的一条修补指令（刷完分区表后修正 GPT 备份表偏移等）。</summary>
 public sealed class PatchEntry
 {
@@ -80,67 +67,37 @@ public sealed class EdlFlasher
         return int.TryParse(digits, out var v) ? v : 999;
     }
 
-    /// <summary>解析 rawprogram XML 的分区条目。</summary>
-    public static List<RawProgramEntry> ParseRawProgram(string rawProgramPath)
-    {
-        var list = new List<RawProgramEntry>();
-        var doc = XDocument.Load(rawProgramPath);
-
-        static long L(XElement e, string name, long def = 0)
-        {
-            var v = e.Attribute(name)?.Value;
-            if (string.IsNullOrWhiteSpace(v)) return def;
-            v = v.Trim();
-            if (v.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-                return Convert.ToInt64(v, 16);
-            return long.TryParse(v, out var r) ? r : def;
-        }
-
-        foreach (var e in doc.Descendants())
-        {
-            if (!e.Name.LocalName.Equals("program", StringComparison.OrdinalIgnoreCase)) continue;
-            var fname = e.Attribute("filename")?.Value?.Trim() ?? "";
-            var label = e.Attribute("label")?.Value?.Trim() ?? "";
-            // 空文件名的分区也保留（XML 里读到的“其他分区”，即使不刷入也展示）
-            if (string.IsNullOrWhiteSpace(fname) && string.IsNullOrWhiteSpace(label)) continue;
-            list.Add(new RawProgramEntry
-            {
-                FileName = fname,
-                Label = label,
-                PhysicalPartition = (int)L(e, "physical_partition_number"),
-                StartSector = L(e, "start_sector"),
-                NumSectors = L(e, "num_partition_sectors"),
-                SectorSize = (int)L(e, "SECTOR_SIZE_IN_BYTES", 4096),
-                Sparse = string.Equals(e.Attribute("sparse")?.Value, "true", StringComparison.OrdinalIgnoreCase),
-                SizeKB = L(e, "size_in_KB"),
-            });
-        }
-        return list;
-    }
-
     /// <summary>从 rawprogram XML 直接构建分区列表（厂商精确的扇区/文件，最安全）。</summary>
     public static List<EdlPartitionItem> LoadFromRawProgram(string rawProgramPath)
     {
-        var entries = ParseRawProgram(rawProgramPath);
+        var entries = EdlRawProgramXml.Read(rawProgramPath);
         var dir = Path.GetDirectoryName(rawProgramPath) ?? "";
         var list = new List<EdlPartitionItem>();
         foreach (var e in entries)
         {
             var file = ResolveImage(dir, e.FileName);
+            var dynamicSectors = e.NumSectors == 0 && file is not null && e.FileSectorOffset == 0
+                ? EdlImageGeometry.ResolveDynamicSectors(e.Sparse, new FileInfo(file).Length, e.SectorSize, file)
+                : e.NumSectors;
             var name = !string.IsNullOrWhiteSpace(e.Label)
                 ? e.Label
                 : Path.GetFileNameWithoutExtension(e.FileName);
             if (string.IsNullOrWhiteSpace(name)) continue;
+            if (e.NumSectors == 0 && dynamicSectors > 0)
+                // Dynamic rawprogram entries use 0 sectors; derive their logical extent from the raw image or sparse header.
+                System.Diagnostics.Debug.WriteLine($"[EDL] {name} sector count derived from image geometry: {dynamicSectors}");
             list.Add(new EdlPartitionItem
             {
                 Name = name,
                 PhysicalPartition = e.PhysicalPartition,
                 StartSector = e.StartSector,
-                NumSectors = e.NumSectors,
+                StartSectorExpression = e.StartSectorExpression,
+                FileSectorOffset = e.FileSectorOffset,
+                NumSectors = dynamicSectors,
                 FlashSectorSize = e.SectorSize,
-                SizeBytes = e.NumSectors * e.SectorSize,
+                SizeBytes = checked(dynamicSectors * e.SectorSize),
                 FilePath = file,
-                IsSelected = file is not null,
+                IsSelected = file is not null && e.FileSectorOffset == 0,
                 Source = "xml",
             });
         }
@@ -154,10 +111,14 @@ public sealed class EdlFlasher
         foreach (var p in paths)
         {
             try { all.AddRange(LoadFromRawProgram(p)); }
-            // 单个 LUN 的 XML 解析失败被静默跳过 = 整个 LUN 少刷而无提示，必须留痕
-            catch (Exception ex) { try { EncryptedLogger.Log("ERROR", "EdlFlasher", $"rawprogram 解析失败（该 LUN 将缺失）: {p}\n{ex.Message}"); } catch { } }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or System.Xml.XmlException
+                or UnauthorizedAccessException or OverflowException or ArgumentException)
+            {
+                throw new InvalidDataException($"{Path.GetFileName(p)}：{ex.Message}", ex);
+            }
         }
-        return all.OrderBy(x => x.PhysicalPartition).ThenBy(x => x.StartSector).ToList();
+        return all.OrderBy(x => x.PhysicalPartition)
+            .ThenBy(x => x.StartSectorExpression is not null).ThenBy(x => x.StartSector).ToList();
     }
 
     private static string? ResolveImage(string dir, string fileName)
@@ -258,9 +219,9 @@ public sealed class EdlFlasher
                 if (name.Contains("programmer") || name.Contains("firehose"))
                     info.ProgrammerPath = ResolveImage(dir, val);
                 else if (name.Contains("rawprogram"))
-                    { var r = ResolveImage(dir, val); if (r is not null) info.RawProgramPaths.Add(r); }
+                { var r = ResolveImage(dir, val); if (r is not null) info.RawProgramPaths.Add(r); }
                 else if (name.Contains("patch"))
-                    { var p = ResolveImage(dir, val); if (p is not null) info.PatchPaths.Add(p); }
+                { var p = ResolveImage(dir, val); if (p is not null) info.PatchPaths.Add(p); }
                 else if (name.Contains("storage") && name.Contains("config"))
                     info.StorageConfigPath = ResolveImage(dir, val);
             }
@@ -283,7 +244,7 @@ public sealed class EdlFlasher
             var buf = new byte[4];
             if (fs.Read(buf, 0, 4) < 4) return false;
             // sparse magic: 0x3AFF26ED (little-endian: ED 26 FF 3A)
-            return buf[0] == 0xED && buf[1] == 0x26 && buf[2] == 0xFF && buf[3] == 0x3A;
+            return buf[0] == 0x3A && buf[1] == 0xFF && buf[2] == 0x26 && buf[3] == 0xED;
         }
         catch { return false; }
     }
@@ -328,7 +289,7 @@ public sealed class EdlFlasher
         using var bw = new BinaryReader(fs);
         // sparse header（28 字节）：magic/major/minor/file_hdr_sz/chunk_hdr_sz/blk_sz/total_blks/total_chunks/checksum
         var magic = bw.ReadUInt32();
-        if (magic != 0x3AFF26ED) { log?.Invoke("[!] 非 sparse 镜像"); return false; }
+        if (magic != 0xED26FF3A) { log?.Invoke("[!] 非 sparse 镜像"); return false; }
         bw.ReadUInt16(); // major
         bw.ReadUInt16(); // minor
         var fileHdrSz = bw.ReadUInt16();

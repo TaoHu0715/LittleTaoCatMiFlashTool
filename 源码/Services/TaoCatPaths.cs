@@ -65,6 +65,10 @@ public static class TaoCatPaths
     /// <summary>下载根：TaoCat\。</summary>
     public static string DownloadRoot() => Path.Combine(DownloadsRoot(), "TaoCat");
 
+    public static string ManagedDownloadsDir() => Path.Combine(DownloadRoot(), "Downloads");
+
+    public static string RootManagerDir() => Path.Combine(DownloadRoot(), "RootManagers");
+
     /// <summary>GKI/ABK 构建产物根目录：默认 下载文件夹\TaoCat\ABK\；用户自定义后为所选目录。</summary>
     public static string AbkRoot() => CustomAbkRoot is { Length: > 0 } d
         ? d.TrimEnd('\\', '/')

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../源码/Services/Edl/EdlPowerResponse.cs" Link="EdlPowerResponse.cs" />
+    <Compile Include="../../源码/Services/Edl/EdlToolOutput.cs" Link="EdlToolOutput.cs" />
+  </ItemGroup>
+</Project>

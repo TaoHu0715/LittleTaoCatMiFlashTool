@@ -15,7 +15,8 @@
         </Grid.ColumnDefinitions>
 
         <!-- ═══ 左栏：控制区（抓取 / 过滤 / 进程选择） ═══ -->
-        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto"
+                      Padding="{StaticResource PageScrollViewerGutter}">
             <StackPanel Spacing="12">
 
                 <!-- 抓取控制 -->

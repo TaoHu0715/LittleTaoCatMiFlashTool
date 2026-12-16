@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
 
@@ -155,31 +154,11 @@ public static class Ak3Patcher
     private static async Task<int> RunAsync(string exe, IReadOnlyList<string> args, string dir, Action<string> log, CancellationToken ct,
         IReadOnlyDictionary<string, string>? env = null)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName = exe,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            WorkingDirectory = dir,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
+        var psi = ProcessRunner.CreateStartInfo(exe, args, dir, Encoding.UTF8);
         if (env is not null)
         {
             foreach (var (k, v) in env) psi.Environment[k] = v;
         }
-        using var p = new Process { StartInfo = psi };
-        p.Start();
-        var t1 = Task.Run(async () => { string? l; while ((l = await p.StandardOutput.ReadLineAsync()) is not null) log(l); });
-        var t2 = Task.Run(async () => { string? l; while ((l = await p.StandardError.ReadLineAsync()) is not null) log(l); });
-        // 先等进程退出（唯一能感知取消的一步），退出后再收干净输出：
-        // 泵任务要等子进程关管道（即退出）才完成，顺序反了取消在子进程运行期间完全失效
-        try { await p.WaitForExitAsync(ct); }
-        catch (OperationCanceledException) { try { p.Kill(true); } catch { } throw; }
-        await Task.WhenAll(t1, t2);
-        return p.ExitCode;
+        return await ProcessRunner.RunAsync(psi, log, log, ct);
     }
 }

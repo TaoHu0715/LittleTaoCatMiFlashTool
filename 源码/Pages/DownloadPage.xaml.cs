@@ -1,5 +1,3 @@
-using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -24,7 +22,7 @@ public sealed partial class DownloadPage : Page
         TaskList.ItemsSource = DownloadManager.Tasks;
         DownloadManager.Tasks.CollectionChanged += (_, _) => UpdateEmptyState();
         var saved = DownloadManager.LoadOutDir();
-        if (!string.IsNullOrEmpty(saved)) OutDirBox.Text = saved;
+        OutDirBox.Text = string.IsNullOrWhiteSpace(saved) ? TaoCatPaths.ManagedDownloadsDir() : saved;
         var limit = DownloadManager.GlobalSpeedLimit;
         SpeedLimitText.Text = limit > 0 ? $"限速 {limit / 1e6:0.#} MB/s" : "不限速";
         ConcurrencyText.Text = $"同时下载 {DownloadManager.MaxConcurrent}";
@@ -53,14 +51,26 @@ public sealed partial class DownloadPage : Page
     private void OnOpenHistoryFolder(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not DownloadHistoryRecord r) return;
-        var dir = Path.GetDirectoryName(r.DestPath);
-        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+        LocateDownload(r.DestPath, completed: true);
+    }
+
+    private void LocateDownload(string path, bool completed)
+    {
+        if (string.IsNullOrWhiteSpace(path))
         {
-            // 文件被移动/删除后按钮静默失效 = 用户以为程序坏了
-            HintText.Text = "文件夹不存在，可能已被移动或删除";
+            HintText.Text = "这条下载记录没有保存路径";
             return;
         }
-        try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true }); } catch { }
+        var dir = Path.GetDirectoryName(path);
+        if (File.Exists(path))
+        {
+            Shell.OpenDirectory(dir, path);
+            HintText.Text = $"文件位置：{path}";
+            return;
+        }
+        var info = completed ? "文件已移动或删除" : "下载尚未生成最终文件";
+        HintText.Text = $"{info}。保存位置：{path}";
+        if (Directory.Exists(dir)) Shell.OpenDirectory(dir);
     }
 
     private async void OnClearHistory(object sender, RoutedEventArgs e)
@@ -98,8 +108,8 @@ public sealed partial class DownloadPage : Page
     {
         DownloadManager.CustomOutDir = null;
         DownloadManager.SaveOutDir("");
-        OutDirBox.Text = "";
-        HintText.Text = "已恢复默认：下载文件夹\\TaoCat\\，暂停后重新开始自动续传";
+        OutDirBox.Text = TaoCatPaths.ManagedDownloadsDir();
+        HintText.Text = $"新任务将保存到 {OutDirBox.Text}";
         try { EncryptedLogger.Log("INFO", "下载-恢复默认目录", ""); } catch { }
     }
 
@@ -140,7 +150,7 @@ public sealed partial class DownloadPage : Page
             UrlBox.Text = "";
             var savedDir = DownloadManager.Tasks.FirstOrDefault(t =>
                 string.Equals(t.Url, urls[0], StringComparison.OrdinalIgnoreCase))?.OutDir;
-            HintText.Text = $"已添加 · 保存到 {(savedDir is { Length: > 0 } d ? d + "\\" : RomExtractor.Services.TaoCatPaths.DownloadRoot() + "\\")}，暂停后重新开始自动续传";
+            HintText.Text = $"已添加 · 保存到 {(savedDir is { Length: > 0 } d ? d : TaoCatPaths.ManagedDownloadsDir())}";
             Logs.Log("ok", $"[+] 已添加下载任务: {urls[0]}");
             try { EncryptedLogger.Log("INFO", "下载-添加任务", $"url={urls[0]}, workers=single"); } catch { }
             return;
@@ -230,7 +240,7 @@ public sealed partial class DownloadPage : Page
     private void OnOpenFolder(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not DownloadTask task) return;
-        task.OpenFolder();
+        LocateDownload(task.DestPath, task.State == TaskState.Finished);
     }
 
     private void OnPauseAll(object sender, RoutedEventArgs e)
@@ -388,7 +398,7 @@ public sealed partial class DownloadPage : Page
         var restored = DownloadManager.LastRestoreCount;
         if (restored > 0)
         {
-            HintText.Text = $"已从上次会话恢复 {restored} 个任务（未完成已暂停可继续，已完成保留为记录）";
+            HintText.Text = $"已处理上次会话的 {restored} 个任务（未完成可继续，已完成已移入下载历史）";
         }
         else if (restored < 0)
         {

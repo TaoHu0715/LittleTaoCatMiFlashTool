@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
-using System.Collections.Specialized;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using RomExtractor.Services;
+using VirtualKey = Windows.System.VirtualKey;
 
 namespace RomExtractor.Controls;
 
@@ -16,6 +18,7 @@ public sealed partial class LogView : UserControl
     private readonly ConcurrentQueue<(string Level, string Msg)> _pending = new();
     private readonly DispatcherQueueTimer _flush;
     private bool _collapsed;
+    private FrameworkElement? _themeRoot;
 
     // 语义刷子按主题分池：日志行创建时按当前主题取色；主题切换时对已有行重刷（见 ActualThemeChanged）。
     // 不再走 Application.Current.Resources 查主题刷——那个查到的是"进程默认主题"的份例，
@@ -50,7 +53,6 @@ public sealed partial class LogView : UserControl
         InitializeComponent();
         _queue = DispatcherQueue.GetForCurrentThread();
         LogList.ItemsSource = _items;
-        _items.CollectionChanged += OnItemsChanged;
         ToolTipService.SetToolTip(LogToggle, "折叠日志");
         // 记住上次的折叠状态：日志面板占 168 DIP，折叠与否对页面高度影响很大
         if (AppSettings.GetString("LogCollapsed") == "1") SetCollapsed(true);
@@ -61,36 +63,60 @@ public sealed partial class LogView : UserControl
         _flush.Interval = TimeSpan.FromMilliseconds(150);
         _flush.IsRepeating = false;
         _flush.Tick += (_, _) => Flush();
+        LogList.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnLogPointerWheelChanged), true);
+        LogList.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnLogPointerPressed), true);
+        LogList.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnLogPointerReleased), true);
+        LogList.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(OnLogPointerReleased), true);
+        LogList.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnLogKeyDown), true);
+        LogList.LayoutUpdated += OnLogLayoutUpdated;
 
         // 主题切换：给已有日志行重刷颜色（LogEntry 带 INPC，改 Brush 即时生效）；
         // 日志框底/描边也随主题换——浅色用白霜底，深色保留原终端黑底
-        Loaded += (_, _) =>
-        {
-            ApplyLogChrome();
-            if (App.MainWindowInstance?.Content is FrameworkElement fe)
-                fe.ActualThemeChanged += (_, _) => _queue.TryEnqueue(() =>
-                {
-                    foreach (var i in _items) i.Brush = BrushOf(i.Level);
-                    ApplyLogChrome();
-                });
-        };
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
     }
 
-    /// <summary>日志框底色/描边按主题切换（实证：硬编码 #C6080B12 深底在浅色主题下糊成一团黑）。</summary>
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        DetachThemeRoot();
+        _themeRoot = App.MainWindowInstance?.Content as FrameworkElement;
+        if (_themeRoot is not null) _themeRoot.ActualThemeChanged += OnActualThemeChanged;
+        RefreshTheme();
+        EnsureScroller();
+        RequestScrollToBottom();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        DetachThemeRoot();
+        DetachScroller();
+    }
+
+    private void DetachThemeRoot()
+    {
+        if (_themeRoot is not null) _themeRoot.ActualThemeChanged -= OnActualThemeChanged;
+        _themeRoot = null;
+    }
+
+    private void OnActualThemeChanged(FrameworkElement sender, object args) =>
+        _queue.TryEnqueue(RefreshTheme);
+
+    private void RefreshTheme()
+    {
+        foreach (var item in _items) item.Brush = BrushOf(item.Level);
+        ApplyLogChrome();
+    }
+
+    /// <summary>日志框底色/描边按主题切换：半透明让壁纸透进来。</summary>
     private void ApplyLogChrome()
     {
         var light = (App.MainWindowInstance?.Content as FrameworkElement)?.ActualTheme == ElementTheme.Light;
         LogList.Background = light
-            ? Solid(0xD9FFFFFF) // 统一深玻璃后浅色日志框加白到 85%，深字才可读
-            : Solid(0xC6080B12);
+            ? Solid(0x20FFFFFF) // 13% 白，避免日志框成为独立实底
+            : Solid(0x40080B12); // 25% 深蓝黑，让壁纸透进来
         LogList.BorderBrush = light
             ? Solid(0x1A000000)
             : Solid(0x33FFFFFF);
-    }
-
-    private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        // 滚动改为每批一次（Flush 里做），不再逐行 ScrollIntoView
     }
 
     private void Flush()
@@ -98,35 +124,128 @@ public sealed partial class LogView : UserControl
         _flushPending = false;
         EnsureScroller(); // UI 线程：首次拿到 ListView 内部的 ScrollViewer 以跟踪滚动位置
         var added = 0;
-        while (_pending.TryDequeue(out var line))
+        _updatingItems = true;
+        try
         {
-            _items.Add(new LogEntry(line.Msg, BrushOf(line.Level), line.Level));
-            added++;
+            while (_pending.TryDequeue(out var line))
+            {
+                _items.Add(new LogEntry(line.Msg, BrushOf(line.Level), line.Level));
+                added++;
+            }
+            if (_items.Count > 2000)
+            {
+                for (int i = 0; i < 1000; i++) _items.RemoveAt(0);
+            }
         }
+        finally { _updatingItems = false; }
         if (added == 0) return;
-        if (_items.Count > 2000)
-        {
-            for (int i = 0; i < 1000; i++) _items.RemoveAt(0);
-        }
         UpdateCount();
-        // 只在用户本来就停在底部时才自动滚动：
-        // 之前无条件 ScrollIntoView，用户往上翻旧日志会被新日志强行拽回底部，根本没法看
-        if (!_collapsed && _items.Count > 0 && _stickBottom) ScrollIntoView(_items[^1]);
+        RequestScrollToBottom();
     }
 
     private ScrollViewer? _listScroller;
     private bool _stickBottom = true;
+    private bool _updatingItems;
+    private bool _scrollQueued;
+    private bool _scrollingToBottom;
+    private bool _userManipulating;
+    private bool _scrollbarDragging;
+    private bool IsUserScrolling => _userManipulating || _scrollbarDragging;
 
     private void EnsureScroller()
     {
         if (_listScroller is not null) return;
         _listScroller = FindScroller(LogList);
         if (_listScroller is null) return;
-        _listScroller.ViewChanged += (_, _) =>
+        _listScroller.ViewChanged += OnLogViewChanged;
+        _listScroller.DirectManipulationStarted += OnLogDirectManipulationStarted;
+        _listScroller.DirectManipulationCompleted += OnLogDirectManipulationCompleted;
+    }
+
+    private void DetachScroller()
+    {
+        if (_listScroller is not null)
         {
-            var sv = _listScroller!;
-            _stickBottom = sv.ScrollableHeight <= 0 || sv.VerticalOffset >= sv.ScrollableHeight - 24;
-        };
+            _listScroller.ViewChanged -= OnLogViewChanged;
+            _listScroller.DirectManipulationStarted -= OnLogDirectManipulationStarted;
+            _listScroller.DirectManipulationCompleted -= OnLogDirectManipulationCompleted;
+            _listScroller = null;
+        }
+        _userManipulating = false;
+        _scrollbarDragging = false;
+    }
+
+    private static bool IsAtBottom(ScrollViewer viewer, double tolerance = 0.5) =>
+        viewer.ScrollableHeight <= tolerance || viewer.VerticalOffset >= viewer.ScrollableHeight - tolerance;
+
+    private void OnLogViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (_collapsed || _updatingItems || _scrollingToBottom || IsUserScrolling || sender is not ScrollViewer viewer) return;
+        // ViewChanged 也会由虚拟化、裁剪旧日志和 ScrollIntoView 的延迟布局触发。
+        // 不能把这些位置回跳当成人工上翻；只有实际输入处理器可以暂停跟随。
+        if (!_stickBottom && IsAtBottom(viewer, 24)) _stickBottom = true;
+        if (_stickBottom && !IsAtBottom(viewer)) RequestScrollToBottom();
+    }
+
+    private void OnLogLayoutUpdated(object? sender, object args)
+    {
+        if (!IsLoaded || _collapsed || !_stickBottom || _updatingItems || _scrollingToBottom || IsUserScrolling) return;
+        EnsureScroller();
+        if (_listScroller is not null && !IsAtBottom(_listScroller)) RequestScrollToBottom();
+    }
+
+    private void OnLogPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        var properties = e.GetCurrentPoint(LogList).Properties;
+        if (!properties.IsHorizontalMouseWheel && properties.MouseWheelDelta > 0) _stickBottom = false;
+    }
+
+    private void OnLogKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is VirtualKey.Up or VirtualKey.PageUp or VirtualKey.Home) _stickBottom = false;
+        else if (e.Key == VirtualKey.End)
+        {
+            _stickBottom = true;
+            RequestScrollToBottom();
+        }
+    }
+
+    private void OnLogPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        for (var element = e.OriginalSource as DependencyObject; element is not null && element != LogList; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element is not ScrollBar { Orientation: Orientation.Vertical }) continue;
+            _scrollbarDragging = true;
+            _stickBottom = false;
+            break;
+        }
+    }
+
+    private void OnLogPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_scrollbarDragging) return;
+        // 延后读取位置，等 IsDeferredScrollingEnabled 的滚动条释放提交完成。
+        _queue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (!_scrollbarDragging) return;
+            _scrollbarDragging = false;
+            _stickBottom = _listScroller is not null && IsAtBottom(_listScroller, 24);
+            if (_stickBottom) RequestScrollToBottom();
+        });
+    }
+
+    private void OnLogDirectManipulationStarted(object? sender, object args)
+    {
+        _userManipulating = true;
+        _stickBottom = false;
+    }
+
+    private void OnLogDirectManipulationCompleted(object? sender, object args)
+    {
+        if (!_userManipulating) return;
+        _userManipulating = false;
+        _stickBottom = _listScroller is not null && IsAtBottom(_listScroller, 24);
+        if (_stickBottom) RequestScrollToBottom();
     }
 
     private static ScrollViewer? FindScroller(DependencyObject parent)
@@ -142,9 +261,30 @@ public sealed partial class LogView : UserControl
         return null;
     }
 
-    private void ScrollIntoView(LogEntry entry)
+    private void RequestScrollToBottom()
     {
-        try { LogList.ScrollIntoView(entry); } catch { }
+        if (!IsLoaded || _collapsed || !_stickBottom || _items.Count == 0 || _scrollQueued || IsUserScrolling) return;
+        _scrollQueued = true;
+        if (!_queue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            try
+            {
+                if (!IsLoaded || _collapsed || !_stickBottom || _items.Count == 0 || IsUserScrolling) return;
+                _scrollingToBottom = true;
+                LogList.UpdateLayout();
+                EnsureScroller();
+                LogList.ScrollIntoView(_items[^1]);
+                LogList.UpdateLayout();
+                // ScrollIntoView 只保证末项可见；长日志还需滚到该项的实际底部。
+                _listScroller?.ChangeView(null, _listScroller.ScrollableHeight, null, true);
+            }
+            catch { }
+            finally
+            {
+                _scrollingToBottom = false;
+                _scrollQueued = false;
+            }
+        })) _scrollQueued = false;
     }
 
     /// <summary>可能从后台线程调用：入队线程安全；计时器 Start 必须回 UI 线程，且一批只排一次。</summary>
@@ -161,7 +301,18 @@ public sealed partial class LogView : UserControl
     public void Clear()
     {
         _pending.Clear();
-        _queue.TryEnqueue(() => { _items.Clear(); UpdateCount(); });
+        void ClearOnUi()
+        {
+            _updatingItems = true;
+            try { _items.Clear(); }
+            finally { _updatingItems = false; }
+            _userManipulating = false;
+            _scrollbarDragging = false;
+            _stickBottom = true;
+            UpdateCount();
+        }
+        if (_queue.HasThreadAccess) ClearOnUi();
+        else _queue.TryEnqueue(ClearOnUi);
     }
 
     private void UpdateCount() => LogCount.Text = _items.Count + " 条";
@@ -177,6 +328,7 @@ public sealed partial class LogView : UserControl
         LogList.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         LogToggleIcon.Glyph = collapsed ? "\uE70D" : "\uE70E";
         ToolTipService.SetToolTip(LogToggle, collapsed ? "展开日志" : "折叠日志");
+        if (!collapsed) RequestScrollToBottom();
         try { AppSettings.Set("LogCollapsed", collapsed ? "1" : "0"); } catch { }
     }
 }
@@ -200,7 +352,7 @@ public sealed class LogEntry : System.ComponentModel.INotifyPropertyChanged
     {
         Time = DateTime.Now.ToString("HH:mm:ss");
         Text = text;
-        Brush = brush;
+        _brush = brush;
         Level = level;
     }
 }

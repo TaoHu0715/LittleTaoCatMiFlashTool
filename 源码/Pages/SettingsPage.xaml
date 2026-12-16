@@ -4,8 +4,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Loaded="OnPageLoaded" NavigationCacheMode="Required">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,0,24">
-        <StackPanel Spacing="12">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="{StaticResource PageScrollViewerGutter}">
+        <StackPanel Spacing="12" Padding="0,0,0,24">
 
             <StackPanel Style="{StaticResource PageHeaderPanelStyle}">
                 <Border Style="{StaticResource PageBadgeStyle}">
@@ -136,12 +136,12 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="自定义 su 路径" FontSize="12" VerticalAlignment="Center"
+                        <TextBlock Text="默认 su 路径（全局）" FontSize="12" VerticalAlignment="Center"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,0,12,0"/>
                         <TextBox x:Name="SuPathBox" Grid.Column="1" FontSize="12"
                                  PlaceholderText="留空 = 设备 PATH 里的默认 su"/>
                     </Grid>
-                    <TextBlock Text="设备端 su 二进制的绝对路径（如 /data/adb/ksu/bin/su）。KernelSU/APatch 的 su 常不在设备默认 PATH 里，root 探测一直失败时填这里；改动后自动重新探测 su 风格。"
+                    <TextBlock Text="设备端 su 二进制的默认绝对路径（如 /data/adb/ksu/bin/su），保存后长期生效。临时换路径请用左下设备框的「临时 su 路径…」，不覆盖此默认值；改动后自动重新探测 su 风格。"
                                FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                TextWrapping="Wrap" Margin="0,2,0,0"/>
                 </StackPanel>
