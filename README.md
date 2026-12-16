@@ -31,7 +31,7 @@ TAR / TGZ 的大镜像按大块流式读写，复用缓冲区；GNU 大文件头
 
 ## 内置 ADB / Fastboot
 
-`源码/tools/platform-tools/` 中的 ADB、Fastboot 及两个 AdbWin DLL 使用 MeowArch 构建，版本分别为 `36.0.0-meowarch-adb`、`36.0.0-meowarch-fastboot`。来源和 SHA-256 记录在同目录的 `meowarch-build.json`。
+`源码/tools/platform-tools/` 中的 ADB、Fastboot 及两个 AdbWin DLL 使用 MeowArch 构建，版本分别为 `36.0.0-meowarch-adb`、`36.0.0-meowarch-fastboot`；相关二改项目为 [MeowArchMobile_android_tools](https://github.com/MeowArch-open/MeowArchMobile_android_tools)，修改者为 [xingguangcuican6666](https://github.com/xingguangcuican6666)。来源归档和 SHA-256 记录在同目录的 `meowarch-build.json`，其中未记录该预置包对应的具体仓库修订。
 程序调用时固定英文输出并关闭彩色控制码，以兼容状态和进度解析。ADB、Fastboot 及两个 AdbWin DLL 固定使用上述内置 MeowArch 文件，其余工具保留覆盖目录优先的规则。
 流式 Fastboot 和线刷 BAT 通过隐藏控制台读取 MeowArch 的真实传输百分比、字节数及速率；sparse 按当前分块从 0–100% 显示，分区字节数累计。100% 仅表示传输完成，写入回执或进程失败仍判失败。旧版 Fastboot 缺少实时输出时回退到阶段信息，按历史速率推算的百分比标记为“估”。
 
@@ -67,13 +67,21 @@ dotnet build .\源码\RomExtractor.csproj -c Release -p:Platform=x64 --no-restor
 
 感谢为 Android 刷机、Root、镜像处理、投屏、下载、压缩、设备通信及 Windows 桌面开发提供开源项目和工具的作者、维护者与贡献者。主程序的界面和设备工作流由本仓库维护；第三方代码、移植代码、随包工具、运行库和构建依赖分别标明，不代表整个应用来自某个上游项目。
 
+### 上游仓库与官方项目链接
+
+- **Root 与内核工具：** [Magisk](https://github.com/topjohnwu/Magisk)、[Magisk Alpha](https://github.com/vvb2060/Magisk)、[KitsuneMagisk](https://github.com/Jordan231111/KitsuneMagisk)、[KernelSU](https://github.com/tiann/KernelSU)、[SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)、[BakaSU](https://github.com/Baka-SU/BakaSU)、[KernelPatch](https://github.com/bmax121/KernelPatch)、[APatch](https://github.com/bmax121/APatch)、[busybox-w32](https://github.com/rmyorston/busybox-w32)、[AnyBase Kernel](https://github.com/xingguangcuican6666/ABK_repo)、[AnyKernel3](https://github.com/osm0sis/AnyKernel3)、[ABK 使用的 WildKernels AnyKernel3 分支](https://github.com/WildKernels/AnyKernel3)。
+- **设备工具、镜像处理与投屏：** [Android Platform-Tools 源码](https://android.googlesource.com/platform/packages/modules/adb/)、[Android Platform-Tools 官方下载页](https://developer.android.com/tools/releases/platform-tools)、[MeowArchMobile Android Tools（二改项目）](https://github.com/MeowArch-open/MeowArchMobile_android_tools)、[payload-dumper-go](https://github.com/ssut/payload-dumper-go)、[AOSP partition_tools](https://android.googlesource.com/platform/system/extras/)（另含 [system/core/libsparse](https://android.googlesource.com/platform/system/core/)）、[AOSP AAPT](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/tools/aapt/)、[magiskboot_build](https://github.com/ookiineko/magiskboot_build)、[scrcpy](https://github.com/Genymobile/scrcpy)、[AB Download Manager](https://github.com/amir1376/ab-download-manager)。
+- **随包运行库与系统工具：** [FFmpeg](https://ffmpeg.org)、[SDL](https://github.com/libsdl-org/SDL)、[BoringSSL](https://boringssl.googlesource.com/boringssl)、[libusb](https://github.com/libusb/libusb)、[libusb 1.0.29 源码](https://github.com/libusb/libusb/tree/v1.0.29)、[mingw-w64](https://github.com/mingw-w64/mingw-w64)、[MSYS2 runtime](https://github.com/msys2/msys2-runtime)、[zlib](https://github.com/madler/zlib)、[SQLite](https://www.sqlite.org)、[e2fsprogs](https://git.kernel.org/pub/scm/fs/ext2/e2fsprogs.git)、[f2fs-tools](https://android.googlesource.com/platform/external/f2fs-tools/)、[Expat](https://github.com/libexpat/libexpat)、[Brotli](https://github.com/google/brotli)、[ICU](https://icu.unicode.org)。
+- **应用框架、依赖与构建工具：** [.NET](https://github.com/dotnet/runtime)、[System.CodeDom](https://github.com/dotnet/dotnet)、[Windows App SDK](https://github.com/microsoft/WindowsAppSDK)、[WinUI](https://github.com/microsoft/microsoft-ui-xaml)、[WebView2 NuGet 包](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2651.64)、[WebView2 文档](https://learn.microsoft.com/microsoft-edge/webview2/)、[System.Reactive](https://github.com/dotnet/reactive)、[QRCoder](https://github.com/Shane32/QRCoder)、[Zeroconf](https://github.com/novotnyllc/Zeroconf)、[SharpZipLib](https://github.com/icsharpcode/SharpZipLib)、[SharpCompress](https://github.com/adamhathcock/sharpcompress)、[ANTLR 3](https://github.com/antlr/antlr3)、[StringTemplate4](https://github.com/antlr/stringtemplate4)、[Windows SDK BuildTools NuGet 包](https://www.nuget.org/packages/Microsoft.Windows.SDK.BuildTools/10.0.22621.756)、[Windows SDK 许可条款](https://aka.ms/WinSDKLicenseURL)、[Inno Setup](https://jrsoftware.org/isinfo.php)。
+- **厂商工具信息：** [Qualcomm](https://www.qualcomm.com)、[OPPO](https://www.oppo.com)。相关组件为厂商专有软件，不属于开源上游。
+
+内置 ADB / Fastboot 使用用户提供的 MeowArchMobile 构建包；相关二改项目为 [MeowArchMobile_android_tools](https://github.com/MeowArch-open/MeowArchMobile_android_tools)，修改者为 [xingguangcuican6666](https://github.com/xingguangcuican6666)。当前未记录预置二进制对应的具体仓库修订版本。来源归档名与 SHA-256 见 `源码/tools/platform-tools/meowarch-build.json`。完整组件清单、用途、版本、许可证及逐项来源说明见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md)；对应许可证文件见 [`源码/licenses/`](源码/licenses/)。
+
 ### 制作人
 
 GPT、GLM、DeepSeek
 
-完整上游清单、组件用途、版本、许可证和来源链接见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md)，对应许可证文件见 [`源码/licenses/`](源码/licenses/)。其中 `源码/Services/AbDownload/` 是依据 Apache-2.0 从 AB Download Manager 移植并修改的 C# 下载引擎，细节见该目录的 [`NOTICE.md`](源码/Services/AbDownload/NOTICE.md)。
-
-内置 ADB / Fastboot 是从用户提供的 MeowArchMobile 构建压缩包原样导入；当前来源记录保留了压缩包文件名和 SHA-256，但没有记录可核验的公开上游仓库链接。该来源边界也在第三方声明中注明。
+其中 `源码/Services/AbDownload/` 是依据 Apache-2.0 从 AB Download Manager 移植并修改的 C# 下载引擎，细节见该目录的 [`NOTICE.md`](源码/Services/AbDownload/NOTICE.md)。
 
 ## 旧版下载引擎测试
 

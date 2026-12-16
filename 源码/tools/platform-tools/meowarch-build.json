@@ -4,6 +4,12 @@
   "importedOn": "2026-12-01",
   "adbVersion": "36.0.0-meowarch-adb",
   "fastbootVersion": "36.0.0-meowarch-fastboot",
+  "modifiedBy": {
+    "name": "xingguangcuican6666",
+    "profile": "https://github.com/xingguangcuican6666",
+    "sourceRepository": "https://github.com/MeowArch-open/MeowArchMobile_android_tools",
+    "revision": null
+  },
   "binaryFormat": "Windows PE x86",
   "files": [
     {
@@ -28,7 +34,7 @@
     }
   ],
   "notes": [
-    "Imported without modifying the supplied binaries.",
+    "Imported without modifying the supplied binaries; the supplied attribution identifies xingguangcuican6666 as their secondary modifier.",
     "Existing scrcpy, filesystem tools and NOTICE.txt were preserved.",
     "Archive development/test scripts were not added to the application bundle.",
     "Version/help startup verified offline; no connected devices were accessed."

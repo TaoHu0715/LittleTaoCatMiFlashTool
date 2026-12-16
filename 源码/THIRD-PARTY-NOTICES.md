@@ -16,7 +16,7 @@
 |----------|-------------|----------------|------|
 | 移植并修改的代码 | AB Download Manager / amir1376 | `Services/AbDownload/` 中的 Kotlin 下载引擎 C# 移植 | https://github.com/amir1376/ab-download-manager |
 | 原样工具 / 二进制 | Android Platform-Tools / Android Open Source Project | ADB、Fastboot 工具家族及随附原始许可声明；当前可执行文件是 MeowArchMobile 构建 | https://android.googlesource.com/platform/packages/modules/adb/ · https://developer.android.com/tools/releases/platform-tools |
-| 原样工具 / 二进制 | MeowArchMobile | 用户提供的 `platform-tools-meowarch.zip`；本仓库按原样导入 | 来源归档名和 SHA-256：[`tools/platform-tools/meowarch-build.json`](tools/platform-tools/meowarch-build.json)；当前记录未包含可核验的公开仓库链接 |
+| 二次修改的工具 / 原样导入二进制 | MeowArchMobile / [xingguangcuican6666](https://github.com/xingguangcuican6666) | 用户提供的 `platform-tools-meowarch.zip`；ADB / Fastboot 工具由该账号二次修改，本仓库按原样导入 | 二改项目：[MeowArchMobile_android_tools](https://github.com/MeowArch-open/MeowArchMobile_android_tools)；预置二进制对应的具体仓库修订未记录；归档名和 SHA-256：[`tools/platform-tools/meowarch-build.json`](tools/platform-tools/meowarch-build.json) |
 
 其余内置工具、第三方运行库、应用框架和 NuGet 依赖见下表。链接指向上游仓库、官方项目页或包页面；包页面而非源码仓库的条目会明确标注。
 
