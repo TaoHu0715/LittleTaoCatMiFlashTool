@@ -207,7 +207,7 @@ public sealed partial class SettingsPage : Page
                   ?? System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0";
 
         AddInfoRow(AboutStack, "版本", ver);
-        AddInfoRow(AboutStack, "作者", "GENSHIN-HUTAO");
+        AddInfoRow(AboutStack, "作者", "Little TaoCat Mi Flash Tool");
         AddInfoRow(AboutStack, "运行时", $"{RuntimeInformation.FrameworkDescription} / WinUI 3 (Windows App SDK)");
         AddInfoRow(AboutStack, "运行模式", DetectRunMode());
     }

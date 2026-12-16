@@ -74,7 +74,7 @@ public sealed partial class MainWindow : Window
         EdlNavigationItem.Visibility = Visibility.Collapsed;
 #endif
         GlobalLogs = GlobalLogBox;
-        Title = "Little Tao Cat Mi Flash Tool";
+        Title = "Little TaoCat Mi Flash Tool";
         SystemBackdrop = _acrylicBackdrop; // 唯一材质：亚克力（原 Mica 初始背板已随材质选项移除）
 
         ExtendsContentIntoTitleBar = true;
@@ -1339,14 +1339,14 @@ public sealed partial class MainWindow : Window
         // 标题
         stack.Children.Add(new TextBlock
         {
-            Text = "Little Tao Cat Mi Flash Tool",
+            Text = "Little TaoCat Mi Flash Tool",
             FontSize = 24,
             FontWeight = Microsoft.UI.Text.FontWeights.Bold,
             Margin = new Thickness(0, 0, 0, 2)
         });
         stack.Children.Add(new TextBlock
         {
-            Text = "Little Tao Cat Mi Flash Tool — RomExtractor",
+            Text = "Little TaoCat Mi Flash Tool — RomExtractor",
             FontSize = 14,
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         });
@@ -1476,7 +1476,7 @@ public sealed partial class MainWindow : Window
 
         stack.Children.Add(new TextBlock
         {
-            Text = $"© {DateTime.Now.Year} Little Tao Cat Mi Flash Tool — All Rights Reserved",
+            Text = $"© {DateTime.Now.Year} Little TaoCat Mi Flash Tool — All Rights Reserved",
             FontSize = 11,
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
             Margin = new Thickness(0, 4, 0, 0)
@@ -1486,7 +1486,7 @@ public sealed partial class MainWindow : Window
 
         var dialog = new ContentDialog
         {
-            Title = "关于 Little Tao Cat Mi Flash Tool",
+            Title = "关于 Little TaoCat Mi Flash Tool",
             Content = scroll,
             CloseButtonText = "关闭",
             XamlRoot = Content.XamlRoot

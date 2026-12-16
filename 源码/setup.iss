@@ -1,14 +1,15 @@
 [Setup]
 ; 公共负载模板；根目录打包脚本默认据此分别生成 x64 / ARM64 两个安装器。
-; AppName 会被 Inno Setup 用作 AppId，改名会导致无法覆盖升级（变成两个并存安装），保持不动
+; 显示名称可更新；显式固定旧版本默认生成的 AppId，确保覆盖升级到已有安装。
 ; AppVersion 与 RomExtractor.csproj 的 InformationalVersion 保持一致，打包脚本会检查。
-AppName=Little Tao Cat Mi Flash Tool
+AppName=Little TaoCat Mi Flash Tool
+AppId=Little Tao Cat Mi Flash Tool
 AppVersion=0.0.5Beta
-AppPublisher=GENSHIN-HUTAO
+AppPublisher=Little TaoCat Mi Flash Tool
 DefaultDirName={localappdata}\LittleTaoCatMiFlashTool
 ; per-user 安装（PrivilegesRequired=lowest）：装/卸全程零 UAC，注册表卸载条目进 HKCU，
 ; 自卸载的「直接删文件」路线永远可行；驱动等运行时提权由程序内部按需弹 UAC，与安装无关
-DefaultGroupName=Little Tao Cat Mi Flash Tool
+DefaultGroupName=Little TaoCat Mi Flash Tool
 UninstallDisplayIcon={app}\RomExtractor.exe
 ; 相对路径以脚本所在目录为基准，换机器/换目录都能直接打包
 SetupIconFile=Assets\icon.ico
@@ -40,9 +41,9 @@ Source: "installer-payload\x64\*"; DestDir: "{app}"; Flags: ignoreversion recurs
 Source: "installer-payload\arm64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb,Mapping.txt"; Check: IsArm64
 
 [Icons]
-Name: "{autoprograms}\Little Tao Cat Mi Flash Tool"; Filename: "{app}\RomExtractor.exe"
-Name: "{autodesktop}\Little Tao Cat Mi Flash Tool"; Filename: "{app}\RomExtractor.exe"
-Name: "{autoprograms}\卸载 Little Tao Cat Mi Flash Tool"; Filename: "{uninstallexe}"
+Name: "{autoprograms}\Little TaoCat Mi Flash Tool"; Filename: "{app}\RomExtractor.exe"
+Name: "{autodesktop}\Little TaoCat Mi Flash Tool"; Filename: "{app}\RomExtractor.exe"
+Name: "{autoprograms}\卸载 Little TaoCat Mi Flash Tool"; Filename: "{uninstallexe}"
 
 [Run]
 Filename: "{app}\RomExtractor.exe"; Description: "运行 LittleTaoCatMiFlashTool"; Flags: nowait postinstall skipifsilent

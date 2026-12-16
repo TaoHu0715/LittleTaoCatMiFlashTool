@@ -3,7 +3,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ctl="using:RomExtractor.Controls"
-    Title="Little Tao Cat Mi Flash Tool">
+    Title="Little TaoCat Mi Flash Tool">
 
     <!-- MinWidth=720 DIP：分区卡 MinWidth=400 + 内容左偏移的下界，再窄会裁掉分区表头「操作」列 -->
     <!-- 底色 Border 放在主题设定元素的下一层：应用内切主题时 ThemeResource 会自动重解析

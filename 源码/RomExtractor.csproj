@@ -25,10 +25,10 @@
     <Version>0.0.5</Version>
     <InformationalVersion>0.0.5Beta</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <Company>GENSHIN-HUTAO</Company>
-    <Authors>GENSHIN-HUTAO</Authors>
-    <Product>Little Tao Cat Mi Flash Tool</Product>
-    <Copyright>Copyright © 2026 GENSHIN-HUTAO</Copyright>
+    <Company>Little TaoCat Mi Flash Tool</Company>
+    <Authors>Little TaoCat Mi Flash Tool</Authors>
+    <Product>Little TaoCat Mi Flash Tool</Product>
+    <Copyright>Copyright © 2026 Little TaoCat Mi Flash Tool</Copyright>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <DefineConstants Condition="'$(HideEdlFlashing)' == 'true'">$(DefineConstants);HIDE_EDL_FLASHING</DefineConstants>
     <!-- 不继承 NuGet 包声明的框架引用：System.Reactive（Zeroconf 的传递依赖）在其
