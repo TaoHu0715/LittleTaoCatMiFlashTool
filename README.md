@@ -63,6 +63,14 @@ dotnet build .\源码\RomExtractor.csproj -c Release -p:Platform=x64 --no-restor
 
 打包需要 Inno Setup 6 和发布者证书存储中的签名证书；私钥不随源码提交。发布前运行 `scripts/Test-ArchitecturePackage.ps1 -ReleaseDirectory <发布目录> -ExpectedDotNetMajor 10` 检查两套负载与架构选择。随包分发的第三方组件及许可见 `源码/THIRD-PARTY-NOTICES.md` 和 `源码/licenses/`。
 
+## 上游项目与致谢
+
+感谢为 Android 刷机、Root、镜像处理、投屏、下载、压缩、设备通信及 Windows 桌面开发提供开源项目和工具的作者、维护者与贡献者。主程序的界面和设备工作流由本仓库维护；第三方代码、移植代码、随包工具、运行库和构建依赖分别标明，不代表整个应用来自某个上游项目。
+
+完整上游清单、组件用途、版本、许可证和来源链接见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md)，对应许可证文件见 [`源码/licenses/`](源码/licenses/)。其中 `源码/Services/AbDownload/` 是依据 Apache-2.0 从 AB Download Manager 移植并修改的 C# 下载引擎，细节见该目录的 [`NOTICE.md`](源码/Services/AbDownload/NOTICE.md)。
+
+内置 ADB / Fastboot 是从用户提供的 MeowArchMobile 构建压缩包原样导入；当前来源记录保留了压缩包文件名和 SHA-256，但没有记录可核验的公开上游仓库链接。该来源边界也在第三方声明中注明。
+
 ## 旧版下载引擎测试
 
 ```bat
@@ -74,6 +82,5 @@ dotnet run -c Release
 
 ## 许可
 
-主程序以 MIT 发布（见仓库根目录 `LICENSE`）；内置的 Magisk/KernelSU/APatch 等第三方工具
-按其原始许可证（GPL/Apache 等）原样分发，声明清单见 `源码/THIRD-PARTY-NOTICES.md`。
+主程序以 MIT 发布（见仓库根目录 `LICENSE`）；第三方工具和依赖按各自许可证分发，具体声明、上游来源及修改情况见 `源码/THIRD-PARTY-NOTICES.md`。
 刷机有风险，本工具仅供学习研究使用。
