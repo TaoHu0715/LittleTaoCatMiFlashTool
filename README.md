@@ -1,4 +1,4 @@
-# Little Tao Cat Mi Flash Tool（小陶猫米刷机工具）
+# Little Tao Cat Mi Flash Tool
 
 面向 Android 与小米设备用户的 Windows 桌面工具箱，当前正式主程序使用 **WinUI 3、C# 和 .NET 10**。
 集成 ADB / Fastboot、线刷与卡刷包处理、9008（EDL）救砖、payload 与 super 分区提取、
