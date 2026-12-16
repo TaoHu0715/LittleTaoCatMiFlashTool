@@ -67,9 +67,9 @@ dotnet build .\源码\RomExtractor.csproj -c Release -p:Platform=x64 --no-restor
 
 感谢为 Android 刷机、Root、镜像处理、投屏、下载、压缩、设备通信及 Windows 桌面开发提供开源项目和工具的作者、维护者与贡献者。主程序的界面和设备工作流由本仓库维护；第三方代码、移植代码、随包工具、运行库和构建依赖分别标明，不代表整个应用来自某个上游项目。
 
-### AI 协作鸣谢
+### 制作人
 
-制作协助：GPT、GLM、DeepSeek（方案讨论、代码协助与文档整理）。项目维护者负责最终决策、整合与验证。
+GPT、GLM、DeepSeek
 
 完整上游清单、组件用途、版本、许可证和来源链接见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md)，对应许可证文件见 [`源码/licenses/`](源码/licenses/)。其中 `源码/Services/AbDownload/` 是依据 Apache-2.0 从 AB Download Manager 移植并修改的 C# 下载引擎，细节见该目录的 [`NOTICE.md`](源码/Services/AbDownload/NOTICE.md)。
 
