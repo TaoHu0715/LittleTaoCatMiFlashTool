@@ -34,6 +34,7 @@
     <SkipType name="RomExtractor.MainWindow" />
     <SkipType name="RomExtractor.App" />
     <SkipType name="RomExtractor.WebUiWindow" />
+    <SkipType name="RomExtractor.Services.WebUiSyncBridge" />
     <!-- 注意：SkipType 对嵌套类型实测不生效（三种写法都试过）。JSON DTO 若是私有嵌套类型，
          构造器参数被改名后 STJ 反序列化直接炸（连空数组都炸）。需要序列化的 DTO 一律写成
          命名空间级 public 类型走 KeepPublicApi 保护——见 DownloadManager.cs 的 TaskRecord。 -->

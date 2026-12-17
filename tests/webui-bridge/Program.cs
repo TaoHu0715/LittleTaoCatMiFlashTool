@@ -8,6 +8,21 @@ using RomExtractor.Services;
 if (args.FirstOrDefault() == "--child")
 {
     if (args[1] == "wait") { await Task.Delay(30000); return 0; }
+    if (args[1] == "stream")
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        Console.Write("fir");
+        Console.Out.Flush();
+        Console.Error.Write("warning\n");
+        Console.Error.Flush();
+        await Task.Delay(80);
+        Console.Write("st\nsec");
+        Console.Out.Flush();
+        await Task.Delay(80);
+        Console.Write("ond\n");
+        Console.Out.Flush();
+        return 0;
+    }
     Console.OutputEncoding = Encoding.UTF8;
     Console.Write("[templates.real]\nmodel=\"手机上的模板\"\n");
     Console.Error.Write("root diagnostic");
@@ -28,6 +43,10 @@ Check(command.Contains("export TEST='a'\\''b $HOME'"), "Environment values are l
 using var argv = JsonDocument.Parse("""["a b","x'y","$(id)",""]""");
 Check(WebUiBridge.BuildSpawnCommand("/data/a b/tool", argv.RootElement) == "'/data/a b/tool' 'a b' 'x'\\''y' '$(id)' ''",
     "Spawn executable and all arguments retain literal values.");
+using var emptyArgv = JsonDocument.Parse("[]");
+Check(WebUiBridge.BuildSpawnCommand("sh /data/adb/modules/micharge_ko/mcb.sh mode status", emptyArgv.RootElement)
+      == "sh /data/adb/modules/micharge_ko/mcb.sh mode status",
+    "Native spawn with an empty argv preserves the complete shell command.");
 foreach (var invalid in new[] { """{"env":{"BAD;name":"x"}}""", "[]", """{"cwd":5}""" })
 {
     using var json = JsonDocument.Parse(invalid);
@@ -63,11 +82,132 @@ foreach (var mode in new[] {"ok", "fail", "wait"})
         Check(result.stdout.Contains("手机上的模板") && result.stderr == "root diagnostic", "Config text and stderr remain separate and retain Unicode.");
     }
 }
+{
+    ProcessStartInfo Prepare(ProcessStartInfo start)
+    {
+        var executable = Environment.ProcessPath!;
+        var arguments = new List<string>();
+        if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            arguments.Add(Assembly.GetExecutingAssembly().Location);
+        arguments.AddRange(["--child", "stream"]);
+        return ProcessRunner.CreateStartInfo(executable, arguments, encoding: Encoding.UTF8);
+    }
+    var stdout = new List<string>();
+    var stderr = new List<string>();
+    cache["STREAM_FAKE|su"] = "0";
+    var result = await WebUiBridge.ExecRootStreamingAsync("never-start-real-adb.exe", "STREAM_FAKE",
+        "logcat -d", moduleDirectory: "/data/adb/modules/device_faker",
+        stdoutChunk: chunk => stdout.Add(chunk), stderrChunk: chunk => stderr.Add(chunk),
+        cancellationToken: CancellationToken.None, prepare: Prepare);
+    Check(result.errno == 0 && result.stdout == "first\nsecond\n" &&
+          stdout.SequenceEqual(["first", "second"]),
+        "Root spawn forwards complete lines across arbitrary process-read boundaries and retains exact stdout.");
+    Check(result.stderr == "warning\n" && stderr.SequenceEqual(["warning"]),
+        "Root spawn independently forwards complete stderr lines.");
+}
 var root = new DirectoryInfo(AppContext.BaseDirectory);
 while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "源码"))) root = root.Parent;
 var node = ProcessRunner.CreateStartInfo("node", [Path.Combine(root!.FullName, "tests", "webui-bridge", "shim.test.cjs")]);
 using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
     Check(await ProcessRunner.RunAsync(node, Console.WriteLine, Console.Error.WriteLine, timeout.Token) == 0, "Production JavaScript shim executes the native SDK contract.");
+{
+    ProcessStartInfo Prepare(ProcessStartInfo start)
+    {
+        var executable = Environment.ProcessPath!;
+        var arguments = new List<string>();
+        if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            arguments.Add(Assembly.GetExecutingAssembly().Location);
+        arguments.AddRange(["--child", "ok"]);
+        return ProcessRunner.CreateStartInfo(executable, arguments, encoding: Encoding.UTF8);
+    }
+    cache["SYNC_FAKE|su"] = "0";
+    var result = WebUiBridge.ExecRootSync("never-start-real-adb.exe", "SYNC_FAKE", "id -u",
+        moduleDirectory: "/data/adb/modules/device_faker", prepare: Prepare);
+    Check(result.errno == 0 && result.stdout.Contains("手机上的模板"),
+        "The synchronous compatibility path completes root-shell work without UI-context deadlock.");
+}
+{
+    static string FakeDevice(string command)
+    {
+        if (command.Contains("cat '/data/adb/modules/device_faker/module.prop'"))
+            return "id=device_faker\nname=设备伪装\nversion=v1.2\nversionCode=12\nauthor=Tester\n__TC_FLAG_webroot/index.html=1\n__TC_FLAG_action.sh=1\n";
+        if (command.Contains("pm list packages -3"))
+            return "package:com.example.app\npackage:com.example.app\n";
+        if (command.Contains("dumpsys package 'com.example.app'"))
+            return "Package [com.example.app] (abc):\n  versionCode=42 minSdk=23 targetSdk=35\n  versionName=1.2.3\n  userId=10123\n  flags=[ HAS_CODE ]\n";
+        if (command.StartsWith("find ", StringComparison.Ordinal) && command.Contains(" -mindepth 1 "))
+            return Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                "/data/adb/modules/device_faker/module.prop\0/data/adb/modules/device_faker/service.sh\0"));
+        if (command.Contains("tail -c +"))
+            return "YWJj";
+        if (command.Contains("stat -c %s"))
+            return "3";
+        if (command.StartsWith("if test ", StringComparison.Ordinal))
+            return "1";
+        if (command.Contains("printf '%s' \"$result\""))
+            return "0";
+        if (command.Contains("pm list packages"))
+            return "package:com.android.settings\n";
+        return "";
+    }
+
+    var constructor = typeof(WebUiSyncBridge).GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic,
+        binder: null,
+        types: [typeof(string), typeof(string), typeof(string), typeof(Func<string, string>)],
+        modifiers: null)!;
+    using var bridge = (WebUiSyncBridge)constructor.Invoke([
+        "unused-adb.exe", "FAKE_PHONE", "/data/adb/modules/device_faker", (Func<string, string>)FakeDevice
+    ]);
+    using var moduleInfo = JsonDocument.Parse(bridge.ModuleInfoSync());
+    Check(moduleInfo.RootElement.GetProperty("name").GetString() == "设备伪装" &&
+          moduleInfo.RootElement.GetProperty("moduleDir").GetString() == "/data/adb/modules/device_faker" &&
+          moduleInfo.RootElement.GetProperty("versionCode").GetInt64() == 12 &&
+          moduleInfo.RootElement.GetProperty("hasWebUi").GetBoolean() &&
+          moduleInfo.RootElement.GetProperty("hasAction").GetBoolean(),
+        "The native moduleInfo API returns the selected module's module.prop metadata.");
+    using var packages = JsonDocument.Parse(bridge.ListPackagesSync("user"));
+    Check(packages.RootElement.GetArrayLength() == 1 &&
+          packages.RootElement[0].GetString() == "com.example.app",
+        "The native package API returns sorted, de-duplicated package-name JSON.");
+    using var packageInfo = JsonDocument.Parse(bridge.GetPackagesInfoSync("""["com.example.app"]"""));
+    Check(packageInfo.RootElement[0].GetProperty("versionName").GetString() == "1.2.3" &&
+          packageInfo.RootElement[0].GetProperty("uid").GetInt32() == 10123,
+        "The native package-info API returns parsed package metadata.");
+    Check(JsonDocument.Parse(bridge.IoSync("exists", "module.prop", "[]")).RootElement.GetBoolean(),
+        "The root file facade resolves module-relative paths.");
+    using var listing = JsonDocument.Parse(bridge.IoSync("list", ".", "[]"));
+    Check(listing.RootElement.GetArrayLength() == 2 &&
+          listing.RootElement[0].GetString() == "module.prop",
+        "The root file facade returns a JSON filename array.");
+    using var inputIdJson = JsonDocument.Parse(bridge.IoSync("inputOpen", "service.sh", "[]"));
+    var inputId = inputIdJson.RootElement.GetString()!;
+    using var inputChunk = JsonDocument.Parse(bridge.IoSync("inputRead", inputId, "[8192]"));
+    Check(inputChunk.RootElement.GetString() == "YWJj" &&
+          JsonDocument.Parse(bridge.IoSync("inputClose", inputId, "[]")).RootElement.GetBoolean(),
+        "The root file facade reads and closes a streamed file handle.");
+    using var outputIdJson = JsonDocument.Parse(bridge.IoSync("outputOpen", "generated.bin", "[false]"));
+    var outputId = outputIdJson.RootElement.GetString()!;
+    Check(JsonDocument.Parse(bridge.IoSync("outputWrite", outputId, """["YWJj"]""")).RootElement.GetBoolean() &&
+          JsonDocument.Parse(bridge.IoSync("outputClose", outputId, "[]")).RootElement.GetBoolean(),
+        "The root file facade writes and closes an output stream.");
+    using var randomIdJson = JsonDocument.Parse(bridge.IoSync("randomOpen", "random.bin", """["rw"]"""));
+    var randomId = randomIdJson.RootElement.GetString()!;
+    Check(JsonDocument.Parse(bridge.IoSync("randomSeek", randomId, "[2]")).RootElement.GetBoolean() &&
+          JsonDocument.Parse(bridge.IoSync("randomPointer", randomId, "[]")).RootElement.GetInt64() == 2 &&
+          JsonDocument.Parse(bridge.IoSync("randomClose", randomId, "[]")).RootElement.GetBoolean(),
+        "The root file facade exposes random-access offsets and closes the file.");
+    var downloadUrl = bridge.StartChunkedDownload("bridge-test.txt", "text/plain");
+    var downloadId = new Uri(downloadUrl).AbsolutePath.Trim('/').Split('/')[0];
+    var tempPath = "";
+    Check(bridge.WriteDownloadChunk(downloadId, Convert.ToBase64String(Encoding.UTF8.GetBytes("download test"))) &&
+          bridge.CompleteChunkedDownload(downloadId) &&
+          bridge.TryGetDownloadForUrl(downloadUrl, out var mappedId, out tempPath, out var mappedName) &&
+          mappedId == downloadId && mappedName == "bridge-test.txt" &&
+          File.ReadAllText(tempPath) == "download test",
+        "The native WebUI download API stores chunked downloads and maps its internal URL.");
+    bridge.FinishChunkedDownload(downloadId, keepCompletedFile: false);
+    Check(!File.Exists(tempPath), "Completed WebUI download staging files are removed after transfer.");
+}
 if (OperatingSystem.IsWindows())
 {
     cache["SYNTHETIC_ONLY|su"] = "0";

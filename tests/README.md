@@ -65,7 +65,7 @@
 | `startup-no-auth` | 确认启动密码门禁已移除、主窗口可直接启动并初始化默认页面 |
 | `temporary-su` | 内存桩下的临时 su 命令和路径规则 |
 | `ui-lifecycle` | 实际页面的事件订阅及日志采集资源收尾；实际日志控件的延迟布局、开始新日志、批量裁剪、滚轮 / 键盘 / 触控 / 滚动条暂停与恢复、后台清空和卸载重载；使用纯托管替身，不启动真实界面或刷机 |
-| `webui-bridge` | 执行生产 JS 桥，验证 exec/spawn 的原生 SDK 签名、JSON 选项、回调对象、Unicode 与同步 API 回退；后端验证 root 包装、cwd/env、取消与标准输入关闭，并通过隔离模拟服务验证实际 MeowArch ADB 的返回码 |
+| `webui-bridge` | 执行生产 JS 桥，验证 exec/spawn 的同步 host-object 与异步 SDK 签名、JSON 选项、回调对象、Unicode；后端验证空参数时原样执行 shell 命令、带参数时安全引用、root 包装、cwd/env、取消与标准输入关闭，并通过隔离模拟服务验证实际 MeowArch ADB 的返回码 |
 
 缺失白名单项目始终视为失败，避免检出不完整时漏过回归。
 
