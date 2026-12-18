@@ -75,7 +75,7 @@ dotnet build .\源码\RomExtractor.csproj -c Release -p:Platform=x64 --no-restor
 
 ## 上游项目与工作流引用
 
-AnyBase Kernel 页面可在用户自己的 GitHub fork 上触发 [ABK](https://github.com/xingguangcuican6666/ABK) 的云端构建。下表整理自 ABK README 的[上游项目与工作流引用](https://github.com/xingguangcuican6666/ABK)，用于说明其构建流程引用的来源；不表示本工具直接复制、修改或随包分发了表中的每个项目。许可证信息以各上游仓库当前声明为准。本工具实际内置或链接的组件及其用途、版本和许可见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md)。
+AnyBase Kernel 页面可在用户自己的 GitHub fork 上触发 [ABK](https://github.com/xingguangcuican6666/ABK) 的云端构建。下表整理自 ABK README 的[上游项目与工作流引用](https://github.com/xingguangcuican6666/ABK)；仅表示 ABK 文档列出这些来源，不保证当前工作流实际拉取或使用，也不表示本工具直接复制、修改或随包分发了表中的每个项目。许可证信息以各上游仓库当前声明为准。本工具实际内置或链接的组件及其用途、版本和许可见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md)。
 
 | 项目 | 上游地址 | 上游声明的许可证 |
 | --- | --- | --- |
@@ -98,7 +98,7 @@ AnyBase Kernel 页面可在用户自己的 GitHub fork 上触发 [ABK](https://g
 | cctv18/susfs4oki | [GitHub](https://github.com/cctv18/susfs4oki) | GPL-3.0 |
 | SukiSU_KernelPatch_patch | [GitHub](https://github.com/SukiSU-Ultra/SukiSU_KernelPatch_patch) | GPL-2.0 |
 | Action-Build | [GitHub](https://github.com/Numbersf/Action-Build) | [Custom License](https://github.com/Numbersf/Action-Build/blob/SukiSU-Ultra/LICENSE) |
-| SUSFS 模块构建来源 | [GitHub](https://github.com/sidex15/susfs4ksu-module) | AGPL-3.0 |
+| ABK README 提及的 SUSFS 模块来源（本工具未内置；当前 workflow 未发现直接调用） | [GitHub](https://github.com/sidex15/susfs4ksu-module) | AGPL-3.0 |
 | GCC prebuilts | [LineageOS GitHub](https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-gnu-6.4.1) | GPL 系工具链声明 |
 | Baseband Guard | [GitHub](https://github.com/vc-teahouse/Baseband-guard) | GPL-2.0 |
 | Re-Kernel | [GitHub](https://github.com/Sakion-Team/Re-Kernel) | GPL-2.0 |
@@ -125,6 +125,8 @@ AnyBase Kernel 页面可在用户自己的 GitHub fork 上触发 [ABK](https://g
 - [xingguangcuican6666](https://github.com/xingguangcuican6666) — 协助者
 
 AI 协作工具：GPT、[Claude](https://github.com/claude)、[Codex](https://github.com/codex)、GLM、DeepSeek。
+
+此处是 README 中的人工协作致谢；GitHub 自动生成的 Contributors 图依据可关联到 GitHub 账号的默认分支提交记录统计，两者不是同一名单。
 
 ## 致谢与许可
 
