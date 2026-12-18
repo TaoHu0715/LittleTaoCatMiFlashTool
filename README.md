@@ -37,9 +37,11 @@ TAR / TGZ 的大镜像按大块流式读写，复用缓冲区；GNU 大文件头
 
 ## 模块 WebUI
 
-内置 WebUI 按所选设备和模块固定 root 命令上下文、MODDIR、工作目录与环境变量；兼容 KernelSU/APatch SDK 的 exec JSON 选项及 spawn 回调对象，不再以异步接口冒充原生同步包信息 API。每个设备/模块隔离 WebView 存储和本地转发端口，导航后的旧请求不会混入新页面。
+内置 WebUI 按所选设备和模块固定 root 命令上下文、MODDIR、工作目录与环境变量；兼容 KernelSU/APatch 原生同步 `exec(cmd)`、SDK 异步 exec/spawn 回调与 Promise 调用。每个模块使用独立设备端端口，重复打开复用服务，不会关闭其他模块的 WebUI；页面脚本错误和 HTTP 失败会写入工具箱日志。
 
 打开时先验证 root，窗口显示当前设备、模块与连接/命令错误。ADB 标准输入显式关闭，避免配置已输出但退出码 255 被模块当作读取失败。系统浏览器没有工具箱的 root 桥；要使用模块控制功能应在内置窗口打开。
+
+内置窗口会在 WebView2 控件加载完成后初始化，并把用户数据放在可写的 `%LOCALAPPDATA%`；若系统未安装 Microsoft Edge WebView2 Runtime，窗口会显示具体 HRESULT 和运行时提示，点“刷新”可重试，点“浏览器打开”可查看页面。
 
 ## 分区擦除
 
@@ -62,6 +64,7 @@ dotnet build .\源码\RomExtractor.csproj -c Release -p:Platform=x64 --no-restor
 ```
 
 打包需要 Inno Setup 6 和发布者证书存储中的签名证书；私钥不随源码提交。发布前运行 `scripts/Test-ArchitecturePackage.ps1 -ReleaseDirectory <发布目录> -ExpectedDotNetMajor 10` 检查两套负载与架构选择。随包分发的第三方组件及许可见 `源码/THIRD-PARTY-NOTICES.md` 和 `源码/licenses/`。
+发布资产包含 SHA-256 清单、由发布证书签名的清单签名、发布者公钥证书和校验脚本。下载后将这些文件放在同一目录，运行 `.\Verify-Release.ps1`；脚本会先验证清单数字签名，再校验每个安装包/便携包的 SHA-256，并确认安装器的 Authenticode 签名来自固定发布者证书。
 
 ## 上游项目与致谢
 

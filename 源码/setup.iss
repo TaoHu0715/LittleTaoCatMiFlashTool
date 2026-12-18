@@ -4,7 +4,7 @@
 ; AppVersion 与 RomExtractor.csproj 的 InformationalVersion 保持一致，打包脚本会检查。
 AppName=Little TaoCat Mi Flash Tool
 AppId=Little Tao Cat Mi Flash Tool
-AppVersion=0.0.5Beta
+AppVersion=0.0.1
 AppPublisher=Little TaoCat Mi Flash Tool
 DefaultDirName={localappdata}\LittleTaoCatMiFlashTool
 ; per-user 安装（PrivilegesRequired=lowest）：装/卸全程零 UAC，注册表卸载条目进 HKCU，
@@ -19,7 +19,7 @@ SolidCompression=yes
 ; 意味着用户每次安装/升级都得输入，体验代价大于收益。程序逻辑由 obfuscar 混淆保护，
 ; 包内文件解出后也是混淆过的 DLL。
 OutputDir=..\安装包
-OutputBaseFilename=LittleTaoCatMiFlashTool_Setup_v0.0.5Beta_x64_ARM64
+OutputBaseFilename=LittleTaoCatMiFlashTool_Setup_v0.0.1_x64_ARM64
 PrivilegesRequired=lowest
 ; 只接收 x64 / ARM64；根据原生系统架构选择负载，不受安装器自身的仿真架构影响。
 ArchitecturesAllowed=x64os arm64

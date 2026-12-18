@@ -24,7 +24,7 @@ if ($HideEdlFlashing) {
     $normalInstallerBase = $installerBase
     $installerBase = 'LittleTaoCatMiFlashTool_NoEDL_Setup_v' + $version
     $iss = $iss.Replace('AppName=Little Tao Cat Mi Flash Tool', 'AppName=Little Tao Cat Mi Flash Tool (隐藏9008版)')
-    $iss = $iss.Replace('AppVersion=' + $version, ('AppId={{D4F08C4A-4E1B-42A2-8A45-3D5BB9D7E0A6}}' + "`r`n" + 'AppVersion=' + $version))
+    $iss = [regex]::Replace($iss, '(?m)^AppId=.*$', 'AppId={{D4F08C4A-4E1B-42A2-8A45-3D5BB9D7E0A6}}')
     $iss = $iss.Replace('DefaultDirName={localappdata}\LittleTaoCatMiFlashTool', 'DefaultDirName={localappdata}\LittleTaoCatMiFlashTool_NoEDL')
     $iss = $iss.Replace('OutputBaseFilename=' + $normalInstallerBase + '_x64_ARM64', 'OutputBaseFilename=' + $installerBase + '_x64_ARM64')
     $iss = $iss.Replace('Name: "{autoprograms}\Little Tao Cat Mi Flash Tool";', 'Name: "{autoprograms}\Little Tao Cat Mi Flash Tool (隐藏9008版)";')
@@ -142,7 +142,16 @@ if ($UniversalInstaller) {
     $installers = @('x64', 'arm64') | ForEach-Object { Join-Path $releaseRoot ($installerBase + '_' + $_ + '.exe') }
 }
 $publicCert = Join-Path $Workspace 'signing\cert.cer'
-if (Test-Path -LiteralPath $publicCert) { Copy-Item -LiteralPath $publicCert -Destination (Join-Path $releaseRoot 'cert.cer') }
+$releaseCert = Join-Path $releaseRoot 'cert.cer'
+if (Test-Path -LiteralPath $publicCert) {
+    Copy-Item -LiteralPath $publicCert -Destination $releaseCert
+} else {
+    [IO.File]::WriteAllBytes($releaseCert, $cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+}
+$releaseCertInfo = [Security.Cryptography.X509Certificates.X509Certificate2]::new($releaseCert)
+if ($releaseCertInfo.Thumbprint -ne $cert.Thumbprint) { throw 'Release verification certificate does not match the installer signer.' }
+$verificationScript = Join-Path $releaseRoot 'Verify-Release.ps1'
+Copy-Item -LiteralPath (Join-Path $Workspace 'scripts\Verify-Release.ps1') -Destination $verificationScript
 $notice = Join-Path $Workspace 'INSTALL_RISK_NOTICE.md'
 if (Test-Path -LiteralPath $notice) { Copy-Item -LiteralPath $notice -Destination $releaseRoot }
 $architectureNotice = Join-Path $Workspace 'docs\WINDOWS-ARCHITECTURES.md'
@@ -156,8 +165,25 @@ foreach ($info in @($x64, $arm64)) {
     [IO.Compression.ZipFile]::CreateFromDirectory($info.Directory, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
     $archives += $zip
 }
-$checksums = @(@($installers) + $archives | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($_) })
-[IO.File]::WriteAllLines((Join-Path $releaseRoot 'SHA256SUMS.txt'), [string[]]$checksums, [Text.UTF8Encoding]::new($false))
+$hashTargets = @(@($installers) + @($archives) + @($releaseCert, $verificationScript))
+$checksums = @($hashTargets | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($_) })
+$manifestPath = Join-Path $releaseRoot 'SHA256SUMS.txt'
+[IO.File]::WriteAllLines($manifestPath, [string[]]$checksums, [Text.UTF8Encoding]::new($false))
+$rsaSigner = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+if (-not $rsaSigner) { throw 'Release certificate has no RSA private key for signing the checksum manifest.' }
+try {
+    $manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
+    $manifestSignature = $rsaSigner.SignData(
+        $manifestBytes,
+        [Security.Cryptography.HashAlgorithmName]::SHA256,
+        [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+} finally {
+    $rsaSigner.Dispose()
+}
+$signatureText = 'SignerThumbprint=' + $cert.Thumbprint + "`r`n" +
+    'Signature=' + [Convert]::ToBase64String($manifestSignature) + "`r`n"
+[IO.File]::WriteAllText((Join-Path $releaseRoot 'SHA256SUMS.txt.sig'), $signatureText, [Text.UTF8Encoding]::new($false))
+& (Join-Path $Workspace 'scripts\Verify-Release.ps1') -ReleaseDirectory $releaseRoot
 Write-Output ('RELEASE_ROOT=' + $releaseRoot)
 if ($HideEdlFlashing) { Write-Output 'VARIANT=9008 flashing page hidden and navigation disabled' }
 Write-Output ('X64_PAYLOAD_FILES=' + $x64.Manifest.Count)

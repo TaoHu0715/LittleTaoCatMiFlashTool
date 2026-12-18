@@ -24,8 +24,8 @@
                 <FontIcon Glyph="&#xE774;" Style="{StaticResource PageBadgeIconStyle}"/>
             </Border>
             <TextBlock Style="{StaticResource PageTitleTextStyle}" Margin="0" VerticalAlignment="Center">
-                <Run Text="ROM搜索"/>
-                <Run Text="  ·  搜索来源 xiaomirom.com" FontSize="12" FontWeight="Normal"
+                <Run Text="小米 ROM 搜索"/>
+                <Run Text="  ·  数据来源 xiaomirom.com" FontSize="12" FontWeight="Normal"
                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             </TextBlock>
         </StackPanel>

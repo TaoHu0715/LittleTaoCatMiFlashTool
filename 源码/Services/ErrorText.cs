@@ -56,7 +56,8 @@ public static class ErrorText
 
     private static string FirstLine(string msg)
     {
-        var line = msg.Split('\n')[0].Trim();
+        var line = (msg ?? "").Split('\n')[0].Trim();
+        if (line.Length == 0) return "未提供错误详情";
         return line.Length > 120 ? line[..120] + "…" : line;
     }
 }

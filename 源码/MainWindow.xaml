@@ -49,7 +49,7 @@
                 <NavigationViewItem Content="文件管理" Tag="filemanager">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Document"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="ROM搜索 · xiaomirom.com" Tag="links">
+                <NavigationViewItem Content="小米 ROM 搜索 · xiaomirom.com" Tag="links">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Link"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="分区提取" Tag="extract">

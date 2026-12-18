@@ -1370,10 +1370,24 @@ public sealed partial class PatchPage
         }
     }
 
+    private static int GetModuleWebUiPort(string moduleId)
+    {
+        var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(moduleId));
+        var value = ((uint)hash[0] << 24) | ((uint)hash[1] << 16) | ((uint)hash[2] << 8) | hash[3];
+        return 20000 + (int)(value % 40000);
+    }
+
     private async void OnModuleWebUiClick(object sender, RoutedEventArgs e)
     {
         if (sender is Button btn && btn.DataContext is ModuleInfo module)
         {
+            if (!Regex.IsMatch(module.Id, @"\A[A-Za-z0-9_.-]+\z"))
+            {
+                ModuleMgrStatusText.Text = "模块 ID 无效，无法安全打开 WebUI";
+                Logs.Log("warn", $"[!] 拒绝包含非法字符的模块 ID: {module.Id}");
+                return;
+            }
+
             var adb = AndroidTools.ToolPath("adb.exe");
             if (adb is null) return;
 
@@ -1387,37 +1401,38 @@ public sealed partial class PatchPage
             ModuleMgrStatusText.Text = "启动 WebUI…";
 
             var webRoot = $"/data/adb/modules/{module.Id}/webroot";
-            var localPort = 19000 + (module.Id.GetHashCode() & 0xFFF) % 1000;
-            Logs.Log("info", $"[*] 目标端口: {localPort}, webroot: {webRoot}");
+            var devicePort = GetModuleWebUiPort(module.Id);
+            Logs.Log("info", $"[*] 设备端口: {devicePort}, webroot: {webRoot}");
 
-            // 第一步：杀掉旧 httpd
-            Logs.Log("info", "[*] 步骤1: pkill 旧 httpd...");
-            var killResult = await AndroidTools.RunToolRaw(adb, AndroidTools.Sh(spfx, su, "pkill -f busybox httpd"), timeout: TimeSpan.FromSeconds(5));
-            Logs.Log("info", $"[*] pkill 结果: '{killResult}'");
-            await Task.Delay(500);
+            // 每个模块使用稳定的独立端口，复用已启动的服务。不能在打开另一个模块时
+            // pkill 所有 busybox httpd，否则已有 WebUI 会失去后续页面和 API 请求。
+            const string checkCommand = "busybox netstat -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null";
+            var checkPort = await AndroidTools.RunToolRaw(adb,
+                AndroidTools.Sh(spfx, su, checkCommand), timeout: TimeSpan.FromSeconds(5));
+            var hasListen = checkPort.Contains($":{devicePort}") && checkPort.Contains("LISTEN");
+            Logs.Log("info", $"[*] 端口 {devicePort} 已监听: {hasListen}");
 
-            // 第二步：检查是否还有 httpd
-            var afterKill = await AndroidTools.RunToolRaw(adb, AndroidTools.Sh(spfx, su, "netstat -tlnp"), timeout: TimeSpan.FromSeconds(3));
-            var stillRunning = afterKill.Contains("busybox");
-            Logs.Log("info", $"[*] pkill 后还有 busybox: {stillRunning}");
+            if (!hasListen)
+            {
+                // AndroidTools.SuShell 已把各 Root 管理器的 busybox 目录加入 PATH。
+                Logs.Log("info", $"[*] 启动 WebUI httpd，port={devicePort}...");
+                var httpdCmd = AndroidTools.Sh(spfx, su,
+                    $"busybox httpd -p {devicePort} -h {webRoot}");
+                Logs.Log("info", $"[*] adb 命令: {httpdCmd}");
+                var httpdResult = await AndroidTools.RunToolRaw(adb, httpdCmd, timeout: TimeSpan.FromSeconds(5));
+                Logs.Log("info", $"[*] httpd 结果: '{httpdResult}'");
+                await Task.Delay(1000);
+                checkPort = await AndroidTools.RunToolRaw(adb,
+                    AndroidTools.Sh(spfx, su, checkCommand), timeout: TimeSpan.FromSeconds(5));
+                hasListen = checkPort.Contains($":{devicePort}") && checkPort.Contains("LISTEN");
+            }
 
-            // 第三步：启动新 httpd
-            Logs.Log("info", $"[*] 步骤2: 启动 httpd port={localPort}...");
-            var httpdCmd = AndroidTools.Sh(spfx, su, $"/data/adb/ksu/bin/busybox httpd -p {localPort} -h {webRoot}");
-            Logs.Log("info", $"[*] adb 命令: {httpdCmd}");
-            var httpdResult = await AndroidTools.RunToolRaw(adb, httpdCmd, timeout: TimeSpan.FromSeconds(5));
-            Logs.Log("info", $"[*] httpd 结果: '{httpdResult}'");
-            await Task.Delay(1000);
-
-            // 第四步：确认 httpd 是否在运行
-            Logs.Log("info", "[*] 步骤3: 检查端口...");
-            var checkPort = await AndroidTools.RunToolRaw(adb, AndroidTools.Sh(spfx, su, "netstat -tlnp"), timeout: TimeSpan.FromSeconds(3));
-            var hasListen = checkPort.Contains($":{localPort}") && checkPort.Contains("LISTEN");
-            Logs.Log("info", $"[*] 端口 {localPort} 监听: {hasListen}");
+            Logs.Log("info", $"[*] 端口 {devicePort} 监听: {hasListen}");
             if (!hasListen)
             {
                 // 列出所有 busybox 进程
-                var busyboxProcs = await AndroidTools.RunToolRaw(adb, AndroidTools.Sh(spfx, su, "ps -ef | grep busybox"), timeout: TimeSpan.FromSeconds(3));
+                var busyboxProcs = await AndroidTools.RunToolRaw(adb,
+                    AndroidTools.Sh(spfx, su, "ps -ef | grep '[b]usybox httpd'"), timeout: TimeSpan.FromSeconds(3));
                 Logs.Log("info", $"[*] busybox 进程: {busyboxProcs}");
             }
 
@@ -1428,9 +1443,10 @@ public sealed partial class PatchPage
                 return;
             }
 
-            // 第五步：adb forward
-            Logs.Log("info", "[*] 步骤4: 端口转发...");
-            var forwardResult = await AndroidTools.RunToolRaw(adb, $"{spfx}forward tcp:0 tcp:{localPort}", timeout: TimeSpan.FromSeconds(5));
+            // 每个窗口使用独立的本机转发端口；设备端的模块服务可以安全复用。
+            Logs.Log("info", "[*] 建立 ADB 端口转发...");
+            var forwardResult = await AndroidTools.RunToolRaw(adb,
+                $"{spfx}forward tcp:0 tcp:{devicePort}", timeout: TimeSpan.FromSeconds(5));
             Logs.Log("info", $"[*] 转发结果: '{forwardResult}'");
             if (!int.TryParse(forwardResult.Trim(), out var forwardedPort) || forwardedPort is < 1 or > 65535)
             {
@@ -1438,14 +1454,12 @@ public sealed partial class PatchPage
                 Logs.Log("warn", "[!] 未获得独立的本机转发端口，已停止打开 WebUI。");
                 return;
             }
-            localPort = forwardedPort;
-
-            var url = $"http://localhost:{localPort}/";
-            Logs.Log("info", $"[*] 步骤5: 内置 WebView2 打开: {url}");
+            var url = $"http://localhost:{forwardedPort}/";
+            Logs.Log("info", $"[*] 内置 WebView2 打开: {url}");
             ModuleMgrStatusText.Text = $"WebUI: {url}（内置窗口）";
             try
             {
-                var win = new WebUiWindow(adb, serial, url, localPort, module.Id);
+                var win = new WebUiWindow(adb, serial, url, forwardedPort, module.Id);
                 win.Activate();
             }
             catch (Exception ex)
