@@ -66,10 +66,10 @@ foreach ($line in ($manifestText -split '\r?\n' | Where-Object { $_.Length -gt 0
 foreach ($requiredAsset in @(
     'cert.cer',
     'Verify-Release.ps1',
-    'LittleTaoCatMiFlashTool_NoEDL_Setup_v0.0.1_x64.exe',
-    'LittleTaoCatMiFlashTool_NoEDL_Setup_v0.0.1_arm64.exe',
-    'LittleTaoCatMiFlashTool_NoEDL_Portable_v0.0.1_x64.zip',
-    'LittleTaoCatMiFlashTool_NoEDL_Portable_v0.0.1_arm64.zip'
+    'LittleTaoCatMiFlashTool_Setup_v0.0.1_x64.exe',
+    'LittleTaoCatMiFlashTool_Setup_v0.0.1_arm64.exe',
+    'LittleTaoCatMiFlashTool_Portable_v0.0.1_x64.zip',
+    'LittleTaoCatMiFlashTool_Portable_v0.0.1_arm64.zip'
 )) {
     if (-not $seen.Contains($requiredAsset)) { throw "Required release asset is not covered by the signed manifest: $requiredAsset" }
 }
