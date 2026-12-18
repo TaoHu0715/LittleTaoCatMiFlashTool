@@ -78,7 +78,7 @@ dotnet build .\源码\RomExtractor.csproj -c Release -p:Platform=x64 --no-restor
 - [TaoHu0715](https://github.com/TaoHu0715) — 项目维护与发布
 - [xingguangcuican6666](https://github.com/xingguangcuican6666) — 协助者
 
-AI 协作工具：GPT、GLM、DeepSeek。
+AI 协作工具：GPT、[Claude](https://github.com/claude)、[Codex](https://github.com/codex)、GLM、DeepSeek。
 
 ## 致谢与许可
 
