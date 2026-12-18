@@ -1,55 +1,63 @@
-# Little TaoCat Mi Flash Tool
+# Little Tao Cat Mi Flash Tool
 
-面向 Android 与小米设备用户的 Windows 桌面工具箱，当前正式主程序使用 **WinUI 3、C# 和 .NET 10**。
-集成 ADB / Fastboot、线刷与卡刷包处理、9008（EDL）救砖、payload 与 super 分区提取、
-boot 修补、下载管理、分区回读、文件管理、Logcat 和 scrcpy 投屏等功能。
+面向小米设备用户的 Windows Android 工具箱，使用 WinUI 3、C# 和 .NET 10。集成设备连接、ROM 处理、刷写、Root、下载、文件管理与投屏等常用功能。
 
-Flutter + Rust 迁移曾作为预览实验进行，目前不属于正式程序或发布流程；本仓库以 WinUI 主程序为准。
+[下载发行版](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool/releases) ·
+[问题反馈与功能建议](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool/issues) ·
+[开发说明](docs/DEVELOPMENT.md)
 
-## 目录结构
+## v0.0.1 发行版
 
-| 目录 | 内容 |
-|---|---|
-| `源码/` | WinUI 3 主程序、内置工具、第三方声明及 Inno Setup 安装脚本 |
-| `TaoCatMiFlashTools.sln` | 主程序与回归测试的解决方案 |
-| `tests/` | 按功能划分的离线回归；公共项目配置见 `Directory.Build.props`，各套件用途见 `tests/README.md` |
-| `scripts/` | 回归、架构包检查和安装器辅助脚本 |
-| `docs/` | 开发说明、Windows 架构要求和发布流程 |
+首个发行版为**不含 EDL/9008 刷写功能**的版本；9008 相关功能待后续测试充分后再发布。本版本存在问题或设备兼容性不足的可能，刷机前请备份重要数据。
 
-本地 Flutter / Rust 迁移实验、发布产物、构建缓存和签名文件不属于当前 WinUI 发布源码；忽略规则会阻止它们被意外加入提交。
+发行版提供四种 Windows 包：
 
-## 线刷包解压
+| 电脑架构 | 安装版 | 便携版 |
+| --- | --- | --- |
+| Intel / AMD 64 位（x64） | `LittleTaoCatMiFlashTool_Setup_v0.0.1_x64.exe` | `LittleTaoCatMiFlashTool_Portable_v0.0.1_x64.zip` |
+| Windows ARM64 | `LittleTaoCatMiFlashTool_Setup_v0.0.1_arm64.exe` | `LittleTaoCatMiFlashTool_Portable_v0.0.1_arm64.zip` |
 
-线刷包解压支持 `.tgz`、`.tar.gz`、`.tar`、`.zip`、`.7z`、`.rar`。遇到加密包时提示输入本次解压密码，密码不保存到配置或日志。
-如果归档只有一个顶层目录且直接包含 `flash_all*.bat`，解压后去掉这一层包装，内部脚本与 `images` 的相对路径保持不变；混合内容、多顶层目录和已有目标中的无关文件保持原样。
+选择与电脑处理器架构相符的包。安装版和便携版均为自包含程序，不需要另外安装 .NET 运行时。x64 支持 Windows 10 1809 或更新版本；ARM64 主程序要求 Windows 11。当前不支持 32 位 Windows。
 
-TAR / TGZ 的大镜像按大块流式读写，复用缓冲区；GNU 大文件头、PAX 扩展和条目尾部填充仍由原解析器处理。ZIP 的 Deflate 使用系统解压实现，并复用中央目录中的尺寸来限定每个条目的读取边界；尺寸未知时保留原解码器作为兼容路径。密码、CRC / 文件大小校验及取消清理继续保留。7z / RAR 的解码算法不变，不保证获得同样的提速。
+## 主要功能
 
-## 线刷脚本检查
+- **设备与连接：** ADB / Fastboot 设备检测、设备信息及常用工具调用。
+- **ROM 与镜像：** 小米 ROM 搜索、线刷包解压、payload / super 镜像分析与提取。
+- **刷写与分区：** Fastboot 刷写、分区读取；本发行版不提供 EDL/9008 刷写。
+- **Root 与内核：** boot / init_boot 镜像修补，集成 Magisk、KernelSU、APatch 相关工作流及 AnyBase Kernel 页面。
+- **日常维护：** APK 管理、手机文件管理、Logcat、断点续传下载。
+- **投屏：** 集成 scrcpy，支持投屏及相关控制功能。
 
-清数据和回锁提示依据所选 BAT 的指令内容生成，执行前会重新检查。本工具不向入口脚本传递参数，因此按 `%*` 为空进行分析；条件分支中的擦除、数据分区刷写和回锁指令仍按可能执行列入提醒。无法解析的动态命令会明确列出，检查结果不代表设备端执行保证。
+不同功能会受设备型号、系统版本、Bootloader 状态及驱动影响；请以程序内提示和具体设备实测为准。
 
-## 内置 ADB / Fastboot
+## 快速开始
 
-`源码/tools/platform-tools/` 中的 ADB、Fastboot 及两个 AdbWin DLL 使用 MeowArch 构建，版本分别为 `36.0.0-meowarch-adb`、`36.0.0-meowarch-fastboot`；相关二改项目为 [MeowArchMobile_android_tools](https://github.com/MeowArch-open/MeowArchMobile_android_tools)，修改者为 [xingguangcuican6666](https://github.com/xingguangcuican6666)。来源归档和 SHA-256 记录在同目录的 `meowarch-build.json`，其中未记录该预置包对应的具体仓库修订。
-程序调用时固定英文输出并关闭彩色控制码，以兼容状态和进度解析。ADB、Fastboot 及两个 AdbWin DLL 固定使用上述内置 MeowArch 文件，其余工具保留覆盖目录优先的规则。
-流式 Fastboot 和线刷 BAT 通过隐藏控制台读取 MeowArch 的真实传输百分比、字节数及速率；sparse 按当前分块从 0–100% 显示，分区字节数累计。100% 仅表示传输完成，写入回执或进程失败仍判失败。旧版 Fastboot 缺少实时输出时回退到阶段信息，按历史速率推算的百分比标记为“估”。
+1. 从 [Releases](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool/releases) 下载对应架构的安装版或便携版。
+2. 安装版运行安装程序；便携版解压后运行主程序。
+3. 使用 ADB 功能时，在手机上开启 USB 调试并授权电脑；使用 Fastboot 功能时，将设备启动到 Bootloader / Fastboot 模式。
+4. 按页面提示选择设备、镜像或分区。执行刷写、擦除、解锁或 Root 操作前，仔细核对设备和文件。
 
-## 模块 WebUI
+USB、ADB 和 Fastboot 驱动可能需要从设备厂商获取。Windows ARM64 上，USB 驱动仍须与系统原生架构匹配。
 
-内置 WebUI 按所选设备和模块固定 root 命令上下文、MODDIR、工作目录与环境变量；兼容 KernelSU/APatch 原生同步 `exec(cmd)`、SDK 异步 exec/spawn 回调与 Promise 调用。每个模块使用独立设备端端口，重复打开复用服务，不会关闭其他模块的 WebUI；页面脚本错误和 HTTP 失败会写入工具箱日志。
+## 校验下载文件
 
-打开时先验证 root，窗口显示当前设备、模块与连接/命令错误。ADB 标准输入显式关闭，避免配置已输出但退出码 255 被模块当作读取失败。系统浏览器没有工具箱的 root 桥；要使用模块控制功能应在内置窗口打开。
+发行版附带 SHA-256 清单、清单签名、公钥证书和 PowerShell 校验脚本。将下载的**全部 8 个发行附件**放在同一目录，然后在该目录运行：
 
-内置窗口会在 WebView2 控件加载完成后初始化，并把用户数据放在可写的 `%LOCALAPPDATA%`；若系统未安装 Microsoft Edge WebView2 Runtime，窗口会显示具体 HRESULT 和运行时提示，点“刷新”可重试，点“浏览器打开”可查看页面。
+```powershell
+.\Verify-Release.ps1
+```
 
-## 分区擦除
+校验脚本会验证清单签名、附件哈希，以及安装器的 Authenticode 签名。`cert.cer` 是项目的自签名公钥证书，不含私钥；它用于校验发布签名，但不代表 Windows 或 SmartScreen 已将发布者认定为受信任实体。
 
-分区读取页在 Fastboot/Fastbootd 模式下支持“擦除勾选分区”，也可右键某一分区选择“擦除此分区”。执行前确认完整设备序列号和分区列表，默认取消；逐个分区执行，遇到失败、超时或设备选择变化即停止后续操作。只操作明确选择的分区名，不自动扩展 A/B 槽位。擦除不可撤销，可能造成数据丢失或设备无法启动，请先备份。ADB 模式不提供擦除。
+## 风险与反馈
 
-## 构建与打包
+刷写、擦除分区、解锁 Bootloader 和 Root 操作可能清除数据，或导致设备无法启动。请先备份，确认固件适配具体机型和地区版本，并只操作自己有权维护的设备。本工具不保证兼容所有设备，也不对误操作造成的数据丢失或设备损坏承担责任。
 
-需要 Windows 和 .NET 10 SDK；SDK 版本要求由根目录的 `global.json` 固定。主程序为 WinUI 3 自包含应用，安装包按 x64 与 ARM64 分开生成。ARM64 需要 Windows 11；USB / 9008 驱动仍需设备厂商提供匹配的 ARM64 驱动。架构限制和验收边界见 `docs/WINDOWS-ARCHITECTURES.md`。
+遇到问题或有功能建议，请通过 [GitHub Issues](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool/issues) 反馈。最好附上软件版本、Windows 架构、设备型号、操作步骤和相关错误信息；公开前请移除序列号、账号、个人路径等隐私内容。
+
+## 开发与构建
+
+需要 Windows、固定版本的 .NET 10 SDK（见 `global.json`）；完整打包还需要 Inno Setup 6。主程序和离线回归位于 `TaoCatMiFlashTools.sln`：
 
 ```powershell
 dotnet restore .\TaoCatMiFlashTools.sln
@@ -57,45 +65,23 @@ dotnet build .\源码\RomExtractor.csproj -c Release -p:Platform=x64 --no-restor
 .\scripts\Test-Offline.ps1 -Configuration Release
 ```
 
-完整发布脚本会构建 x64 与 ARM64 程序并生成两个安装包和便携包：
+生成 x64 与 ARM64 的无 EDL 发行包：
 
 ```powershell
-.\package-original-winui3.ps1 -Workspace (Get-Location).Path
+.\package-original-winui3.ps1 -Workspace (Get-Location).Path -HideEdlFlashing
 ```
 
-打包需要 Inno Setup 6 和发布者证书存储中的签名证书；私钥不随源码提交。发布前运行 `scripts/Test-ArchitecturePackage.ps1 -ReleaseDirectory <发布目录> -ExpectedDotNetMajor 10` 检查两套负载与架构选择。随包分发的第三方组件及许可见 `源码/THIRD-PARTY-NOTICES.md` 和 `源码/licenses/`。
-发布资产包含 SHA-256 清单、由发布证书签名的清单签名、发布者公钥证书和校验脚本。下载后将这些文件放在同一目录，运行 `.\Verify-Release.ps1`；脚本会先验证清单数字签名，再校验每个安装包/便携包的 SHA-256，并确认安装器的 Authenticode 签名来自固定发布者证书。
+打包时需要本机签名证书及其私钥；私钥不会随源码或发行版提供。更多开发和架构说明见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) 与 [`docs/WINDOWS-ARCHITECTURES.md`](docs/WINDOWS-ARCHITECTURES.md)。
 
-## 上游项目与致谢
+## Contributors
 
-感谢为 Android 刷机、Root、镜像处理、投屏、下载、压缩、设备通信及 Windows 桌面开发提供开源项目和工具的作者、维护者与贡献者。主程序的界面和设备工作流由本仓库维护；第三方代码、移植代码、随包工具、运行库和构建依赖分别标明，不代表整个应用来自某个上游项目。
+- [TaoHu0715](https://github.com/TaoHu0715) — 项目维护与发布
+- [xingguangcuican6666](https://github.com/xingguangcuican6666) — 协助者
 
-### 上游仓库与官方项目链接
+AI 协作工具：GPT、GLM、DeepSeek。
 
-- **Root 与内核工具：** [Magisk](https://github.com/topjohnwu/Magisk)、[Magisk Alpha](https://github.com/vvb2060/Magisk)、[KitsuneMagisk](https://github.com/Jordan231111/KitsuneMagisk)、[KernelSU](https://github.com/tiann/KernelSU)、[SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)、[BakaSU](https://github.com/Baka-SU/BakaSU)、[KernelPatch](https://github.com/bmax121/KernelPatch)、[APatch](https://github.com/bmax121/APatch)、[busybox-w32](https://github.com/rmyorston/busybox-w32)、[AnyBase Kernel](https://github.com/xingguangcuican6666/ABK_repo)、[AnyKernel3](https://github.com/osm0sis/AnyKernel3)、[ABK 使用的 WildKernels AnyKernel3 分支](https://github.com/WildKernels/AnyKernel3)。
-- **设备工具、镜像处理与投屏：** [Android Platform-Tools 源码](https://android.googlesource.com/platform/packages/modules/adb/)、[Android Platform-Tools 官方下载页](https://developer.android.com/tools/releases/platform-tools)、[MeowArchMobile Android Tools（二改项目）](https://github.com/MeowArch-open/MeowArchMobile_android_tools)、[payload-dumper-go](https://github.com/ssut/payload-dumper-go)、[AOSP partition_tools](https://android.googlesource.com/platform/system/extras/)（另含 [system/core/libsparse](https://android.googlesource.com/platform/system/core/)）、[AOSP AAPT](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/tools/aapt/)、[magiskboot_build](https://github.com/ookiineko/magiskboot_build)、[scrcpy](https://github.com/Genymobile/scrcpy)、[AB Download Manager](https://github.com/amir1376/ab-download-manager)。
-- **随包运行库与系统工具：** [FFmpeg](https://ffmpeg.org)、[SDL](https://github.com/libsdl-org/SDL)、[BoringSSL](https://boringssl.googlesource.com/boringssl)、[libusb](https://github.com/libusb/libusb)、[libusb 1.0.29 源码](https://github.com/libusb/libusb/tree/v1.0.29)、[mingw-w64](https://github.com/mingw-w64/mingw-w64)、[MSYS2 runtime](https://github.com/msys2/msys2-runtime)、[zlib](https://github.com/madler/zlib)、[SQLite](https://www.sqlite.org)、[e2fsprogs](https://git.kernel.org/pub/scm/fs/ext2/e2fsprogs.git)、[f2fs-tools](https://android.googlesource.com/platform/external/f2fs-tools/)、[Expat](https://github.com/libexpat/libexpat)、[Brotli](https://github.com/google/brotli)、[ICU](https://icu.unicode.org)。
-- **应用框架、依赖与构建工具：** [.NET](https://github.com/dotnet/runtime)、[System.CodeDom](https://github.com/dotnet/dotnet)、[Windows App SDK](https://github.com/microsoft/WindowsAppSDK)、[WinUI](https://github.com/microsoft/microsoft-ui-xaml)、[WebView2 NuGet 包](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2651.64)、[WebView2 文档](https://learn.microsoft.com/microsoft-edge/webview2/)、[System.Reactive](https://github.com/dotnet/reactive)、[QRCoder](https://github.com/Shane32/QRCoder)、[Zeroconf](https://github.com/novotnyllc/Zeroconf)、[SharpZipLib](https://github.com/icsharpcode/SharpZipLib)、[SharpCompress](https://github.com/adamhathcock/sharpcompress)、[ANTLR 3](https://github.com/antlr/antlr3)、[StringTemplate4](https://github.com/antlr/stringtemplate4)、[Windows SDK BuildTools NuGet 包](https://www.nuget.org/packages/Microsoft.Windows.SDK.BuildTools/10.0.22621.756)、[Windows SDK 许可条款](https://aka.ms/WinSDKLicenseURL)、[Inno Setup](https://jrsoftware.org/isinfo.php)。
-- **厂商工具信息：** [Qualcomm](https://www.qualcomm.com)、[OPPO](https://www.oppo.com)。相关组件为厂商专有软件，不属于开源上游。
+## 致谢与许可
 
-内置 ADB / Fastboot 使用用户提供的 MeowArchMobile 构建包；相关二改项目为 [MeowArchMobile_android_tools](https://github.com/MeowArch-open/MeowArchMobile_android_tools)，修改者为 [xingguangcuican6666](https://github.com/xingguangcuican6666)。当前未记录预置二进制对应的具体仓库修订版本。来源归档名与 SHA-256 见 `源码/tools/platform-tools/meowarch-build.json`。完整组件清单、用途、版本、许可证及逐项来源说明见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md)；对应许可证文件见 [`源码/licenses/`](源码/licenses/)。
+感谢 Android、Root、镜像处理、投屏和 Windows 开发领域的开源项目与维护者。第三方组件的来源、版本、许可和修改说明见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md) 及 [`源码/licenses/`](源码/licenses/)。
 
-### 制作人
-
-GPT、GLM、DeepSeek
-
-其中 `源码/Services/AbDownload/` 是依据 Apache-2.0 从 AB Download Manager 移植并修改的 C# 下载引擎，细节见该目录的 [`NOTICE.md`](源码/Services/AbDownload/NOTICE.md)。
-
-## 旧版下载引擎测试
-
-```bat
-cd tests\wkrtest
-dotnet run -c Release
-```
-
-该套件针对下载引擎的 Range 请求、分段下载和内容完整性做独立回归；常规设备无关测试由 `scripts/Test-Offline.ps1` 运行。
-
-## 许可
-
-主程序以 MIT 发布（见仓库根目录 `LICENSE`）；第三方工具和依赖按各自许可证分发，具体声明、上游来源及修改情况见 `源码/THIRD-PARTY-NOTICES.md`。
-刷机有风险，本工具仅供学习研究使用。
+本项目主程序以 MIT 许可证发布，详见 [`LICENSE`](LICENSE)；随包第三方组件分别遵循其各自许可证。

@@ -21,12 +21,9 @@ if (-not $iss.Contains('OutputBaseFilename=' + $installerBase + '_x64_ARM64')) {
     throw 'Installer filename version does not match AppVersion.'
 }
 if ($HideEdlFlashing) {
-    $normalInstallerBase = $installerBase
-    $installerBase = 'LittleTaoCatMiFlashTool_NoEDL_Setup_v' + $version
     $iss = $iss.Replace('AppName=Little Tao Cat Mi Flash Tool', 'AppName=Little Tao Cat Mi Flash Tool (隐藏9008版)')
     $iss = [regex]::Replace($iss, '(?m)^AppId=.*$', 'AppId={{D4F08C4A-4E1B-42A2-8A45-3D5BB9D7E0A6}}')
     $iss = $iss.Replace('DefaultDirName={localappdata}\LittleTaoCatMiFlashTool', 'DefaultDirName={localappdata}\LittleTaoCatMiFlashTool_NoEDL')
-    $iss = $iss.Replace('OutputBaseFilename=' + $normalInstallerBase + '_x64_ARM64', 'OutputBaseFilename=' + $installerBase + '_x64_ARM64')
     $iss = $iss.Replace('Name: "{autoprograms}\Little Tao Cat Mi Flash Tool";', 'Name: "{autoprograms}\Little Tao Cat Mi Flash Tool (隐藏9008版)";')
     $iss = $iss.Replace('Name: "{autodesktop}\Little Tao Cat Mi Flash Tool";', 'Name: "{autodesktop}\Little Tao Cat Mi Flash Tool (隐藏9008版)";')
     $iss = $iss.Replace('Description: "运行 LittleTaoCatMiFlashTool";', 'Description: "运行 LittleTaoCatMiFlashTool（隐藏9008版）";')
@@ -160,8 +157,7 @@ Copy-Item -LiteralPath $architectureNotice -Destination $releaseRoot
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archives = @()
 foreach ($info in @($x64, $arm64)) {
-    $portableVariant = if ($HideEdlFlashing) { '_NoEDL' } else { '' }
-    $zip = Join-Path $releaseRoot ('LittleTaoCatMiFlashTool' + $portableVariant + '_Portable_v' + $version + '_' + $info.Architecture + '.zip')
+    $zip = Join-Path $releaseRoot ('LittleTaoCatMiFlashTool_Portable_v' + $version + '_' + $info.Architecture + '.zip')
     [IO.Compression.ZipFile]::CreateFromDirectory($info.Directory, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
     $archives += $zip
 }
