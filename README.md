@@ -64,6 +64,7 @@ dotnet build .\源码\RomExtractor.csproj -c Release -p:Platform=x64 --no-restor
 ```
 
 打包需要 Inno Setup 6 和发布者证书存储中的签名证书；私钥不随源码提交。发布前运行 `scripts/Test-ArchitecturePackage.ps1 -ReleaseDirectory <发布目录> -ExpectedDotNetMajor 10` 检查两套负载与架构选择。随包分发的第三方组件及许可见 `源码/THIRD-PARTY-NOTICES.md` 和 `源码/licenses/`。
+发布资产包含 SHA-256 清单、由发布证书签名的清单签名、发布者公钥证书和校验脚本。下载后将这些文件放在同一目录，运行 `.\Verify-Release.ps1`；脚本会先验证清单数字签名，再校验每个安装包/便携包的 SHA-256，并确认安装器的 Authenticode 签名来自固定发布者证书。
 
 ## 上游项目与致谢
 

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -7,6 +8,7 @@ internal static class LogViewScrollChecks
 {
     public static void Run(string root)
     {
+        AssertLogTemplateWrapsLongLines(root);
         var tree = CSharpSyntaxTree.ParseText(File.ReadAllText(Path.Combine(root, "源码/Controls/LogView.xaml.cs")));
         var control = tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Single(c => c.Identifier.Text == "LogView");
         var ignoredFields = new[] { "_themeRoot", "_lightBrushes", "_darkBrushes" };
@@ -27,6 +29,27 @@ internal static class LogViewScrollChecks
         var assembly = Assembly.Load(image.ToArray());
         try { assembly.GetType("ScrollChecks.Runner")!.GetMethod("Run")!.Invoke(null, null); }
         catch (TargetInvocationException e) when (e.InnerException is not null) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw(); }
+    }
+
+    private static void AssertLogTemplateWrapsLongLines(string root)
+    {
+        XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        var xaml = XDocument.Load(Path.Combine(root, "源码/Controls/LogView.xaml"));
+        var list = xaml.Descendants(presentation + "ListView").Single();
+        if ((string?)list.Attribute("ScrollViewer.HorizontalScrollBarVisibility") != "Disabled")
+            throw new InvalidOperationException("The global log list must constrain its content width.");
+        var template = list.Descendants(presentation + "DataTemplate").Single();
+        var grid = template.Elements().Single();
+        if (grid.Name != presentation + "Grid")
+            throw new InvalidOperationException("The log row must use a constrained Grid layout.");
+        var columns = grid.Element(presentation + "Grid.ColumnDefinitions")?
+            .Elements(presentation + "ColumnDefinition").ToArray();
+        var text = grid.Elements(presentation + "TextBlock")
+            .Single(e => (string?)e.Attribute("Text") == "{Binding Text}");
+        if (columns is not { Length: 2 } || (string?)columns[1].Attribute("Width") != "*"
+            || (string?)text.Attribute("Grid.Column") != "1"
+            || (string?)text.Attribute("TextWrapping") != "Wrap")
+            throw new InvalidOperationException("Long log text must wrap in the constrained content column.");
     }
 
     private const string Harness = """

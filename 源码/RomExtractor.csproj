@@ -22,8 +22,8 @@
     <AssemblyName>RomExtractor</AssemblyName>
     <!-- 版本号需与 setup.iss 的 AppVersion 手工同步。
          Version 必须是合法 NuGet 版本（不认 0.0.3Beta 这种无连字符写法），预发布标签放 InformationalVersion -->
-    <Version>0.0.5</Version>
-    <InformationalVersion>0.0.5Beta</InformationalVersion>
+    <Version>0.0.1</Version>
+    <InformationalVersion>0.0.1</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Company>Little TaoCat Mi Flash Tool</Company>
     <Authors>Little TaoCat Mi Flash Tool</Authors>

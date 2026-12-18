@@ -1382,7 +1382,7 @@ public sealed partial class MainWindow : Window
         {
             ("设备检测", "ADB 检测设备、设备信息、驱动安装等在线工具集成"),
             ("投屏控制", "scrcpy 投屏/录制投屏、支持按键映射"),
-            ("ROM搜索", "小米固件 ROM 搜索 + 直链解析"),
+            ("小米 ROM 搜索", "小米固件 ROM 搜索 + 直链解析"),
             ("分区提取", "payload/super 解析 · 免整包下载按需提取"),
             ("Root 专区", "boot/init_boot 修补注入 Magisk/KernelSU"),
             ("断点下载", "多线程断点续传 + 全速下载"),
