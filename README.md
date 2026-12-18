@@ -73,6 +73,40 @@ dotnet build .\源码\RomExtractor.csproj -c Release -p:Platform=x64 --no-restor
 
 打包时需要本机签名证书及其私钥；私钥不会随源码或发行版提供。更多开发和架构说明见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) 与 [`docs/WINDOWS-ARCHITECTURES.md`](docs/WINDOWS-ARCHITECTURES.md)。
 
+## 上游项目与工作流引用
+
+AnyBase Kernel 页面可在用户自己的 GitHub fork 上触发 [ABK](https://github.com/xingguangcuican6666/ABK) 的云端构建。下表整理自 ABK README 的[上游项目与工作流引用](https://github.com/xingguangcuican6666/ABK)，用于说明其构建流程引用的来源；不表示本工具直接复制、修改或随包分发了表中的每个项目。许可证信息以各上游仓库当前声明为准。本工具实际内置或链接的组件及其用途、版本和许可见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md)。
+
+| 项目 | 上游地址 | 上游声明的许可证 |
+| --- | --- | --- |
+| zzh20188/GKI_KernelSU_SUSFS | [GitHub](https://github.com/zzh20188/GKI_KernelSU_SUSFS) | GPL-2.0 |
+| WildKernels/GKI_KernelSU_SUSFS | [GitHub](https://github.com/WildKernels/GKI_KernelSU_SUSFS) | 上游仓库许可证；未检测到 SPDX |
+| CodeLinaro CLO LA | [CLO](https://git.codelinaro.org/clo/la) | 顶层上游各项目许可证 |
+| OnePlusOSS/kernel_manifest | [GitHub](https://github.com/OnePlusOSS/kernel_manifest) | 上游仓库许可证；未检测到 SPDX |
+| Xiaomichael/kernel_manifest | [GitHub](https://github.com/Xiaomichael/kernel_manifest) | 上游仓库许可证；未检测到 SPDX |
+| Xiaomichael/kernel_patches | [GitHub](https://github.com/Xiaomichael/kernel_patches) | 上游仓库许可证；未检测到 SPDX |
+| KernelSU | [GitHub](https://github.com/tiann/KernelSU) | GPL-3.0 |
+| KernelSU Next | [GitHub](https://github.com/KernelSU-Next/KernelSU-Next) | GPL-3.0 |
+| SukiSU Ultra | [GitHub](https://github.com/SukiSU-Ultra/SukiSU-Ultra) | GPL-3.0 |
+| BakaSU | [GitHub](https://github.com/Baka-SU/BakaSU) | GPL-3.0 |
+| SUSFS | [GitLab](https://gitlab.com/simonpunk/susfs4ksu) | GPL-2.0 |
+| ShirkNeko/susfs4ksu | [GitHub](https://github.com/ShirkNeko/susfs4ksu) | GPL-2.0 |
+| SukiSU_patch | [GitHub](https://github.com/ShirkNeko/SukiSU_patch) | GPL-2.0 |
+| AnyKernel3 | [GitHub](https://github.com/WildKernels/AnyKernel3) | GPL-2.0 |
+| Xiaomichael/AnyKernel3 | [GitHub](https://github.com/Xiaomichael/AnyKernel3) | [Custom License](https://github.com/Xiaomichael/AnyKernel3/blob/master/LICENSE) |
+| WildKernels/kernel_patches | [GitHub](https://github.com/WildKernels/kernel_patches) | GPL-2.0 |
+| cctv18/susfs4oki | [GitHub](https://github.com/cctv18/susfs4oki) | GPL-3.0 |
+| SukiSU_KernelPatch_patch | [GitHub](https://github.com/SukiSU-Ultra/SukiSU_KernelPatch_patch) | GPL-2.0 |
+| Action-Build | [GitHub](https://github.com/Numbersf/Action-Build) | [Custom License](https://github.com/Numbersf/Action-Build/blob/SukiSU-Ultra/LICENSE) |
+| SUSFS 模块构建来源 | [GitHub](https://github.com/sidex15/susfs4ksu-module) | AGPL-3.0 |
+| GCC prebuilts | [LineageOS GitHub](https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-gnu-6.4.1) | GPL 系工具链声明 |
+| Baseband Guard | [GitHub](https://github.com/vc-teahouse/Baseband-guard) | GPL-2.0 |
+| Re-Kernel | [GitHub](https://github.com/Sakion-Team/Re-Kernel) | GPL-2.0 |
+| Droidspaces / 虚拟化支持补丁来源 | [GitHub](https://github.com/ravindu644/Droidspaces-OSS) | GPL-3.0 |
+| ABK_repo 模块仓库 | [GitHub](https://github.com/xingguangcuican6666/ABK_repo) | GPL-3.0 |
+| AOSP kernel/common、manifest、mkbootimg、build-tools | [Android Open Source Project](https://android.googlesource.com/) | GPL-2.0 / Apache-2.0 / AOSP notices |
+| Android GKI certified boot images / command line tools | [Google Android](https://dl.google.com/android/) | Android 分发条款 / Android SDK License |
+
 ## Contributors
 
 - [TaoHu0715](https://github.com/TaoHu0715) — 项目维护与发布
