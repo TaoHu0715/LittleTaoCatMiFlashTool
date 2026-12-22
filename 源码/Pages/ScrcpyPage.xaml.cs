@@ -158,7 +158,7 @@ public sealed partial class ScrcpyPage : Page
         if (Orient180.IsChecked == true) return " --orientation=180";
         if (Orient270.IsChecked == true) return " --orientation=270";
         var custom = (int)CustomOrientBox.Value;
-        if (custom != 0) return $" --angle={custom}";
+        if (custom != 0) return $" --orientation={custom}";
         return "";
     }
 
@@ -218,7 +218,12 @@ public sealed partial class ScrcpyPage : Page
         if (fps < 120) sb.Append($" --max-fps={fps}");
         if (bitRate != 8) sb.Append($" --video-bit-rate={bitRate}M");
         if (scale > 0) sb.Append($" --max-size={scale}");
-        sb.Append(GetOrientationArg());
+        // scrcpy --orientation 覆盖显示旋转并固定录制方向；显式选“镜像旋转”时，
+        // 用设备当前方向基础上顺时针旋转 180°，而不是把画面锁死在横屏的 180°。
+        if (MirrorRotationSwitch.IsOn)
+            sb.Append(" --capture-orientation=180");
+        else
+            sb.Append(GetOrientationArg());
 
         // 音频
         if (!AudioSwitch.IsOn)
@@ -305,6 +310,15 @@ public sealed partial class ScrcpyPage : Page
         {
             StatusText.Text = "未找到 scrcpy.exe";
             Logs.Log("err", "[-] 未找到 scrcpy.exe");
+            return;
+        }
+
+        var help = GetScrcpyHelp(scrcpyPath);
+        var unsupported = GetUnsupportedOptions(help);
+        if (unsupported.Count > 0)
+        {
+            StatusText.Text = "当前 scrcpy 版本不支持部分选项";
+            Logs.Log("err", "[-] 当前 scrcpy 不支持这些已启用选项：" + string.Join(", ", unsupported));
             return;
         }
 
@@ -450,6 +464,49 @@ public sealed partial class ScrcpyPage : Page
             StartBtn.IsEnabled = true;
             StopBtn.IsEnabled = false;
         }
+    }
+
+    private static string GetScrcpyHelp(string executable)
+    {
+        try
+        {
+            var psi = ProcessRunner.CreateStartInfo(executable, new[] { "--help" },
+                Path.GetDirectoryName(Path.GetFullPath(executable))!, Encoding.UTF8);
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            using var process = Process.Start(psi);
+            if (process is null) return "";
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(5000)) { try { process.Kill(true); } catch { } return ""; }
+            return stdout.GetAwaiter().GetResult() + "\n" + stderr.GetAwaiter().GetResult();
+        }
+        catch { return ""; }
+    }
+
+    private List<string> GetUnsupportedOptions(string help)
+    {
+        if (string.IsNullOrWhiteSpace(help)) return new List<string> { "无法读取 scrcpy 功能列表" };
+        var options = new List<(bool Enabled, string Name)>
+        {
+            (TopMostSwitch.IsOn, "--always-on-top"),
+            (FullscreenSwitch.IsOn, "--fullscreen"),
+            (TurnOffSwitch.IsOn, "--turn-screen-off"),
+            (NoControlSwitch.IsOn, "--no-control"),
+            (WindowBorderSwitch.IsOn, "--window-borderless"),
+            (ShowTouchesSwitch.IsOn, "--show-touches"),
+            (LockOrientationSwitch.IsOn, "--capture-orientation"),
+            (MirrorRotationSwitch.IsOn, "--capture-orientation"),
+            (!ClipboardSyncSwitch.IsOn, "--no-clipboard-autosync"),
+            (!AudioSwitch.IsOn, "--no-audio"),
+            (AudioSwitch.IsOn && (AudioMic.IsChecked == true || AudioPlayback.IsChecked == true), "--audio-source"),
+            (VirtualDisplaySwitch.IsOn, "--new-display"),
+        };
+        var selectedOrientation = Orient90.IsChecked == true || Orient180.IsChecked == true ||
+            Orient270.IsChecked == true || (int)CustomOrientBox.Value != 0;
+        if (selectedOrientation) options.Add((true, "--orientation"));
+        return options.Where(o => o.Enabled && !help.Contains(o.Name, StringComparison.OrdinalIgnoreCase))
+            .Select(o => o.Name).Distinct(StringComparer.Ordinal).ToList();
     }
 
     private void OnStop(object sender, RoutedEventArgs e)

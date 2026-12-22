@@ -32,4 +32,30 @@ public static class EdlImageGeometry
             : fileBytes;
         return checked((logicalBytes + sectorSize - 1) / sectorSize);
     }
+
+    /// <summary>
+    /// A GPT row's sector count is partition capacity, but Firehose program XML must describe
+    /// the sectors occupied by this image. The caller reports capacity overruns but may allow them.
+    /// </summary>
+    public static long ResolveProgramSectors(long imageBytes, int sectorSize)
+    {
+        var imageSectors = ResolveDynamicSectors(false, imageBytes, sectorSize);
+        if (imageSectors <= 0)
+            throw new InvalidDataException("镜像为空，拒绝生成 Firehose 写入范围。");
+        return imageSectors;
+    }
+
+    public static long ResolveTransferChunkSectors(int maxChunkBytes, int sectorSize)
+    {
+        if (maxChunkBytes <= 0 || sectorSize <= 0) throw new ArgumentOutOfRangeException(nameof(maxChunkBytes));
+        var sectors = maxChunkBytes / sectorSize;
+        if (sectors <= 0) throw new InvalidDataException("Firehose chunk 上限小于一个逻辑扇区。");
+        return sectors;
+    }
+
+    public static long TransferChunkCount(long totalSectors, long chunkSectors)
+    {
+        if (totalSectors < 0 || chunkSectors <= 0) throw new ArgumentOutOfRangeException(nameof(chunkSectors));
+        return totalSectors == 0 ? 0 : checked((totalSectors + chunkSectors - 1) / chunkSectors);
+    }
 }

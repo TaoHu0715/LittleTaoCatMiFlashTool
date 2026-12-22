@@ -743,10 +743,15 @@ public sealed partial class FlashPage : Page
         Logs.Log("info", line);
     }
 
-    private void BeginProgress(bool indeterminate)
+    private void BeginProgress(bool indeterminate, bool showOverall = false)
     {
         _queue.TryEnqueue(() =>
         {
+            OverallProgressBar.IsIndeterminate = indeterminate;
+            OverallProgressBar.Value = 0;
+            OverallProgressBar.Visibility = showOverall ? Visibility.Visible : Visibility.Collapsed;
+            OverallProgressText.Text = "总刷写：准备中…";
+            OverallProgressText.Visibility = showOverall ? Visibility.Visible : Visibility.Collapsed;
             ProgressBar.IsIndeterminate = indeterminate;
             ProgressBar.Value = 0;
             ProgressBar.Visibility = Visibility.Visible;
@@ -773,10 +778,29 @@ public sealed partial class FlashPage : Page
         ProgressText.Text = FastbootProgress.FormatLine(s);
     }
 
+    /// <summary>完整线刷的全局进度条；原进度条继续显示当前分区进度。</summary>
+    private void ApplyOverallProgress(FastbootProgress.Snapshot s)
+    {
+        if (OverallProgressBar.Visibility != Visibility.Visible) return;
+        if (s.Percent < 0)
+        {
+            OverallProgressBar.IsIndeterminate = true;
+            OverallProgressText.Text = s.Phase == "执行中" ? "总刷写：正在计算进度…" : $"总刷写：{s.Phase}";
+        }
+        else
+        {
+            if (OverallProgressBar.IsIndeterminate) OverallProgressBar.IsIndeterminate = false;
+            OverallProgressBar.Value = s.Finished ? 100 : s.Percent;
+            OverallProgressText.Text = $"总刷写：{(s.Finished ? 100 : s.Percent):0}%";
+        }
+    }
+
     private void EndProgress()
     {
         _queue.TryEnqueue(() =>
         {
+            OverallProgressBar.Visibility = Visibility.Collapsed;
+            OverallProgressText.Visibility = Visibility.Collapsed;
             ProgressBar.Visibility = Visibility.Collapsed;
             ProgressText.Visibility = Visibility.Collapsed;
         });
@@ -862,11 +886,15 @@ public sealed partial class FlashPage : Page
         Logs.Clear();
         Logs.Log("info", $"[*] 开始线刷（{variant}）…");
         try { EncryptedLogger.Log("INFO", "开始线刷", $"variant={variant}, script={src}"); } catch { }
-        BeginProgress(true);
+        BeginProgress(true, showOverall: true);
 
         // 实时进度：FlashAsync 预扫刷写总量，逐行喂 fastboot 输出（Sending/Writing/OKAY）
         var progress = new FastbootProgress();
-        progress.Updated += s => _queue.TryEnqueue(() => ApplyProgress(s));
+        progress.Updated += s => _queue.TryEnqueue(() =>
+        {
+            ApplyProgress(s);
+            ApplyOverallProgress(s);
+        });
 
         var flashLines = new List<string>();
         var resultTitle = "线刷未成功";

@@ -138,6 +138,21 @@ var outside = Gpt(4096);
 U64(outside.AsSpan(8192), 40, 1000000);
 Checksums(outside, 4096);
 Reject(outside, 4096, "partition end outside the usable range is rejected");
+var partlyStale = Gpt(4096);
+var secondEntry = partlyStale.AsSpan(8192 + 128, 128);
+new Guid("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7").TryWriteBytes(secondEntry);
+U64(secondEntry, 32, 5000);
+U64(secondEntry, 40, 5999);
+var thirdEntry = partlyStale.AsSpan(8192 + 256, 128);
+new Guid("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7").TryWriteBytes(thirdEntry);
+U64(thirdEntry, 32, 1000000);
+U64(thirdEntry, 40, 1001000);
+Checksums(partlyStale, 4096);
+Reject(partlyStale, 4096, "strict GPT parsing rejects any out-of-range entry");
+var filtered = EdlGptGeometry.Parse(partlyStale, 4096, skipInvalidEntries: true)!;
+Check(filtered.Partitions.Count == 2 && filtered.Partitions.Any(p => p.FirstLba == 2048)
+    && filtered.Partitions.Any(p => p.FirstLba == 5000),
+    "EDL recovery mode can skip isolated stale entries without losing valid partitions");
 var overlap = Gpt(4096);
 overlap.AsSpan(8192, 128).CopyTo(overlap.AsSpan(8192 + 128, 128));
 Checksums(overlap, 4096);

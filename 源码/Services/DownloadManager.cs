@@ -336,6 +336,21 @@ public static class DownloadManager
         return task;
     }
 
+    /// <summary>设置由调用方掌握的下载期望值，避免写入用户任务配置并确保内置完成校验生效。</summary>
+    public static void ConfigureManagedTask(DownloadTask task, string? expectedSha256)
+    {
+        if (!Tasks.Contains(task)) throw new InvalidOperationException("下载任务不属于当前下载队列");
+        task.AutoVerify = true;
+        if (!string.IsNullOrWhiteSpace(expectedSha256))
+        {
+            var hex = expectedSha256.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+                ? expectedSha256[7..]
+                : expectedSha256;
+            if (!task.SetExpectedHash(hex)) throw new InvalidDataException("GitHub Release digest 格式无效");
+        }
+        SaveTasks();
+    }
+
     /// <summary>
     /// 分配任务 id 时跳过磁盘上已存在断点状态文件的编号：
     /// id 是跨会话复用的小整数，若撞上历史会话遗留的 .abdm-part-{id}.json（任务已不在列表里），

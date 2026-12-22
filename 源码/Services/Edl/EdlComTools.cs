@@ -82,20 +82,29 @@ public static class EdlComTools
             File.WriteAllText(xml,
                 "<?xml version=\"1.0\" ?><data>" +
                 "<configure MemoryName=\"" + memoryName + "\" " +
-                "MaxPayloadSizeToTargetInBytes=\"1048576\" " +
+                "MaxPayloadSizeToTargetInBytes=\"" + EdlFirehoseCommand.MaxPayloadBytes + "\" " +
                 "AlwaysValidate=\"0\" " +
                 "SkipStorageInit=\"0\" " +
                 "SECTOR_SIZE_IN_BYTES=\"" + sectorSize + "\"/>" +
                 "</data>",
                 new UTF8Encoding(false));
-            Run(exe,
+            var output = Run(exe,
                 EdlFirehoseCommand.BuildBaseArguments(comPort, memoryName) + $" --configure",
                 work, 30000, ct);
+            if (EdlToolOutput.FindFailureLine(output) is { } failure)
+                throw new IOException("fh_loader 拒绝了 Firehose configure：" + failure);
             log("[EDL] firehose configure 完成");
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { log($"[!] firehose configure 失败: {ex.Message}"); }
         finally { try { Directory.Delete(work, true); } catch { } }
+    }
+
+    private static void ConfigureFirehoseForOperation(string comPort, string memoryName, int sectorSize,
+        Action<string> log, CancellationToken ct)
+    {
+        if (sectorSize <= 0) throw new IOException($"无效的 Firehose 扇区大小：{sectorSize}");
+        ConfigureFirehose(comPort, memoryName, sectorSize, log, ct);
     }
 
     /// <summary>把一段镜像写入指定位置（fh_loader --sendxml program）。失败即抛异常。超时按数据量估算。</summary>
@@ -104,6 +113,7 @@ public static class EdlComTools
     {
         var exe = Path.Combine(ToolDir, "fh_loader.exe");
         if (!File.Exists(exe)) throw new IOException("缺少 fh_loader.exe");
+        ConfigureFirehoseForOperation(comPort, memoryName, sectorSize, log, ct);
         // sparse 镜像自动展开
         if (EdlFlasher.IsSparseImage(imagePath))
         {
@@ -193,6 +203,8 @@ public static class EdlComTools
         string Safe(string n) => new string(n.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
         Directory.CreateDirectory(outDir);
         log($"[EDL] 回读 {sel.Count} 个分区 → {outDir}");
+        ConfigureFirehoseForOperation(comPort, memoryName,
+            sel.Select(item => item.FlashSectorSize).FirstOrDefault(size => size > 0), log, ct);
 
         var ok = 0;
         var readbackEntries = new List<(string FileName, string Label, int PhysicalPartition,
@@ -384,7 +396,21 @@ public static class EdlComTools
                     var count = checked((required.Value + sectorSize - 1) / sectorSize);
                     data = ReadRegion(lun, 0, count, sectorSize, $"lun{lun}_full")!;
                 }
-                var layout = EdlGptGeometry.Parse(data, sectorSize)!;
+                EdlGptLayout layout;
+                try
+                {
+                    layout = EdlGptGeometry.Parse(data, sectorSize)!;
+                }
+                catch (InvalidDataException ex) when (ex.Message.Contains("分区范围无效", StringComparison.Ordinal))
+                {
+                    // Some UFS firmware leaves stale vendor entries beyond the current
+                    // usable range while keeping the GPT header/array CRC valid. Keep
+                    // the trusted entries and make the skipped slot visible in logs.
+                    log($"[!] LUN{lun}: 发现越界 GPT 条目，忽略无效条目后继续：{ex.Message}");
+                    layout = EdlGptGeometry.Parse(data, sectorSize, skipInvalidEntries: true)!;
+                    if (layout.Partitions.Count == 0)
+                        throw;
+                }
                 (long StartSector, long NumSectors)? backup = null;
                 var backupHeader = ReadRegion(lun, layout.BackupLba, 1, layout.SectorSize, $"lun{lun}_backup_header")!;
                 try
@@ -424,6 +450,8 @@ public static class EdlComTools
         if (sel.FirstOrDefault(i => i.FileSectorOffset != 0) is { } slice)
             throw new IOException($"分区 {slice.Name} 使用镜像内偏移 file_sector_offset，当前版本尚未支持从镜像中间刷写");
         log($"[EDL] 串口刷入 {sel.Count} 个分区…");
+        ConfigureFirehoseForOperation(comPort, memoryName,
+            sel.Select(item => item.FlashSectorSize).FirstOrDefault(size => size > 0), log, ct);
 
         var ok = 0;
         for (var i = 0; i < sel.Count; i++)
@@ -448,54 +476,91 @@ public static class EdlComTools
 
             var fileLen = new FileInfo(imagePath).Length;
             var isSparse = EdlFlasher.IsSparseImage(imagePath);
-            var numSectors = it.NumSectors;
-            if (numSectors <= 0)
+            var isGptCapacity = it.Source == "gpt";
+            var partitionCapacitySectors = it.NumSectors;
+            var numSectors = partitionCapacitySectors;
+            if (isGptCapacity)
+            {
+                numSectors = EdlImageGeometry.ResolveProgramSectors(
+                    fileLen, it.FlashSectorSize);
+            }
+            else if (numSectors <= 0)
+            {
                 numSectors = EdlImageGeometry.ResolveDynamicSectors(isSparse, fileLen, it.FlashSectorSize, imagePath);
+            }
             if (numSectors <= 0)
                 throw new IOException($"分区 {it.Name} 容量未知，拒绝按零扇区写入");
-            var partBytes = checked(numSectors * (long)it.FlashSectorSize);
-            if (fileLen > partBytes && !isSparse)
-                throw new IOException(
-                    $"镜像 {Path.GetFileName(imagePath)}（{EdlPartitionItem.Fmt(fileLen)}）大于分区 {it.Name} 容量（{EdlPartitionItem.Fmt(partBytes)}），继续刷写会覆盖相邻分区，已中止");
+            var allowedBytes = checked((isGptCapacity ? partitionCapacitySectors : numSectors) * (long)it.FlashSectorSize);
+            if (fileLen > allowedBytes && !isSparse)
+                log($"[!] 镜像 {Path.GetFileName(imagePath)}（{EdlPartitionItem.Fmt(fileLen)}）大于分区 {it.Name} 可写容量（{EdlPartitionItem.Fmt(allowedBytes)}）；仍按镜像长度继续刷写，可能覆盖相邻分区");
+
+            log(isGptCapacity
+                ? $"[EDL] {it.Name}：镜像写入 {numSectors} 扇区（{EdlPartitionItem.Fmt(checked(numSectors * (long)it.FlashSectorSize))}），GPT 分区容量 {partitionCapacitySectors} 扇区（{EdlPartitionItem.Fmt(allowedBytes)}）"
+                : $"[EDL] {it.Name}：Firehose 写入范围 {numSectors} 扇区（{EdlPartitionItem.Fmt(allowedBytes)}）");
 
             var timeoutMs = Math.Clamp((int)(fileLen / (1024 * 1024)) * 1000 + 120_000, 300_000, 3_600_000);
             var work = MakeWorkDir();
             try
             {
                 var xml = Path.Combine(work, "program_one.xml");
-                File.WriteAllText(xml, EdlFirehoseCommand.BuildProgramXml(Path.GetFileName(imagePath),
-                    it.PhysicalPartition, it.StartSectorArgument, numSectors, it.FlashSectorSize),
-                    new UTF8Encoding(false));
-
-                var lastPct = -1.0;
-                var lastBytes = -1L;
-                var lastTicks = Stopwatch.GetTimestamp();
-                var reportLock = new object();
-                void ReportLive(double pct)
+                var transferChunk = EdlImageGeometry.ResolveTransferChunkSectors(
+                    EdlFirehoseCommand.MaxTransferChunkBytes, it.FlashSectorSize);
+                var transferCount = EdlImageGeometry.TransferChunkCount(numSectors, transferChunk);
+                var entries = new List<(string FileName, int Lun, string StartSector, long Sectors, int SectorSize, long FileSectorOffset)>();
+                var entryStart = it.StartSector;
+                var entryRemaining = numSectors;
+                while (entryRemaining > 0)
                 {
-                    lock (reportLock)
-                    {
-                        var bounded = pct < 0 ? -1 : Math.Clamp(pct, 0, 99.9);
-                        var currentBytes = EdlProgressMath.BytesAtPercent(bounded, fileLen);
-                        var now = Stopwatch.GetTimestamp();
-                        var elapsed = (now - lastTicks) / (double)Stopwatch.Frequency;
-                        var speed = EdlProgressMath.BytesPerSecond(lastBytes, currentBytes, elapsed);
-                        if (currentBytes > lastBytes || bounded != lastPct)
-                        {
-                            lastPct = bounded;
-                            lastBytes = currentBytes;
-                            lastTicks = now;
-                        }
-                        live?.Invoke(i, sel.Count, it.Name, bounded, currentBytes, fileLen, speed);
-                    }
+                    var entrySectors = Math.Min(entryRemaining, transferChunk);
+                    entries.Add((Path.GetFileName(imagePath), it.PhysicalPartition,
+                        entryStart.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        entrySectors, it.FlashSectorSize, checked(numSectors - entryRemaining)));
+                    entryStart = checked(entryStart + entrySectors);
+                    entryRemaining -= entrySectors;
+                }
+                File.WriteAllText(xml, EdlFirehoseCommand.BuildProgramXml(entries), new UTF8Encoding(false));
+                log($"[EDL] 单进程连续写入 {it.Name}：{transferCount} 个有界 <program> 条目，每条最多 {transferChunk * it.FlashSectorSize / 1024} KiB");
+
+                var confirmedBytes = 0L;
+                var totalBytes = checked(numSectors * (long)it.FlashSectorSize);
+                var speedBytesPerSecond = -1.0;
+                var transferStarted = Stopwatch.GetTimestamp();
+                var lastReportedBytes = 0L;
+                var lastReportedAt = transferStarted;
+                void ReportLive(bool finished = false)
+                {
+                    var pct = EdlProgressMath.PercentAtBytes(confirmedBytes, totalBytes, finished);
+                    live?.Invoke(i, sel.Count, it.Name, pct, confirmedBytes, totalBytes, speedBytesPerSecond);
                 }
 
+                log($"[EDL] 当前分区 {it.Name}，请求 payload {EdlFirehoseCommand.MaxPayloadBytes / 1024} KiB；单个 fh_loader 进程连续处理 {transferCount} 个有界条目");
                 var args = EdlFirehoseCommand.BuildProgramArguments(
                     comPort, memoryName, xml, Path.GetDirectoryName(imagePath)!);
-                log($"[EDL] 当前分区 {it.Name}，Firehose payload 上限 {EdlFirehoseCommand.MaxPayloadBytes / 1024} KiB");
                 var (output, exitCode) = await RunStreamAsync(exe, args, work, timeoutMs, ct,
-                    liveLog: log, livePct: ReportLive, liveProgress: () => ReportLive(lastPct));
+                    liveLog: log,
+                    livePct: pct =>
+                    {
+                        // --showpercentagecomplete is the only trustworthy
+                        // in-flight signal exposed by this fh_loader build.
+                        var bytes = EdlProgressMath.BytesAtPercent(pct, totalBytes);
+                        if (bytes < 0 || bytes < confirmedBytes) return;
+                        var now = Stopwatch.GetTimestamp();
+                        var dt = (now - lastReportedAt) / (double)Stopwatch.Frequency;
+                        if (dt >= 0.25 && bytes > lastReportedBytes)
+                        {
+                            speedBytesPerSecond = (bytes - lastReportedBytes) / dt;
+                            lastReportedBytes = bytes;
+                            lastReportedAt = now;
+                        }
+                        confirmedBytes = bytes;
+                        ReportLive();
+                    },
+                    liveProgress: null);
                 EdlToolOutput.RequireWriteCompletion($"刷入 {it.Name}", output, exitCode);
+                var transferElapsed = (Stopwatch.GetTimestamp() - transferStarted) / (double)Stopwatch.Frequency;
+                speedBytesPerSecond = EdlProgressMath.BytesPerSecond(0, totalBytes, transferElapsed);
+                confirmedBytes = totalBytes;
+                ReportLive(finished: true);
             }
             finally { try { Directory.Delete(work, true); } catch { } }
 
@@ -606,6 +671,8 @@ public static class EdlComTools
         if (sel.Count == 0) { log("[!] 没有勾选分区"); return; }
         RequireAbsoluteSectors(sel);
         log($"[EDL] 串口擦除 {sel.Count} 个分区…");
+        ConfigureFirehoseForOperation(comPort, memoryName,
+            sel.Select(item => item.FlashSectorSize).FirstOrDefault(size => size > 0), log, ct);
 
         for (var i = 0; i < sel.Count; i++)
         {

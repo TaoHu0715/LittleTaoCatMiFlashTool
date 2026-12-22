@@ -70,6 +70,21 @@ public static class AppSettings
         }
     }
 
+    public static bool GetBool(string key, bool fallback = false)
+    {
+        lock (_lock)
+        {
+            if (!Load().TryGetValue(key, out var value)) return fallback;
+            return value.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.String when bool.TryParse(value.GetString(), out var parsed) => parsed,
+                _ => fallback
+            };
+        }
+    }
+
     public static void Set(string key, string? value)
     {
         lock (_lock)
@@ -82,6 +97,15 @@ public static class AppSettings
     }
 
     public static void Set(string key, int value)
+    {
+        lock (_lock)
+        {
+            Load()[key] = JsonSerializer.SerializeToElement(value);
+            Save();
+        }
+    }
+
+    public static void Set(string key, bool value)
     {
         lock (_lock)
         {

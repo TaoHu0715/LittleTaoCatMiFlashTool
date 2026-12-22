@@ -214,14 +214,21 @@
         </Grid>
         </ScrollViewer>
 
-        <Grid Grid.Row="1" Margin="0,4,0,12" RowSpacing="8" VerticalAlignment="Top">
+        <Grid Grid.Row="1" Margin="0,4,0,12" RowSpacing="5" VerticalAlignment="Top">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <ProgressBar x:Name="ProgressBar" Style="{StaticResource SlimProgressStyle}" Minimum="0" Maximum="100" Value="0"
+            <ProgressBar x:Name="OverallProgressBar" Style="{StaticResource SlimProgressStyle}" Minimum="0" Maximum="100" Value="0"
                          Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
-            <TextBlock Grid.Row="1" x:Name="ProgressText" FontSize="12" TextWrapping="Wrap"
+            <TextBlock Grid.Row="1" x:Name="OverallProgressText" FontSize="11" TextWrapping="Wrap"
+                       VerticalAlignment="Center" Visibility="Collapsed"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="总刷写：0%"/>
+            <ProgressBar Grid.Row="2" x:Name="ProgressBar" Style="{StaticResource SlimProgressStyle}" Minimum="0" Maximum="100" Value="0"
+                         Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+            <TextBlock Grid.Row="3" x:Name="ProgressText" FontSize="12" TextWrapping="Wrap"
                        VerticalAlignment="Center" Visibility="Collapsed"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0%"/>
         </Grid>

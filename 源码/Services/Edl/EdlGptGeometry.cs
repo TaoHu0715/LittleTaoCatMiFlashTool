@@ -13,13 +13,13 @@ public sealed record EdlGptLayout(
 /// <summary>Parses a primary GPT dump beginning at disk byte zero without assuming its logical sector size.</summary>
 public static class EdlGptGeometry
 {
-    public static EdlGptLayout? Parse(byte[] data, int suggestedSectorSize = 4096)
+    public static EdlGptLayout? Parse(byte[] data, int suggestedSectorSize = 4096, bool skipInvalidEntries = false)
     {
         ArgumentNullException.ThrowIfNull(data);
         string? failure = null;
         foreach (var size in CandidateSectorSizes(data, suggestedSectorSize))
         {
-            try { return ParseAtSectorSize(data, size); }
+            try { return ParseAtSectorSize(data, size, skipInvalidEntries); }
             catch (InvalidDataException ex) { failure ??= ex.Message; }
             catch (OverflowException) { failure ??= "GPT 容量或偏移超出可支持范围。"; }
         }
@@ -142,7 +142,7 @@ public static class EdlGptGeometry
         if (Crc32(headerCopy) != headerCrc) throw Invalid("GPT 头 CRC 校验失败，无法确认分区容量。");
     }
 
-    private static EdlGptLayout ParseAtSectorSize(byte[] data, int sectorSize)
+    private static EdlGptLayout ParseAtSectorSize(byte[] data, int sectorSize, bool skipInvalidEntries = false)
     {
         var header = ParseHeader(data, sectorSize);
         var entryOffset = header.EntryOffset;
@@ -162,7 +162,10 @@ public static class EdlGptGeometry
             var first = CheckedLba(U64(entry, 32));
             var last = CheckedLba(U64(entry, 40));
             if (first < header.FirstUsable || last < first || last > header.LastUsable)
-                throw Invalid($"GPT 第 {i + 1} 个分区范围无效。");
+            {
+                if (skipInvalidEntries) continue;
+                throw Invalid($"GPT 第 {i + 1} 个分区范围无效（first={first}, last={last}, usable={header.FirstUsable}-{header.LastUsable}）。");
+            }
             var sectors = checked(last - first + 1);
             var bytes = checked(sectors * sectorSize);
             var name = Encoding.Unicode.GetString(entry.Slice(56, 72)).TrimEnd('\0', ' ');

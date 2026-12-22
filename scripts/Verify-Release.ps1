@@ -6,13 +6,19 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ReleaseDirectory = (Resolve-Path -LiteralPath $ReleaseDirectory).Path
 $expectedThumbprint = '2CF5DF9D6700EC9E0676F82E25560F4157946FDF'
+$setupPath = Join-Path $ReleaseDirectory 'setup.iss'
 $certificatePath = Join-Path $ReleaseDirectory 'cert.cer'
 $manifestPath = Join-Path $ReleaseDirectory 'SHA256SUMS.txt'
 $signaturePath = Join-Path $ReleaseDirectory 'SHA256SUMS.txt.sig'
 
-foreach ($path in @($certificatePath, $manifestPath, $signaturePath)) {
+foreach ($path in @($setupPath, $certificatePath, $manifestPath, $signaturePath)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required release verification file is missing: $([IO.Path]::GetFileName($path))" }
 }
+
+$setupText = [IO.File]::ReadAllText($setupPath, [Text.Encoding]::UTF8)
+$versionMatch = [regex]::Match($setupText, '(?m)^AppVersion=([0-9A-Za-z.-]+)\r?$')
+if (-not $versionMatch.Success) { throw 'Installer version is missing or invalid.' }
+$releaseVersion = $versionMatch.Groups[1].Value
 
 $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certificatePath)
 if ($certificate.Thumbprint -ne $expectedThumbprint) { throw 'Release certificate thumbprint does not match the pinned publisher.' }
@@ -66,10 +72,10 @@ foreach ($line in ($manifestText -split '\r?\n' | Where-Object { $_.Length -gt 0
 foreach ($requiredAsset in @(
     'cert.cer',
     'Verify-Release.ps1',
-    'LittleTaoCatMiFlashTool_Setup_v0.0.1_x64.exe',
-    'LittleTaoCatMiFlashTool_Setup_v0.0.1_arm64.exe',
-    'LittleTaoCatMiFlashTool_Portable_v0.0.1_x64.zip',
-    'LittleTaoCatMiFlashTool_Portable_v0.0.1_arm64.zip'
+    "LittleTaoCatMiFlashTool_Setup_v${releaseVersion}_x64.exe",
+    "LittleTaoCatMiFlashTool_Setup_v${releaseVersion}_arm64.exe",
+    "LittleTaoCatMiFlashTool_Portable_v${releaseVersion}_x64.zip",
+    "LittleTaoCatMiFlashTool_Portable_v${releaseVersion}_arm64.zip"
 )) {
     if (-not $seen.Contains($requiredAsset)) { throw "Required release asset is not covered by the signed manifest: $requiredAsset" }
 }

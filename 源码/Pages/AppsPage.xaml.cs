@@ -489,11 +489,19 @@ public sealed partial class AppsPage : Page
         var pkgs = GetTargetPkgs();
         if (pkgs.Count == 0) { StatusText.Text = "请先选择一个应用"; return; }
         var what = pkgs.Count == 1 ? $"卸载 {pkgs[0]}？" : $"卸载选中的 {pkgs.Count} 个应用？";
-        var dlg = new ContentDialog { Title = "确认卸载", Content = what, PrimaryButtonText = "卸载", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
+        var dlg = new ContentDialog
+        {
+            Title = "确认卸载",
+            Content = what + "\n\n普通应用会正常卸载；系统预装应用只会对当前用户卸载，系统分区里的预装文件仍会保留。",
+            PrimaryButtonText = "卸载",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
         var serial = await GetSerial();
         if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
-        foreach (var pkg in pkgs) await RunAdbCommand($"卸载 {pkg}", $"shell pm uninstall {pkg}", serial);
+        foreach (var pkg in pkgs) await UninstallPackageAsync(pkg, serial, keepData: false);
     }
 
     private async void OnUninstallKeepData(object sender, RoutedEventArgs e)
@@ -505,7 +513,93 @@ public sealed partial class AppsPage : Page
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
         var serial = await GetSerial();
         if (string.IsNullOrEmpty(serial)) { StatusText.Text = "未检测到设备"; return; }
-        foreach (var pkg in pkgs) await RunAdbCommand($"保留数据卸载 {pkg}", $"shell pm uninstall -k {pkg}", serial);
+        foreach (var pkg in pkgs) await UninstallPackageAsync(pkg, serial, keepData: true);
+    }
+
+    /// <summary>按设备实际包类型卸载：普通应用全局卸载，系统应用仅从当前用户移除；
+    /// 检查包管理器回执并复查当前用户的包列表，避免 adb 进程退出码为 0 就误报成功。</summary>
+    private async Task<bool> UninstallPackageAsync(string packageName, string serial, bool keepData)
+    {
+        var description = keepData ? $"保留数据卸载 {packageName}" : $"卸载 {packageName}";
+        if (!IsValidPackageName(packageName))
+        {
+            Logs.Log("err", $"[-] 拒绝卸载无效包名：{packageName}");
+            return false;
+        }
+
+        StatusText.Text = $"正在识别应用类型：{packageName}";
+        try
+        {
+            var userLines = await RunAdb($"-s {serial} shell am get-current-user", timeout: TimeSpan.FromSeconds(10));
+            if (userLines.Count == 0 || !int.TryParse(userLines[^1], out var userId) || userId < 0)
+            {
+                Logs.Log("err", $"[-] 无法确定当前 Android 用户，已取消卸载：{packageName}");
+                StatusText.Text = "无法确定当前 Android 用户，未卸载";
+                return false;
+            }
+
+            var userArg = $"--user {userId}";
+            var expectedLine = $"package:{packageName}";
+            var systemPackages = await RunAdb(
+                $"-s {serial} shell pm list packages {userArg} -s {packageName}",
+                timeout: TimeSpan.FromSeconds(15));
+            var thirdPartyPackages = await RunAdb(
+                $"-s {serial} shell pm list packages {userArg} -3 {packageName}",
+                timeout: TimeSpan.FromSeconds(15));
+            var isSystem = systemPackages.Any(line => string.Equals(line, expectedLine, StringComparison.Ordinal));
+            var isThirdParty = thirdPartyPackages.Any(line => string.Equals(line, expectedLine, StringComparison.Ordinal));
+            if (!isSystem && !isThirdParty)
+            {
+                Logs.Log("err", $"[-] 无法确认 {packageName} 是系统应用还是普通应用，未执行卸载");
+                StatusText.Text = $"无法识别应用类型：{packageName}，未卸载";
+                return false;
+            }
+
+            var keepArg = keepData ? "-k " : "";
+            var userScope = isSystem ? $"{userArg} " : "";
+            var command = $"shell pm uninstall {keepArg}{userScope}{packageName}";
+            Logs.Log("info", $"[*] {description}（{(isSystem ? $"系统应用，仅用户 {userId}" : "普通应用")}）: adb -s {serial} {command}");
+            StatusText.Text = $"正在{description}…";
+
+            var output = await RunAdb($"-s {serial} {command}", timeout: TimeSpan.FromSeconds(60));
+            if (!output.Any(line => string.Equals(line, "Success", StringComparison.OrdinalIgnoreCase)))
+            {
+                var detail = output.Count == 0 ? "设备未返回卸载结果" : string.Join(" | ", output);
+                Logs.Log("err", $"[-] {description}失败：{detail}");
+                StatusText.Text = $"{description}失败：{detail}";
+                try { EncryptedLogger.Log("ERROR", "应用卸载结果", $"pkg={packageName}, system={isSystem}, user={userId}, result={detail}"); } catch { }
+                return false;
+            }
+
+            var remaining = await RunAdb(
+                $"-s {serial} shell pm list packages --user {userId} {packageName}",
+                timeout: TimeSpan.FromSeconds(15));
+            if (remaining.Any(line => string.Equals(line, expectedLine, StringComparison.Ordinal)))
+            {
+                const string detail = "设备返回 Success，但应用仍在当前用户的已安装列表中";
+                Logs.Log("err", $"[-] {description}未生效：{detail}");
+                StatusText.Text = $"{description}未生效：{detail}";
+                try { EncryptedLogger.Log("ERROR", "应用卸载结果", $"pkg={packageName}, system={isSystem}, user={userId}, result=Success, verify=still-installed"); } catch { }
+                return false;
+            }
+
+            _allApps.RemoveAll(app => string.Equals(app.PackageName, packageName, StringComparison.Ordinal));
+            if (string.Equals(_currentPkg, packageName, StringComparison.Ordinal)) _currentPkg = "";
+            ApplyFilter();
+
+            var scopeNote = isSystem ? $"（仅从当前用户 {userId} 移除，系统预装文件仍保留）" : "";
+            Logs.Log("ok", $"[+] {description}成功{scopeNote}");
+            StatusText.Text = $"{description}完成{scopeNote}";
+            try { EncryptedLogger.Log("INFO", "应用卸载结果", $"pkg={packageName}, system={isSystem}, user={userId}, keepData={keepData}, ok=true"); } catch { }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("err", $"[-] {description}失败：{ErrorText.Describe(ex)}");
+            StatusText.Text = $"{description}失败：{ErrorText.Describe(ex)}";
+            try { EncryptedLogger.Log("ERROR", "应用卸载结果", $"pkg={packageName}, keepData={keepData}, error={ex}"); } catch { }
+            return false;
+        }
     }
 
     private async void OnClearData(object sender, RoutedEventArgs e)

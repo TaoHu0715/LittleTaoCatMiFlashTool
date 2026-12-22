@@ -151,6 +151,17 @@
                 <StackPanel>
                     <TextBlock Text="关于" Style="{StaticResource SectionHeaderTextStyle}"/>
                     <StackPanel x:Name="AboutStack" Spacing="4"/>
+                    <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,10,0,0">
+                        <Button x:Name="CheckUpdatesBtn" Content="检查联网更新"
+                                Style="{StaticResource AccentButtonStyle}" Click="OnCheckUpdates"/>
+                        <CheckBox x:Name="AutoCheckUpdatesBox" Content="启动时自动静默检查更新"
+                                  IsChecked="True" Checked="OnAutoCheckUpdatesChanged"
+                                  Unchecked="OnAutoCheckUpdatesChanged" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="UpdateStatusText"
+                                   Text="检查仅查询 GitHub；下载后会先验证签名清单和 SHA-256。"
+                                   FontSize="11" TextWrapping="Wrap" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

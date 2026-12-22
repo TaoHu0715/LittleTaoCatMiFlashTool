@@ -10,10 +10,26 @@ public static class EdlProgressMath
         return (long)(totalBytes * bounded / 100.0);
     }
 
+    /// <summary>Percent derived from fully acknowledged transfer chunks only; no unconfirmed in-flight bytes are counted.</summary>
+    public static double PercentAtBytes(long confirmedBytes, long totalBytes, bool finished = false)
+    {
+        if (totalBytes <= 0 || confirmedBytes < 0) return -1;
+        if (finished && confirmedBytes >= totalBytes) return 100;
+        return Math.Clamp(confirmedBytes * 100.0 / totalBytes, 0, 99.9);
+    }
+
     public static double BytesPerSecond(long previousBytes, long currentBytes, double elapsedSeconds)
     {
         if (previousBytes < 0 || currentBytes <= previousBytes || elapsedSeconds < 0.25) return -1;
         return (currentBytes - previousBytes) / elapsedSeconds;
+    }
+
+    /// <summary>Explicitly estimated progress when fh_loader exposes no byte counter.</summary>
+    public static long EstimatedBytesAtElapsed(double elapsedSeconds, double bytesPerSecond, long totalBytes)
+    {
+        if (elapsedSeconds < 0 || bytesPerSecond <= 0 || totalBytes <= 0) return 0;
+        var estimated = elapsedSeconds * bytesPerSecond;
+        return estimated >= totalBytes ? totalBytes : Math.Max(0, (long)estimated);
     }
 
     public static double OverallPercent(int completed, int total, double currentPercent)

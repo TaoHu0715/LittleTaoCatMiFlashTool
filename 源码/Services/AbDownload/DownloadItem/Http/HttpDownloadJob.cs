@@ -821,7 +821,30 @@ public sealed class HttpDownloadJob
     /// <summary>运行时修改线程数（对齐原版 onPreferredConnectionCountChanged）。</summary>
     public void OnPreferredConnectionCountChanged()
     {
-        if (IsDownloadActive) BeginDownloadParts();
+        if (!IsDownloadActive) return;
+
+        var requested = GetRequestedPartitionCount();
+        List<HttpPartDownloader> excess;
+        lock (_partDownloaders)
+        {
+            var active = _partDownloaders.Values
+                .Where(d => d.Active)
+                // 优先停掉后面拆出来的段，尽量保留靠前的基础分段。
+                .OrderByDescending(d => d.Part.From)
+                .ToList();
+            excess = active.Skip(requested).ToList();
+        }
+
+        if (excess.Count > 0)
+        {
+            AbLog.I("job.Connections",
+                $"线程数调整为 {requested}，停止多余连接 {excess.Count} 个");
+            foreach (var downloader in excess) downloader.Stop();
+        }
+
+        // 增加线程时立即补足；减少线程时等待被 Stop 的连接退出，
+        // 后续 500ms 看门狗会再次调用 BeginDownloadParts，不会超额重启。
+        BeginDownloadParts();
     }
 
     public void ApplySpeedLimit() => _jobThrottler.BytesPerSecond(DownloadItem.SpeedLimit);

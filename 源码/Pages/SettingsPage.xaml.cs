@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using RomExtractor.Services;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace RomExtractor.Pages;
@@ -10,6 +11,7 @@ namespace RomExtractor.Pages;
 public sealed partial class SettingsPage : Page
 {
     private bool _loading;
+    private static int _autoUpdateCheckStarted;
 
     public SettingsPage()
     {
@@ -19,6 +21,7 @@ public sealed partial class SettingsPage : Page
         RefreshLogStats();
         BuildAboutInfo();
         BuildLicenses();
+        AutoCheckUpdatesBox.IsChecked = AppSettings.GetBool("AutoCheckUpdates", true);
         // 自定义 su 路径：先填初值再挂事件，避免程序化赋值被当成用户改动
         SuPathBox.Text = AppSettings.GetString("SuPath") ?? "";
         SuPathBox.TextChanged += OnSuPathChanged;
@@ -36,6 +39,71 @@ public sealed partial class SettingsPage : Page
     #endregion
 
     private void OnPageLoaded(object sender, RoutedEventArgs e) { }
+
+    private void OnAutoCheckUpdatesChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettings.Set("AutoCheckUpdates", AutoCheckUpdatesBox.IsChecked == true);
+    }
+
+    /// <summary>Quiet startup check: only query signed-release metadata; never download or launch an installer.</summary>
+    public static async Task CheckForUpdatesQuietlyAsync()
+    {
+        if (!AppSettings.GetBool("AutoCheckUpdates", true) ||
+            Interlocked.Exchange(ref _autoUpdateCheckStarted, 1) != 0) return;
+
+        try
+        {
+            var architecture = RuntimeInformation.ProcessArchitecture switch
+            {
+                Architecture.X64 => "x64",
+                Architecture.Arm64 => "arm64",
+                _ => null
+            };
+            if (architecture is null) return;
+            var currentVersion = GetCurrentVersionText();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var update = await AppUpdateService.CheckAsync(currentVersion, architecture, timeout.Token);
+            if (update is null) return;
+            var dispatcher = App.MainWindowInstance?.DispatcherQueue;
+            dispatcher?.TryEnqueue(() =>
+            {
+                if (App.MainWindowInstance?.Content is not FrameworkElement root || root.XamlRoot is null) return;
+                var dialog = new ContentDialog
+                {
+                    Title = $"发现新版本 {update.Version}",
+                    Content = $"当前版本：{currentVersion}\n发现更新：{update.Version}"
+                              + (update.IsPrerelease ? "（预发布版）" : "")
+                              + "\n\n是否立即打开设置页面的联网更新下载入口？不会自动下载或安装。",
+                    PrimaryButtonText = "查看更新",
+                    CloseButtonText = "稍后",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = root.XamlRoot
+                };
+                _ = ShowQuietUpdatePromptAsync(dialog);
+            });
+        }
+        catch (Exception ex)
+        {
+            try { EncryptedLogger.Log("WARN", "自动更新检查", ErrorText.Describe(ex)); } catch { }
+        }
+    }
+
+    private static async Task ShowQuietUpdatePromptAsync(ContentDialog dialog)
+    {
+        try
+        {
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            {
+                var main = App.MainWindowInstance as MainWindow;
+                main?.NavigateFromUpdatePrompt();
+            }
+        }
+        catch (Exception ex)
+        {
+            try { EncryptedLogger.Log("WARN", "自动更新提示", ErrorText.Describe(ex)); } catch { }
+        }
+    }
 
     #region 日志管理
 
@@ -200,16 +268,131 @@ public sealed partial class SettingsPage : Page
 
     private void BuildAboutInfo()
     {
-        Brush sec = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
-        // 显示 InformationalVersion（如 0.0.1Beta）；AssemblyVersion 只有 0.0.1 会丢 Beta 标
-        var path = System.Reflection.Assembly.GetEntryAssembly()?.Location;
-        var ver = (!string.IsNullOrEmpty(path) ? System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductVersion : null)
-                  ?? System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0";
-
-        AddInfoRow(AboutStack, "版本", ver);
+        AddInfoRow(AboutStack, "版本", GetCurrentVersionText());
         AddInfoRow(AboutStack, "作者", "Little TaoCat Mi Flash Tool");
         AddInfoRow(AboutStack, "运行时", $"{RuntimeInformation.FrameworkDescription} / WinUI 3 (Windows App SDK)");
         AddInfoRow(AboutStack, "运行模式", DetectRunMode());
+    }
+
+    private static string GetCurrentVersionText()
+    {
+        // InformationalVersion retains the Beta suffix that AssemblyVersion omits.
+        var path = System.Reflection.Assembly.GetEntryAssembly()?.Location;
+        return (!string.IsNullOrEmpty(path) ? FileVersionInfo.GetVersionInfo(path).ProductVersion : null)
+               ?? System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0";
+    }
+
+    private async void OnCheckUpdates(object sender, RoutedEventArgs e)
+    {
+        CheckUpdatesBtn.IsEnabled = false;
+        UpdateStatusText.Text = "正在查询 GitHub Releases…";
+        try
+        {
+            var architecture = RuntimeInformation.ProcessArchitecture switch
+            {
+                Architecture.X64 => "x64",
+                Architecture.Arm64 => "arm64",
+                _ => throw new PlatformNotSupportedException("联网更新仅支持 x64 和 ARM64 Windows。")
+            };
+            var update = await AppUpdateService.CheckAsync(GetCurrentVersionText(), architecture);
+            if (update is null)
+            {
+                UpdateStatusText.Text = "当前版本已是最新。";
+                await ShowUpdateMessageAsync("已是最新版本",
+                    $"当前版本：{GetCurrentVersionText()}\n\nGitHub Releases 中没有更高且通过签名校验配置检查的版本。");
+                return;
+            }
+
+            UpdateStatusText.Text = $"发现新版本 {update.Version}";
+            if (DetectRunMode().StartsWith("便携版", StringComparison.Ordinal))
+            {
+                var portableDialog = new ContentDialog
+                {
+                    Title = $"发现新版本 {update.Version}",
+                    Content = "当前运行的是便携版。为避免覆盖正在运行的文件，便携版更新请打开 GitHub 发布页下载对应架构的 ZIP，再解压到新目录。",
+                    PrimaryButtonText = "打开发布页",
+                    CloseButtonText = "稍后",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = XamlRoot
+                };
+                if (await portableDialog.ShowAsync() == ContentDialogResult.Primary)
+                    await Windows.System.Launcher.LaunchUriAsync(new Uri(update.ReleaseUrl));
+                return;
+            }
+
+            var notes = string.IsNullOrWhiteSpace(update.ReleaseNotes)
+                ? "此版本没有附带更新说明。"
+                : update.ReleaseNotes.Trim();
+            if (notes.Length > 1800) notes = notes[..1800] + "\n…";
+            var downloadDialog = new ContentDialog
+            {
+                Title = $"发现新版本 {update.Version}",
+                Content = $"当前版本：{GetCurrentVersionText()}\n更新版本：{update.Version}" +
+                          (update.IsPrerelease ? "（预发布版）" : "") +
+                          $"\n\n更新说明：\n{notes}\n\n下载完成后会先验证发布者签名和 SHA-256，再询问是否启动安装器。",
+                PrimaryButtonText = "下载并验证",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot
+            };
+            if (await downloadDialog.ShowAsync() != ContentDialogResult.Primary)
+            {
+                UpdateStatusText.Text = "已取消更新。";
+                return;
+            }
+
+            var progress = new Progress<double>(percent =>
+                UpdateStatusText.Text = $"正在下载并校验… {percent:0}%");
+            var installerPath = await AppUpdateService.DownloadAndVerifyInstallerAsync(update, progress);
+            UpdateStatusText.Text = "安装包签名清单和 SHA-256 校验通过。";
+            var installDialog = new ContentDialog
+            {
+                Title = "安装包验证通过",
+                Content = $"已验证：{Path.GetFileName(installerPath)}\n\n现在启动安装器吗？启动后安装器会关闭本程序以完成覆盖更新。",
+                PrimaryButtonText = "启动安装器",
+                SecondaryButtonText = "打开下载目录",
+                CloseButtonText = "稍后",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = XamlRoot
+            };
+            var choice = await installDialog.ShowAsync();
+            if (choice == ContentDialogResult.Primary)
+            {
+                Process.Start(new ProcessStartInfo(installerPath) { UseShellExecute = true });
+                UpdateStatusText.Text = "安装器已启动；本程序将在安装器确认后关闭。";
+            }
+            else if (choice == ContentDialogResult.Secondary)
+            {
+                Process.Start(new ProcessStartInfo(Path.GetDirectoryName(installerPath)!)
+                    { UseShellExecute = true });
+                UpdateStatusText.Text = "已打开经过校验的安装包所在目录。";
+            }
+            else
+            {
+                UpdateStatusText.Text = "安装包已验证并保存在临时更新目录，可稍后启动。";
+            }
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText.Text = "更新检查失败。";
+            await ShowUpdateMessageAsync("更新检查失败", ErrorText.Describe(ex));
+        }
+        finally
+        {
+            CheckUpdatesBtn.IsEnabled = true;
+        }
+    }
+
+    private async Task ShowUpdateMessageAsync(string title, string content)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = content,
+            CloseButtonText = "确定",
+            XamlRoot = XamlRoot
+        };
+        await dialog.ShowAsync();
     }
 
     private static string DetectRunMode()

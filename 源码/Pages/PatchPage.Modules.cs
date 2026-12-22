@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.IO.Compression;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -626,6 +627,7 @@ public sealed partial class PatchPage
                         {
                             var info = ModuleJsonParser.Parse(item);
                             info.HasWebUi = info.HasWebUi || await CheckModuleWebUi(adb, spfx, info.Id);
+                            info.HasAction = info.HasAction || await CheckModuleAction(adb, spfx, info.Id);
                             _moduleIds.Add(info.Id);
                             _moduleHasWebUi[info.Id] = info.HasWebUi;
                             _moduleInfoList.Add(info);
@@ -637,32 +639,12 @@ public sealed partial class PatchPage
                         var root = doc.RootElement;
                         if (root.TryGetProperty("id", out _))
                         {
-                            var id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "?" : "?";
-                            var name = root.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? id : id;
-                            var version = root.TryGetProperty("version", out var verEl) ? verEl.GetString() ?? "" : "";
-                            var author = root.TryGetProperty("author", out var authorEl) ? authorEl.GetString() ?? "" : "";
-                            var desc = root.TryGetProperty("description", out var descEl) ? descEl.GetString() ?? "" : "";
-                            var enabled = true;
-                            if (root.TryGetProperty("enabled", out var enEl))
-                            {
-                                if (enEl.ValueKind == System.Text.Json.JsonValueKind.True) enabled = true;
-                                else if (enEl.ValueKind == System.Text.Json.JsonValueKind.False) enabled = false;
-                                else if (enEl.ValueKind == System.Text.Json.JsonValueKind.String)
-                                    enabled = enEl.GetString()?.ToLowerInvariant() != "false";
-                            }
-                            _moduleIds.Add(id);
-                            var hasWebUi = await CheckModuleWebUi(adb, spfx, id);
-                            _moduleHasWebUi[id] = hasWebUi;
-                            _moduleInfoList.Add(new ModuleInfo
-                            {
-                                Id = id,
-                                DisplayName = name,
-                                Version = !string.IsNullOrEmpty(version) ? $"v{version}" : "",
-                                Author = author,
-                                Description = desc,
-                                HasWebUi = hasWebUi,
-                                Enabled = enabled
-                            });
+                            var info = ModuleJsonParser.Parse(root);
+                            info.HasWebUi = info.HasWebUi || await CheckModuleWebUi(adb, spfx, info.Id);
+                            info.HasAction = info.HasAction || await CheckModuleAction(adb, spfx, info.Id);
+                            _moduleIds.Add(info.Id);
+                            _moduleHasWebUi[info.Id] = info.HasWebUi;
+                            _moduleInfoList.Add(info);
                         }
                         // 如果不是单个模块对象，可能是嵌套结构，尝试遍历
                         else
@@ -671,33 +653,12 @@ public sealed partial class PatchPage
                             {
                                 if (prop.Value.ValueKind == System.Text.Json.JsonValueKind.Object)
                                 {
-                                    var obj = prop.Value;
-                                    var id = obj.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? prop.Name : prop.Name;
-                                    var name = obj.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? id : id;
-                                    var version = obj.TryGetProperty("version", out var verEl) ? verEl.GetString() ?? "" : "";
-                                    var author = obj.TryGetProperty("author", out var authorEl) ? authorEl.GetString() ?? "" : "";
-                                    var desc = obj.TryGetProperty("description", out var descEl) ? descEl.GetString() ?? "" : "";
-                                    var enabled = true;
-                                    if (obj.TryGetProperty("enabled", out var enEl))
-                                    {
-                                        if (enEl.ValueKind == System.Text.Json.JsonValueKind.True) enabled = true;
-                                        else if (enEl.ValueKind == System.Text.Json.JsonValueKind.False) enabled = false;
-                                        else if (enEl.ValueKind == System.Text.Json.JsonValueKind.String)
-                                            enabled = enEl.GetString()?.ToLowerInvariant() != "false";
-                                    }
-                                    _moduleIds.Add(id);
-                                    var hasWebUi = await CheckModuleWebUi(adb, spfx, id);
-                                    _moduleHasWebUi[id] = hasWebUi;
-                                    _moduleInfoList.Add(new ModuleInfo
-                                    {
-                                        Id = id,
-                                        DisplayName = name,
-                                        Version = !string.IsNullOrEmpty(version) ? $"v{version}" : "",
-                                        Author = author,
-                                        Description = desc,
-                                        HasWebUi = hasWebUi,
-                                        Enabled = enabled
-                                    });
+                                    var info = ModuleJsonParser.Parse(prop.Value, prop.Name);
+                                    info.HasWebUi = info.HasWebUi || await CheckModuleWebUi(adb, spfx, info.Id);
+                                    info.HasAction = info.HasAction || await CheckModuleAction(adb, spfx, info.Id);
+                                    _moduleIds.Add(info.Id);
+                                    _moduleHasWebUi[info.Id] = info.HasWebUi;
+                                    _moduleInfoList.Add(info);
                                 }
                             }
                         }
@@ -706,7 +667,7 @@ public sealed partial class PatchPage
                 catch (Exception ex)
                 {
                     Logs.Log("warn", $"[!] JSON 解析失败: {ex.Message}，降级目录列表");
-                    await ListModulesViaLs(adb, spfx);
+                    await ListModulesViaLs(adb, spfx, provider);
                     return;
                 }
             }
@@ -737,11 +698,14 @@ public sealed partial class PatchPage
                 }
             }
 
+            await RefreshPendingRemovalStatesAsync(adb, spfx, su);
+            await RefreshPendingApplyStatesAsync(adb, spfx, su, provider);
+
             if (_moduleInfoList.Count == 0 && _moduleIds.Count == 0)
             {
                 // 所有方案都失败，降级目录列表
                 Logs.Log("warn", "[!] 常规方式未读取到模块，尝试目录列表…");
-                await ListModulesViaLs(adb, spfx);
+                await ListModulesViaLs(adb, spfx, provider);
                 return;
             }
 
@@ -753,7 +717,7 @@ public sealed partial class PatchPage
             }
             else
             {
-                ModuleMgrStatusText.Text = $"共 {_moduleInfoList.Count} 个模块";
+                ModuleMgrStatusText.Text = GetModuleCountSummary(_moduleInfoList);
                 ModulesList.ItemsSource = _moduleInfoList;
                 Logs.Log("ok", $"[+] 找到 {_moduleInfoList.Count} 个模块");
                 Logs.Log("info", $"[*] 模块: {DescribeModules(_moduleInfoList)}");
@@ -775,9 +739,127 @@ public sealed partial class PatchPage
     /// <summary>模块清单日志摘要：id (DisplayName) 逗号拼接，禁用的追加 [已禁用]——日志里要能看到读到了哪些模块。</summary>
     private static string DescribeModules(IEnumerable<ModuleInfo> mods)
         => string.Join(", ", mods.Select(m =>
-            (m.DisplayName.Length > 0 ? $"{m.Id} ({m.DisplayName})" : m.Id) + (m.Enabled ? "" : " [已禁用]")));
+            (m.DisplayName.Length > 0 ? $"{m.Id} ({m.DisplayName})" : m.Id) +
+            (m.Enabled ? "" : " [已禁用]") +
+            (m.PendingApply switch
+            {
+                true => " [待重启生效]",
+                false => "",
+                null => " [应用状态未知]"
+            }) +
+            (m.PendingRemoval switch
+            {
+                true => " [待重启卸载]",
+                false => "",
+                null => " [卸载状态未知]"
+            })));
 
-    private async Task ListModulesViaLs(string adb, string spfx)
+    private static string GetModuleCountSummary(IReadOnlyCollection<ModuleInfo> modules)
+    {
+        var details = new List<string>();
+        var pendingApply = modules.Count(module => module.PendingApply == true);
+        var unknownApply = modules.Count(module => module.PendingApply is null);
+        var pendingRemoval = modules.Count(module => module.PendingRemoval == true);
+        var unknownRemoval = modules.Count(module => module.PendingRemoval is null);
+        if (pendingApply > 0) details.Add($"{pendingApply} 个待重启生效");
+        if (unknownApply > 0) details.Add($"{unknownApply} 个应用状态未知");
+        if (pendingRemoval > 0) details.Add($"{pendingRemoval} 个待重启卸载");
+        if (unknownRemoval > 0) details.Add($"{unknownRemoval} 个卸载状态未知");
+        return details.Count == 0
+            ? $"共 {modules.Count} 个模块"
+            : $"共 {modules.Count} 个模块（{string.Join("，", details)}）";
+    }
+
+    private static bool IsValidModuleId(string id) =>
+        !string.IsNullOrWhiteSpace(id) && Regex.IsMatch(id, @"^[A-Za-z0-9._-]+$");
+
+    /// <summary>remove 标记在重启前不会删除模块目录；单独读取标记以显示“待重启卸载”。</summary>
+    private async Task<bool?> ReadPendingRemovalAsync(string adb, string spfx, string su, string id)
+    {
+        if (!IsValidModuleId(id)) return null;
+        try
+        {
+            var output = await AndroidTools.RunToolLines(adb,
+                AndroidTools.Sh(spfx, su,
+                    $"if [ \"$(id -u)\" != \"0\" ]; then echo TAO_REMOVE_UNKNOWN; elif [ -f /data/adb/modules/{id}/remove ]; then echo TAO_REMOVE_PENDING; else echo TAO_REMOVE_CLEAR; fi"),
+                timeout: TimeSpan.FromSeconds(4));
+            if (output.Any(line => line.Trim() == "TAO_REMOVE_PENDING")) return true;
+            if (output.Any(line => line.Trim() == "TAO_REMOVE_CLEAR")) return false;
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("warn", $"[!] 无法读取模块 {id} 的卸载标记: {ex.Message}");
+        }
+        return null;
+    }
+
+    private async Task RefreshPendingRemovalStatesAsync(string adb, string spfx, string su)
+    {
+        foreach (var module in _moduleInfoList)
+            module.PendingRemoval = await ReadPendingRemovalAsync(adb, spfx, su, module.Id);
+    }
+
+    /// <summary>KernelSU 把新安装/更新暂存到重启阶段；update 标记或暂存目录存在时尚未生效。</summary>
+    private async Task<bool?> ReadPendingApplyAsync(string adb, string spfx, string su, string id)
+    {
+        if (!IsValidModuleId(id)) return null;
+        try
+        {
+            var output = await AndroidTools.RunToolLines(adb,
+                AndroidTools.Sh(spfx, su,
+                    $"if [ \"$(id -u)\" != \"0\" ]; then echo TAO_APPLY_UNKNOWN; elif [ -d /data/adb/modules/{id} ] && [ ! -e /data/adb/modules/{id}/update ]; then echo TAO_APPLY_CLEAR; else echo TAO_APPLY_PENDING; fi"),
+                timeout: TimeSpan.FromSeconds(4));
+            if (output.Any(line => line.Trim() == "TAO_APPLY_PENDING")) return true;
+            if (output.Any(line => line.Trim() == "TAO_APPLY_CLEAR")) return false;
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("warn", $"[!] 无法读取 KernelSU 模块 {id} 的待应用状态: {ex.Message}");
+        }
+        return null;
+    }
+
+    private async Task RefreshPendingApplyStatesAsync(string adb, string spfx, string su, string provider)
+    {
+        foreach (var module in _moduleInfoList)
+            module.PendingApply = provider == "kernelsu"
+                ? await ReadPendingApplyAsync(adb, spfx, su, module.Id)
+                : false;
+    }
+
+    private async Task<bool> MarkModuleForRemovalAsync(
+        string adb, string spfx, string su, string provider, string moduleId)
+    {
+        if (!IsValidModuleId(moduleId))
+        {
+            ModuleMgrStatusText.Text = $"模块 ID 无效，未卸载：{moduleId}";
+            Logs.Log("err", $"[-] 拒绝对无效模块 ID 写卸载标记: {moduleId}");
+            return false;
+        }
+
+        Logs.Log("info", $"> 标记卸载模块: {moduleId}");
+        var result = await AndroidTools.RunToolLines(adb,
+            AndroidTools.Sh(spfx, su, $"touch /data/adb/modules/{moduleId}/remove"),
+            timeout: TimeSpan.FromSeconds(10));
+        foreach (var line in result) Logs.Log("info", $"   {line.Trim()}");
+
+        var pending = await ReadPendingRemovalAsync(adb, spfx, su, moduleId);
+        if (pending != true)
+        {
+            var detail = pending is null ? "无法确认 remove 标记是否写入" : "设备上未发现 remove 标记";
+            ModuleMgrStatusText.Text = $"卸载标记失败：{detail}";
+            Logs.Log("err", $"[-] 模块 {moduleId} {detail}");
+            try { EncryptedLogger.Log("ERROR", "模块卸载标记", $"id={moduleId}, provider={provider}, result={detail}"); } catch { }
+            return false;
+        }
+
+        ModuleMgrStatusText.Text = $"模块 {moduleId} 已标记待重启卸载；重启前仍可能保持运行";
+        Logs.Log("ok", $"[+] 模块 {moduleId} 已标记待重启卸载（重启前仍可能保持运行）");
+        try { EncryptedLogger.Log("INFO", "模块卸载标记", $"id={moduleId}, provider={provider}, pendingReboot=true"); } catch { }
+        return true;
+    }
+
+    private async Task ListModulesViaLs(string adb, string spfx, string provider)
     {
         try
         {
@@ -832,6 +914,7 @@ public sealed partial class PatchPage
                 var disabled = disableCheck.Contains("disable", StringComparison.OrdinalIgnoreCase);
                 // 检查是否有 WebUI
                 var hasWebUi = await CheckModuleWebUi(adb, spfx, id);
+                var hasAction = await CheckModuleAction(adb, spfx, id);
                 _moduleHasWebUi[id] = hasWebUi;
                 _moduleInfoList.Add(new ModuleInfo
                 {
@@ -841,10 +924,14 @@ public sealed partial class PatchPage
                     Author = author,
                     Description = desc,
                     HasWebUi = hasWebUi,
+                    HasAction = hasAction,
                     Enabled = !disabled
                 });
-                Logs.Log("info", $"   模块 {id}: name={name}, webui={hasWebUi}");
+                Logs.Log("info", $"   模块 {id}: name={name}, webui={hasWebUi}, action={hasAction}");
             }
+
+            await RefreshPendingRemovalStatesAsync(adb, spfx, su);
+            await RefreshPendingApplyStatesAsync(adb, spfx, su, provider);
 
             if (_moduleInfoList.Count == 0)
             {
@@ -853,7 +940,7 @@ public sealed partial class PatchPage
             }
             else
             {
-                ModuleMgrStatusText.Text = $"共 {_moduleInfoList.Count} 个模块";
+                ModuleMgrStatusText.Text = GetModuleCountSummary(_moduleInfoList);
                 ModulesList.ItemsSource = _moduleInfoList;
                 Logs.Log("ok", $"[+] 通过目录列表找到 {_moduleInfoList.Count} 个模块");
                 Logs.Log("info", $"[*] 模块: {DescribeModules(_moduleInfoList)}");
@@ -1078,9 +1165,40 @@ public sealed partial class PatchPage
         }
         var target = Path.Combine(dir, name);
         Logs.Log("info", $"[*] 获取管理器 APK: {repo} tag={rel.TagName} asset={asset.Name}");
-        await GitHubService.DownloadReleaseAssetAsync(asset.BrowserDownloadUrl, target, progress, ct,
-            sha256: asset.Digest, log: m => Logs.Log(m.StartsWith("[!]") ? "warn" : "info", m),
-            expectedSize: asset.Size, validateApk: true);
+        var download = await DownloadManager.AddAndWatchAsync(asset.BrowserDownloadUrl, _queue,
+            dir, name, task =>
+            {
+                if (asset.Size > 0 && task.DownloadedBytes > asset.Size)
+                    throw new InvalidDataException("APK 下载大小已超过 GitHub Release 记录值");
+                progress?.Report((task.DownloadedBytes, asset.Size));
+            }, ct);
+        if (!download.ok || download.task is null)
+            throw new IOException("内置多线程下载失败");
+
+        var downloaded = download.task;
+        if (asset.Size > 0 && new FileInfo(downloaded.DestPath).Length != asset.Size)
+            throw new InvalidDataException("下载大小与 GitHub Release 记录不符");
+        if (!string.IsNullOrWhiteSpace(asset.Digest))
+        {
+            DownloadManager.ConfigureManagedTask(downloaded, asset.Digest);
+            if (!await downloaded.VerifyFileAsync(ct))
+            {
+                DownloadManager.Remove(downloaded);
+                throw new InvalidDataException("下载 APK 的 SHA-256 与 GitHub Release digest 不符");
+            }
+        }
+        try
+        {
+            using var zip = ZipFile.OpenRead(downloaded.DestPath);
+            if (zip.GetEntry("AndroidManifest.xml") is not { Length: > 0 })
+                throw new InvalidDataException("APK 缺少有效的 AndroidManifest.xml");
+        }
+        catch (InvalidDataException)
+        {
+            DownloadManager.Remove(downloaded);
+            throw;
+        }
+        target = downloaded.DestPath;
         _lastManagerApkPath = target;
         Logs.Log("ok", $"[+] 已保存 {target}");
         return (target, name, rel.TagName);
@@ -1309,6 +1427,20 @@ public sealed partial class PatchPage
         catch { return false; }
     }
 
+    private async Task<bool> CheckModuleAction(string adb, string spfx, string moduleId)
+    {
+        if (!IsValidModuleId(moduleId)) return false;
+        try
+        {
+            var su = await AndroidTools.DetectSuPrefix(adb, spfx);
+            var output = await AndroidTools.RunToolRaw(adb,
+                AndroidTools.Sh(spfx, su, $"test -f /data/adb/modules/{moduleId}/action.sh && echo TAO_ACTION_PRESENT"),
+                timeout: TimeSpan.FromSeconds(3));
+            return output.Contains("TAO_ACTION_PRESENT", StringComparison.Ordinal);
+        }
+        catch { return false; }
+    }
+
     private void OnModuleSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         var hasSelection = ModulesList.SelectedIndex >= 0;
@@ -1488,16 +1620,75 @@ public sealed partial class PatchPage
             var su = await AndroidTools.DetectSuPrefix(adb, spfx);
             var provider = await DetectRootMethodAsync(adb, spfx);
 
-            Logs.Log("info", $"> 卸载模块: {module.Id}");
-            // remove 标记是 Magisk/KSU/APatch 通用卸载语义（重启时各自管理器执行删除），
-            // 不依赖各家 CLI——ksud 符号链接断裂 / magisk flag 不认的设备也能用
-            List<string> result = await AndroidTools.RunToolLines(adb,
-                AndroidTools.Sh(spfx, su, $"touch /data/adb/modules/{module.Id}/remove"), timeout: TimeSpan.FromSeconds(10));
-            foreach (var l in result) Logs.Log("info", $"   {l.Trim()}");
-            try { EncryptedLogger.Log("INFO", "模块卸载", $"id={module.Id}, provider={provider}, result={string.Join(" | ", result)}"); } catch { }
-            ModuleMgrStatusText.Text = $"已卸载 {module.Id}，重启后生效";
-            Logs.Log("ok", $"[+] 模块 {module.Id} 已卸载");
-            OnRefreshModules(sender, e);
+            if (await MarkModuleForRemovalAsync(adb, spfx, su, provider, module.Id))
+                OnRefreshModules(sender, e);
+        }
+    }
+
+    private async void OnModuleActionClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.DataContext is not ModuleInfo module) return;
+        if (!IsValidModuleId(module.Id))
+        {
+            ModuleMgrStatusText.Text = "模块 ID 无效，无法运行 action.sh";
+            Logs.Log("warn", $"[!] 拒绝运行包含非法字符的模块 ID: {module.Id}");
+            return;
+        }
+
+        var adb = AndroidTools.ToolPath("adb.exe");
+        var serial = MainWindow.SelectedSerial;
+        if (adb is null || string.IsNullOrWhiteSpace(serial))
+        {
+            ModuleMgrStatusText.Text = adb is null ? "未找到 adb.exe" : "未检测到设备";
+            return;
+        }
+
+        btn.IsEnabled = false;
+        try
+        {
+            var spfx = $"-s {serial} ";
+            var su = await AndroidTools.DetectSuPrefix(adb, spfx);
+            var suLines = await AndroidTools.RunToolLines(adb,
+                AndroidTools.Sh(spfx, su, "id"), timeout: TimeSpan.FromSeconds(8));
+            if (!suLines.Any(line => line.Contains("uid=0", StringComparison.OrdinalIgnoreCase)))
+            {
+                ModuleMgrStatusText.Text = "Root 授权不可用，无法运行模块动作";
+                Logs.Log("err", $"[-] 模块 {module.Id} action.sh 未运行：su 未获得 root");
+                return;
+            }
+
+            var provider = _cachedSerial == serial && !string.IsNullOrWhiteSpace(_cachedProvider)
+                ? _cachedProvider
+                : await DetectRootMethodAsync(adb, spfx);
+            var command = provider == "kernelsu"
+                ? $"ksud module action {module.Id}"
+                : $"cd /data/adb/modules/{module.Id} && sh action.sh";
+            var runCommand = AndroidTools.SuCommand(spfx, command, pty: true);
+
+            ModuleMgrStatusText.Text = $"正在运行 {module.DisplayName} 的 action.sh…";
+            Logs.Log("info", $"[*] 运行模块 action.sh: {module.Id}（{provider}）");
+            var exitCode = await AndroidTools.RunToolStreaming(adb, runCommand,
+                line => Logs.Log("info", $"[模块动作 {module.Id}] {line}"));
+
+            if (exitCode == 0)
+            {
+                ModuleMgrStatusText.Text = $"模块 {module.DisplayName} 的动作已结束";
+                Logs.Log("ok", $"[+] 模块 {module.Id} action.sh 执行结束");
+            }
+            else
+            {
+                ModuleMgrStatusText.Text = $"模块 {module.DisplayName} 的动作退出码：{exitCode}";
+                Logs.Log("err", $"[-] 模块 {module.Id} action.sh 执行失败，退出码 {exitCode}");
+            }
+        }
+        catch (Exception ex)
+        {
+            ModuleMgrStatusText.Text = $"运行模块动作失败：{ErrorText.Describe(ex)}";
+            Logs.Log("err", $"[-] 模块 {module.Id} action.sh 执行异常: {ex.Message}");
+        }
+        finally
+        {
+            btn.IsEnabled = true;
         }
     }
 
@@ -1600,15 +1791,8 @@ public sealed partial class PatchPage
 
             var provider = await DetectRootMethodAsync(adb, spfx);
 
-            Logs.Log("info", $"> 卸载模块: {moduleId}");
-            // 通用 remove 标记（同上：不依赖 ksud/apd/magisk CLI）
-            List<string> result = await AndroidTools.RunToolLines(adb,
-                AndroidTools.Sh(spfx, su, $"touch /data/adb/modules/{moduleId}/remove"), timeout: TimeSpan.FromSeconds(10));
-            foreach (var l in result) Logs.Log("info", $"   {l.Trim()}");
-            try { EncryptedLogger.Log("INFO", "模块卸载", $"id={moduleId}, provider={provider}, result={string.Join(" | ", result)}"); } catch { }
-            ModuleMgrStatusText.Text = $"已卸载 {moduleId}，重启后生效";
-            Logs.Log("ok", $"[+] 模块 {moduleId} 已卸载");
-            OnRefreshModules(sender, e);
+            if (await MarkModuleForRemovalAsync(adb, spfx, su, provider, moduleId))
+                OnRefreshModules(sender, e);
         }
         catch (Exception ex)
         {

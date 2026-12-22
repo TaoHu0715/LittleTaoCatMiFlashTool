@@ -47,6 +47,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.IO.Compression;
 namespace ManagerChecks;
 public static class Environment
 {
@@ -77,6 +78,31 @@ public class MenuFlyout
     public void ShowAt(FrameworkElement sender) => Last = this;
 }
 public class TestLog { public void Log(string level, string text) { } }
+public sealed class TestDownloadTask
+{
+    public string DestPath { get; }
+    public long DownloadedBytes => new FileInfo(DestPath).Length;
+    public TestDownloadTask(string destPath) => DestPath = destPath;
+    public Task<bool> VerifyFileAsync(CancellationToken ct) => Task.FromResult(true);
+}
+public static class DownloadManager
+{
+    public static Task<(bool ok, TestDownloadTask? task)> AddAndWatchAsync(
+        string url, object queue, string directory, string name, Action<TestDownloadTask> progress, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, name);
+        using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
+        using (var writer = new StreamWriter(archive.CreateEntry("AndroidManifest.xml").Open()))
+            writer.Write("synthetic manifest");
+        var task = new TestDownloadTask(path);
+        progress(task);
+        return Task.FromResult<(bool ok, TestDownloadTask? task)>((true, task));
+    }
+    public static void ConfigureManagedTask(TestDownloadTask task, string digest) { }
+    public static void Remove(TestDownloadTask task) { try { File.Delete(task.DestPath); } catch { } }
+}
 public static class AndroidTools
 {
     public static readonly List<(string Exe, string Args)> Queries = new();
@@ -121,6 +147,7 @@ public static class GitHubService
 }
 public class PatchPage
 {
+    private readonly object _queue = new();
     private TextBlock RootStatusText = new();
     private readonly List<(int Step, string State)> steps = new();
     private readonly List<(string Provider, string Adb, string Serial)> installs = new();

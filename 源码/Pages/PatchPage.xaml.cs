@@ -21,11 +21,36 @@ public class ModuleInfo
     public string Description { get; set; } = "";
     public bool HasWebUi { get; set; }
     public bool Enabled { get; set; } = true;
+    /// <summary>模块是否已标记在下次重启时卸载。</summary>
+    public bool? PendingRemoval { get; set; }
+    /// <summary>KernelSU 新安装/更新尚未在重启阶段应用。</summary>
+    public bool? PendingApply { get; set; }
     /// <summary>模块是否带 action.sh（可执行动作）。</summary>
     public bool HasAction { get; set; }
 
     /// <summary>仅当模块带 WebUI 时才显示 WebUI 按钮。</summary>
     public Visibility WebUiVisibility => HasWebUi ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>模块卸载标记读取失败时仍显示未知状态，避免误认为正常模块。</summary>
+    public string RemovalStatusText => PendingRemoval switch
+    {
+        true => "待重启卸载",
+        false => "",
+        null => "卸载状态未知"
+    };
+
+    public Visibility RemovalStatusVisibility =>
+        PendingRemoval == false ? Visibility.Collapsed : Visibility.Visible;
+
+    public string ApplyStatusText => PendingApply switch
+    {
+        true => "待重启生效",
+        false => "",
+        null => "应用状态未知"
+    };
+
+    public Visibility ApplyStatusVisibility =>
+        PendingApply == false ? Visibility.Collapsed : Visibility.Visible;
 
     /// <summary>仅当模块带 action.sh 时才显示「执行」按钮。</summary>
     public Visibility ActionVisibility => HasAction ? Visibility.Visible : Visibility.Collapsed;

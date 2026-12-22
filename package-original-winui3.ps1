@@ -9,6 +9,7 @@ if (-not (Test-Path -LiteralPath $iscc)) { throw ('Required build tool missing: 
 $cert = Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq '2CF5DF9D6700EC9E0676F82E25560F4157946FDF' -and $_.HasPrivateKey } | Select-Object -First 1
 if (-not $cert) { throw 'Existing release signing certificate unavailable.' }
 $projectPath = Join-Path $sourceRoot 'RomExtractor.csproj'
+$projectArgument = Join-Path ([string][char]0x6E90 + [char]0x7801) 'RomExtractor.csproj'
 [xml]$project = Get-Content -LiteralPath $projectPath -Raw -Encoding UTF8
 $iss = Get-Content -LiteralPath (Join-Path $sourceRoot 'setup.iss') -Raw -Encoding UTF8
 $versionMatch = [regex]::Match($iss, '(?m)^AppVersion=([0-9A-Za-z.-]+)\r?$')
@@ -59,13 +60,19 @@ function Publish-Architecture([string]$Architecture, [string]$Platform, [string]
     $rid = 'win-' + $Architecture
     $publish = Join-Path $releaseRoot ('publish\' + $Architecture)
     $buildOutput = (Join-Path $releaseRoot ('build\' + $Architecture)) + '\'
+    $releaseArgumentRoot = Split-Path -Leaf $releaseRoot
+    $publishArgument = Join-Path $releaseArgumentRoot ('publish\' + $Architecture)
+    $buildOutputArgument = (Join-Path $releaseArgumentRoot ('build\' + $Architecture)) + '\'
     $payload = Join-Path $releaseRoot $PayloadName
     $obfuscated = Join-Path $releaseRoot ('obfuscated\' + $Architecture)
     Write-Host ('Publishing ' + $rid)
-    $publishArguments = @('publish', $projectPath, '-c', 'Release', '-r', $rid, '--self-contained', 'true',
-        ('-p:Platform=' + $Platform), ('-p:OutputPath=' + $buildOutput))
+    # Invoke-BuildDotNet 在工作区内执行；用相对项目路径，避免 Windows 原生参数解析
+    # 把含空格的绝对工作区路径拆成多个项目参数。
+    $publishArguments = @('publish', $projectArgument, '-c', 'Release', '-r', $rid, '--self-contained', 'true',
+        ('-p:Platform=' + $Platform), ('-p:OutputPath=' + $buildOutputArgument))
     if ($HideEdlFlashing) { $publishArguments += '-p:HideEdlFlashing=true' }
-    $publishArguments += @('--output', $publish)
+    # 传成单个相对路径参数，避免工作区路径含空格时被 dotnet/MSBuild 拆开。
+    $publishArguments += ('--output=' + $publishArgument)
     Invoke-BuildDotNet $publishArguments
     New-Item -ItemType Directory -Path $payload | Out-Null
     Copy-Item -Path (Join-Path $publish '*') -Destination $payload -Recurse -Force
@@ -165,7 +172,14 @@ $hashTargets = @(@($installers) + @($archives) + @($releaseCert, $verificationSc
 $checksums = @($hashTargets | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($_) })
 $manifestPath = Join-Path $releaseRoot 'SHA256SUMS.txt'
 [IO.File]::WriteAllLines($manifestPath, [string[]]$checksums, [Text.UTF8Encoding]::new($false))
-$rsaSigner = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+$rsaSigner = $null
+try { $rsaSigner = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert) } catch { }
+if (-not $rsaSigner) {
+    # PowerShell's certificate provider can surface a CNG key as an ephemeral
+    # handle. Fall back to the provider-backed RSA object rather than failing
+    # after both installers have already been built and signed.
+    try { $rsaSigner = $cert.PrivateKey -as [Security.Cryptography.RSA] } catch { }
+}
 if (-not $rsaSigner) { throw 'Release certificate has no RSA private key for signing the checksum manifest.' }
 try {
     $manifestBytes = [IO.File]::ReadAllBytes($manifestPath)

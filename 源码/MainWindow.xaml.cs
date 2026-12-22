@@ -986,6 +986,12 @@ public sealed partial class MainWindow : Window
         GlobalLogBox.Visibility = tag == "settings" ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    public void NavigateFromUpdatePrompt()
+    {
+        Nav.SelectedItem = null;
+        NavigateToTag("settings", "设置");
+    }
+
     private void OnSidebarAdbCmd(object sender, RoutedEventArgs e) => OpenAdbCmd();
 
     // ==================== 全局 GitHub 登录（标题栏入口） ====================

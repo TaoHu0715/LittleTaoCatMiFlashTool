@@ -53,7 +53,41 @@ foreach (var part in patchParts)
 var signatureGroups = patchParts.SelectMany(p => p.Class.Members.OfType<MethodDeclarationSyntax>())
     .GroupBy(m => m.Identifier.Text + m.TypeParameterList?.ToString() + m.ParameterList.ToString());
 Check(signatureGroups.All(g => g.Count() == 1), "No PatchPage methods are duplicated by the split.");
-Console.WriteLine("PASS: UI lifecycle behavior and PatchPage partial structure. No UI, ADB, or device processes started.");
+
+var modulePage = LoadClass("Pages/PatchPage.Modules.cs", "PatchPage");
+var removalReader = Method(modulePage, "ReadPendingRemovalAsync").ToFullString();
+var applyReader = Method(modulePage, "ReadPendingApplyAsync").ToFullString();
+var removalWriter = Method(modulePage, "MarkModuleForRemovalAsync").ToFullString();
+var moduleSummary = Method(modulePage, "DescribeModules").ToFullString();
+var moduleCountSummary = Method(modulePage, "GetModuleCountSummary").ToFullString();
+var moduleAction = Method(modulePage, "OnModuleActionClick").ToFullString();
+var moduleXaml = File.ReadAllText(Path.Combine(root, "源码", "Pages", "PatchPage.xaml"));
+Check(removalReader.Contains("/remove", StringComparison.Ordinal) &&
+      removalReader.Contains("TAO_REMOVE_PENDING", StringComparison.Ordinal) &&
+      removalReader.Contains("TAO_REMOVE_CLEAR", StringComparison.Ordinal) &&
+      removalReader.Contains("TAO_REMOVE_UNKNOWN", StringComparison.Ordinal) &&
+      removalReader.Contains("id -u", StringComparison.Ordinal),
+    "Module refresh distinguishes pending, clear, and unreadable remove-marker states.");
+Check(removalWriter.Contains("pending != true", StringComparison.Ordinal) &&
+      removalWriter.Contains("待重启卸载", StringComparison.Ordinal),
+    "Module uninstall reports success only after the reboot-removal marker is verified.");
+Check(moduleSummary.Contains("待重启卸载", StringComparison.Ordinal) &&
+      moduleXaml.Contains("{x:Bind RemovalStatusText, Mode=OneWay}", StringComparison.Ordinal),
+    "Pending module removal is visible in both the module summary and row UI.");
+Check(applyReader.Contains("/data/adb/modules/", StringComparison.Ordinal) &&
+      applyReader.Contains("/update", StringComparison.Ordinal) &&
+      applyReader.Contains("TAO_APPLY_PENDING", StringComparison.Ordinal) &&
+      applyReader.Contains("TAO_APPLY_CLEAR", StringComparison.Ordinal) &&
+      moduleCountSummary.Contains("待重启生效", StringComparison.Ordinal) &&
+      moduleXaml.Contains("{x:Bind ApplyStatusText, Mode=OneWay}", StringComparison.Ordinal),
+    "KernelSU modules staged for install/update are labeled as pending reboot application.");
+Check(moduleAction.Contains("ksud module action", StringComparison.Ordinal) &&
+      moduleAction.Contains("RunToolStreaming", StringComparison.Ordinal) &&
+      moduleAction.Contains("IsValidModuleId", StringComparison.Ordinal) &&
+      moduleXaml.Contains("Click=\"OnModuleActionClick\"", StringComparison.Ordinal) &&
+      moduleXaml.Contains("{x:Bind ActionVisibility, Mode=OneWay}", StringComparison.Ordinal),
+    "Modules with action.sh expose a validated KernelSU action runner with streamed output.");
+Console.WriteLine("PASS: UI lifecycle, PatchPage structure, pending reboot states, and module action button. No UI, ADB, or device processes started.");
 
 string FindRepositoryRoot()
 {

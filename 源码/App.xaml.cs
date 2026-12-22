@@ -116,5 +116,11 @@ public partial class App : Application
             try { AutoCleanOrphanTempDirs(); } catch { }
             try { StartLogCleanTimer(); } catch { }
         });
+        _ = Task.Run(async () =>
+        {
+            // Keep network work off the launch path so startup and device controls stay responsive.
+            await Task.Delay(TimeSpan.FromSeconds(8)).ConfigureAwait(false);
+            await RomExtractor.Pages.SettingsPage.CheckForUpdatesQuietlyAsync().ConfigureAwait(false);
+        });
     }
 }

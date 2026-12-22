@@ -749,15 +749,15 @@ public sealed partial class EdlPage : Page
             var live = new Action<int, int, string, double, long, long, double>((done, total, name, pct, bytes, partTotal, speed) => _queue.TryEnqueue(() =>
             {
                 if (total > 0 && pct >= 0)
-                    FlashProgress.Value = Math.Min(99.9, (done + Math.Clamp(pct, 0, 99.9) / 100.0) * 100.0 / total);
+                    FlashProgress.Value = Math.Min(99.9, (done + Math.Clamp(pct, 0, 100.0) / 100.0) * 100.0 / total);
                 else if (total > 0)
                     FlashProgress.Value = done * 100.0 / total;
                 var detail = bytes >= 0 && partTotal > 0
                     ? $" · {EdlPartitionItem.Fmt(bytes)}/{EdlPartitionItem.Fmt(partTotal)}"
-                    : " · 当前分区等待工具进度";
+                    : " · 等待分段确认";
                 var rate = speed >= 0
                     ? speed >= 1024 * 1024 ? $" · {speed / 1024 / 1024:0.0} MB/s" : $" · {speed / 1024:0} KB/s"
-                    : " · 速度等待工具进度";
+                    : " · 等待速度样本";
                 FlashStatusText.Text = pct >= 0
                     ? $"刷入 {name} {pct:0.#}%{detail}{rate}（{done + 1}/{total}）"
                     : $"刷入 {name}{detail}{rate}（{done + 1}/{total}）";

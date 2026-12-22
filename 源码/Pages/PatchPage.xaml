@@ -503,8 +503,16 @@
                                                 <FontIcon Grid.Column="0" Glyph="&#xE74E;" FontSize="20" Margin="0,0,4,0"
                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                                    <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" FontSize="13" FontWeight="SemiBold"
-                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" FontSize="13" FontWeight="SemiBold"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{x:Bind ApplyStatusText, Mode=OneWay}" FontSize="11"
+                                                                   Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                                                   Visibility="{x:Bind ApplyStatusVisibility, Mode=OneWay}"/>
+                                                        <TextBlock Text="{x:Bind RemovalStatusText, Mode=OneWay}" FontSize="11"
+                                                                   Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                                                   Visibility="{x:Bind RemovalStatusVisibility, Mode=OneWay}"/>
+                                                    </StackPanel>
                                                     <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                                TextTrimming="CharacterEllipsis">
                                                         <Run Text="{x:Bind Version, Mode=OneWay}"/>
@@ -513,6 +521,9 @@
                                                     </TextBlock>
                                                 </StackPanel>
                                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <Button Content="运行" MinWidth="50" Visibility="{x:Bind ActionVisibility, Mode=OneWay}"
+                                                            FontSize="12" Click="OnModuleActionClick"
+                                                            ToolTipService.ToolTip="运行模块自带的 action.sh"/>
                                                     <Button Content="WebUI" MinWidth="50" Visibility="{x:Bind WebUiVisibility, Mode=OneWay}"
                                                             FontSize="12" Click="OnModuleWebUiClick"/>
                                                 </StackPanel>

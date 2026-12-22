@@ -175,7 +175,7 @@
                         <TextBlock Grid.Row="0" Grid.Column="2" Text="转发音频" FontSize="12" VerticalAlignment="Center"/>
                         <ToggleSwitch Grid.Row="0" Grid.Column="3" x:Name="AudioSwitch" IsOn="True" VerticalAlignment="Center" MinWidth="0" OnContent=" " OffContent=" " HorizontalAlignment="Left"/>
 
-                        <TextBlock Grid.Row="0" Grid.Column="4" Text="电脑控制" FontSize="12" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Row="0" Grid.Column="4" Text="关闭电脑控制" FontSize="12" VerticalAlignment="Center"/>
                         <ToggleSwitch Grid.Row="0" Grid.Column="5" x:Name="NoControlSwitch" IsOn="False" VerticalAlignment="Center" MinWidth="0" OnContent=" " OffContent=" " HorizontalAlignment="Left"/>
 
                         <TextBlock Grid.Row="1" Grid.Column="0" Text="镜像旋转" FontSize="12" VerticalAlignment="Center"/>
