@@ -450,7 +450,7 @@ public sealed partial class SettingsPage : Page
             ("KitsuneMagisk (Magisk Delta)", "GPL-3.0 — © HuskyDG / KitsuneMagisk", "https://github.com/Jordan231111/KitsuneMagisk"),
             ("KernelSU (ksud / ksuinit / LKM)", "GPL-3.0 — © tiann", "https://github.com/tiann/KernelSU"),
             ("SukiSU Nova", "GPL-3.0 — © SukiSU Team", "https://github.com/SukiSU-Nova/SukiSU-Nova"),
-            ("BakaSU（原 ReSukiSU）", "GPL-3.0 — © BakaSU / ReSukiSU Team", "https://github.com/Baka-SU/BakaSU"),
+            ("BakaSU", "GPL-3.0 — © BakaSU Team", "https://github.com/Baka-SU/BakaSU"),
             ("KernelPatch (kptools / kpimg)", "GPL-2.0 — © bmax121", "https://github.com/bmax121/KernelPatch"),
             ("APatch", "GPL-3.0 — © bmax121", "https://github.com/bmax121/APatch"),
             ("payload-dumper-go", "Apache License 2.0 — © ssut", "https://github.com/ssut/payload-dumper-go"),

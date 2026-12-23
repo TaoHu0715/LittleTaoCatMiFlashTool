@@ -113,7 +113,7 @@ public sealed partial class PatchPage : Page
         {
             ["kernelsu"] = ("KernelSU", "官方 ksud 修补，内置 magiskboot + 官方 LKM/ksuinit", true, false),
             ["sukisu"] = ("SukiSU Nova", "官方 ksud 修补，SukiSU Nova 专用 LKM + 配套 ksuinit", true, false),
-            ["resukisu"] = ("BakaSU（原 ReSukiSU）", "官方 ksud 修补，BakaSU 专用 LKM + 配套 ksuinit（沿用 resukisu 目录，需自备匹配的 ARM64 GKI 组件）", true, false),
+            ["resukisu"] = ("BakaSU", "官方 ksud 修补，使用 BakaSU 专用 ARM64 LKM + 配套 ksuinit（组件位于 bakasu 目录）", true, false),
             ["magisk"] = ("Magisk", "官方 magiskboot + magiskinit（boot_patch.sh 流程）", false, false),
             ["magisk-alpha"] = ("Magisk Alpha", "官方 boot_patch 流程，Alpha 分支二进制", false, false),
             ["magisk-delta"] = ("Magisk Delta", "KitsuneMagisk 分支，官方 boot_patch 流程 + Delta 二进制", false, false),

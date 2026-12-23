@@ -1442,7 +1442,7 @@ public sealed partial class MainWindow : Window
         AddCredit(stack, "Magisk Delta / KitsuneMagisk — 功能增强", "https://github.com/HuskyDG/MagiskDelta");
         AddCredit(stack, "KernelSU (GPLv3) — tiann", "https://github.com/tiann/KernelSU");
         AddCredit(stack, "SukiSU Nova (GPLv3) — KernelSU susfs 扩展支持", "https://github.com/SukiSU-Nova/SukiSU-Nova");
-        AddCredit(stack, "BakaSU（原 ReSukiSU，GPLv3）— SukiSU 的 GKI 分支", "https://github.com/Baka-SU/BakaSU");
+        AddCredit(stack, "BakaSU（GPLv3）", "https://github.com/Baka-SU/BakaSU");
         AddCredit(stack, "KernelPatch / APatch (GPLv2) — bmax121", "https://github.com/bmax121/KernelPatch");
         AddCredit(stack, "APatch — kptools 内核集成支持", "https://github.com/bmax121/APatch");
         AddText(stack, "");

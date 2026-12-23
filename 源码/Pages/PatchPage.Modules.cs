@@ -1281,7 +1281,7 @@ public sealed partial class PatchPage
         {
             ["kernelsu"] = "KernelSU",
             ["sukisu"] = "SukiSU Nova",
-            ["resukisu"] = "BakaSU（原 ReSukiSU）",
+            ["resukisu"] = "BakaSU",
             ["magisk"] = "Magisk",
             ["magisk-alpha"] = "Magisk Alpha",
             ["magisk-delta"] = "Magisk Delta / Kitsune",

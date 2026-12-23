@@ -29,7 +29,7 @@
 | **KitsuneMagisk (Magisk Delta)** | magiskinit / magisk32 / magisk64 / stub / boot_patch.sh | 31.1-canary (5869bd7f) | GPL-3.0 | https://github.com/Jordan231111/KitsuneMagisk |
 | **KernelSU** | kernelsu.ko / ksuinit / ksud | 3.3.1 | GPL-3.0 | https://github.com/tiann/KernelSU |
 | **SukiSU Nova** | kernelsu.ko / ksuinit | 3.0.0 | GPL-3.0 | https://github.com/SukiSU-Nova/SukiSU-Nova |
-| **BakaSU (formerly ReSukiSU)** | kernelsu.ko / ksuinit | 未固定（配置为 check-only） | GPL-3.0 | https://github.com/Baka-SU/BakaSU |
+| **BakaSU** | kernelsu.ko / ksuinit | APK 32767 内嵌组件 | GPL-3.0 | https://github.com/Baka-SU/BakaSU |
 | **KernelPatch** | kptools.exe / kpimg 及其 Windows 运行库 | 0.13.9 | GPL-2.0 | https://github.com/bmax121/KernelPatch |
 | **APatch** | Root 修补流程适配参考；APatch APK 本身不随包分发，二进制工具见 KernelPatch 条目 | GPL-3.0（上游项目） | https://github.com/bmax121/APatch |
 | **BusyBox (busybox-w32)** | sh.exe（运行 Magisk boot_patch.sh） | — | GPL-2.0 | https://github.com/rmyorston/busybox-w32 |

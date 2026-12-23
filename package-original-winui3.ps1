@@ -8,6 +8,16 @@ $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
 if (-not (Test-Path -LiteralPath $iscc)) { throw ('Required build tool missing: ' + $iscc) }
 $cert = Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq '2CF5DF9D6700EC9E0676F82E25560F4157946FDF' -and $_.HasPrivateKey } | Select-Object -First 1
 if (-not $cert) { throw 'Existing release signing certificate unavailable.' }
+# Keep the certificate used for Authenticode and manifest signing in one place.
+# The certificate-store view can expose an ephemeral CNG handle, so load the
+# repository PFX for the manifest signature when it is available.
+$signingPfx = Join-Path $Workspace 'signing\cert.pfx'
+$manifestSigningCert = $cert
+if (Test-Path -LiteralPath $signingPfx) {
+    try {
+        $manifestSigningCert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($signingPfx)
+    } catch { $manifestSigningCert = $cert }
+}
 $projectPath = Join-Path $sourceRoot 'RomExtractor.csproj'
 $projectArgument = Join-Path ([string][char]0x6E90 + [char]0x7801) 'RomExtractor.csproj'
 [xml]$project = Get-Content -LiteralPath $projectPath -Raw -Encoding UTF8
@@ -173,12 +183,12 @@ $checksums = @($hashTargets | ForEach-Object { (Get-FileHash -LiteralPath $_ -Al
 $manifestPath = Join-Path $releaseRoot 'SHA256SUMS.txt'
 [IO.File]::WriteAllLines($manifestPath, [string[]]$checksums, [Text.UTF8Encoding]::new($false))
 $rsaSigner = $null
-try { $rsaSigner = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert) } catch { }
+try { $rsaSigner = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($manifestSigningCert) } catch { }
 if (-not $rsaSigner) {
     # PowerShell's certificate provider can surface a CNG key as an ephemeral
     # handle. Fall back to the provider-backed RSA object rather than failing
     # after both installers have already been built and signed.
-    try { $rsaSigner = $cert.PrivateKey -as [Security.Cryptography.RSA] } catch { }
+    try { $rsaSigner = $manifestSigningCert.PrivateKey -as [Security.Cryptography.RSA] } catch { }
 }
 if (-not $rsaSigner) { throw 'Release certificate has no RSA private key for signing the checksum manifest.' }
 try {

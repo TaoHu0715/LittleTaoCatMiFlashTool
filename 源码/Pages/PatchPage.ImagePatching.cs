@@ -732,7 +732,7 @@ public sealed partial class PatchPage
     /// <summary>
     /// 用官方 ksud（tools\ksu\ksud.exe）修补 boot/init_boot：内嵌 magiskboot，
     /// 并显式指定对应分支的 LKM 与 ksuinit：
-    ///   kernelsu → tools\ksu\、sukisu → tools\sukisu\、BakaSU → tools\resukisu\
+    ///   kernelsu → tools\ksu\、sukisu → tools\sukisu\、BakaSU → tools\bakasu\
     /// </summary>
     /// <summary>官方 ksud 修补核心。成功返回产物路径；失败返回 null（详情在日志）。供手动修补与一键 Root 共用。
     /// adbRoot/adbDebug 由调用方显式传入（各页面自己的开关），核心不读全局字段——否则一键 Root 会
@@ -750,7 +750,7 @@ public sealed partial class PatchPage
         var subDir = provider switch
         {
             "sukisu" => "sukisu",
-            "resukisu" => "resukisu",
+            "resukisu" => "bakasu",
             _ => "ksu"
         };
 

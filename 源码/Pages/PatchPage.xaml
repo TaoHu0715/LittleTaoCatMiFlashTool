@@ -72,7 +72,7 @@
                                             <ComboBoxItem Content="Magisk Delta / Kitsune" Tag="magisk-delta"/>
                                             <ComboBoxItem Content="KernelSU（官方）" Tag="kernelsu"/>
                                             <ComboBoxItem Content="SukiSU Nova" Tag="sukisu"/>
-                                            <ComboBoxItem Content="BakaSU（原 ReSukiSU）" Tag="resukisu"/>
+                                            <ComboBoxItem Content="BakaSU" Tag="resukisu"/>
                                             <ComboBoxItem Content="APatch" Tag="apatch"/>
                                         </ComboBox>
                                     </StackPanel>

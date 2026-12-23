@@ -78,12 +78,12 @@
     },
     {
       "id": "resukisu",
-      "name": "BakaSU（原 ReSukiSU）",
+      "name": "BakaSU",
       "repo": "Baka-SU/BakaSU",
-      "dir": "resukisu",
+      "dir": "bakasu",
       "builtinVersion": null,
       "checkOnly": true,
-      "checkNote": "BakaSU 沿用原 resukisu 组件目录；LKM / ksuinit 请提供匹配的 ARM64 GKI 构建，现有不匹配的 LKM 会在修补时被预检拦截"
+      "checkNote": "BakaSU 组件目录；LKM / ksuinit 必须匹配目标 ARM64 GKI 内核，修补前会进行架构和 vermagic 预检"
     },
     {
       "id": "apatch",
