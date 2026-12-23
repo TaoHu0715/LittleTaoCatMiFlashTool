@@ -42,7 +42,7 @@
       "name": "KernelSU（官方）",
       "repo": "tiann/KernelSU",
       "dir": "ksu",
-      "builtinVersion": "3.3.1",
+      "builtinVersion": "3.3.2",
       "kmiLkm": {
         "asset": "lkm-aarch64-{kmi}_kernelsu.ko",
         "out": "{kmi}_kernelsu.ko"
@@ -90,7 +90,7 @@
       "name": "APatch（KernelPatch 内核）",
       "repo": "bmax121/KernelPatch",
       "dir": "apatch",
-      "builtinVersion": "0.13.9",
+      "builtinVersion": "0.14.0",
       "atomic": true,
       "items": [
         {
@@ -134,7 +134,7 @@
       "name": "scrcpy（投屏）",
       "repo": "Genymobile/scrcpy",
       "dir": "platform-tools",
-      "builtinVersion": "3.1",
+      "builtinVersion": "5.2",
       "atomic": true,
       "items": [
         {
@@ -164,3 +164,4 @@
     }
   ]
 }
+
