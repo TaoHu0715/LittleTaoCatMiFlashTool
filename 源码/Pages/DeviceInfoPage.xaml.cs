@@ -1594,6 +1594,63 @@ public sealed partial class DeviceInfoPage : Page
         return proc.HasExited ? proc.ExitCode : -1;
     }
 
+    private async void OnEnableSecureAdb(object sender, RoutedEventArgs e)
+    {
+        var serial = SelectedSerial() ?? _currentSerial;
+        if (string.IsNullOrWhiteSpace(serial))
+        {
+            Logs.Log("warn", "[!] 请先连接并选择一台已授权 ADB 的小米设备");
+            return;
+        }
+        var adb = AndroidTools.ToolPath("adb.exe");
+        if (adb is null)
+        {
+            Logs.Log("err", "[-] 未找到 adb.exe");
+            return;
+        }
+
+        EnableSecureAdbBtn.IsEnabled = false;
+        try
+        {
+            var spfx = $"-s {AndroidTools.OneArg(serial)} ";
+            var su = await AndroidTools.DetectSuPrefix(adb, spfx);
+            const string command = """
+                setprop persist.security.adbinput 1
+                f=/data/user/0/com.miui.securitycenter/shared_prefs/remote_provider_preferences.xml
+                if [ -f "$f" ] && grep -q 'name="security_adb_install_enable"' "$f"; then
+                    sed -i '/security_adb_install_enable/s/false/true/' "$f" && chown system:system "$f" && chmod 660 "$f" && restorecon "$f"
+                elif [ -f "$f" ]; then
+                    sed -i '3a\    <boolean name="security_adb_install_enable" value="true" />' "$f" && chown system:system "$f" && chmod 660 "$f" && restorecon "$f"
+                else
+                    echo 'MISSING_PREFS'
+                fi
+                echo "adbinput=$(getprop persist.security.adbinput)"
+                grep 'security_adb_install_enable' "$f" 2>/dev/null || true
+                """;
+            var args = AndroidTools.SuCommand(spfx, command, style: su.EndsWith(" 0 ", StringComparison.Ordinal) ? "0" : "c");
+            var lines = await AndroidTools.RunToolLines(adb, args, timeout: TimeSpan.FromSeconds(15));
+            var output = string.Join(" | ", lines);
+            var propertyOk = lines.Any(l => l.Trim() == "adbinput=1");
+            var fileOk = lines.Any(l => l.Contains("security_adb_install_enable") && l.Contains("value=\"true\"", StringComparison.Ordinal));
+            if (propertyOk && fileOk)
+            {
+                Logs.Log("ok", "[+] 已写入 USB 安全调试相关配置；请到手机开发者选项确认开关状态（必要时重启安全中心或手机）");
+            }
+            else
+            {
+                Logs.Log("warn", $"[!] 未能确认完整生效（属性={propertyOk}，安全中心配置={fileOk}）：{output}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("err", $"[-] 尝试启用 USB 安全调试失败：{ex.Message}");
+        }
+        finally
+        {
+            EnableSecureAdbBtn.IsEnabled = true;
+        }
+    }
+
     private async void OnUsb3Restore(object sender, RoutedEventArgs e)
     {
         Logs.Log("info", "[*] 还原小米 USB3.0 补丁…");
