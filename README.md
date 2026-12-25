@@ -2,6 +2,8 @@
 
 面向小米设备用户的 Windows Android 工具箱，使用 WinUI 3、C# 和 .NET 10。集成设备连接、ROM 处理、刷写、Root、下载、文件管理与投屏等常用功能。
 
+> **官方渠道与使用限制**：本项目的官方 GitHub 仓库只有 [TaoHu0715/LittleTaoCatMiFlashTool](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool)。其他第三方网页或镜像提供的源码与安装包，发布者均未核实其真实性、完整性或安全性，请勿下载运行；请仅从官方仓库及其 Releases 获取。**未经作者明确许可，严禁将本项目的源码、安装包或衍生发布内容上传、转载到任何第三方网站或平台；本项目严禁用于售卖、转售、付费下载或以其他方式盈利。**
+
 [下载发行版](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool/releases) ·
 [问题反馈与功能建议](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool/issues) ·
 [开发说明](docs/DEVELOPMENT.md)
