@@ -1,21 +1,42 @@
-MIT License
+Little Tao Cat Mi Flash Tool 非营利使用许可协议
 
 Copyright (c) 2024 Little TaoCat Mi Flash Tool
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+本协议是项目专用许可协议，不是 MIT 或其他开源许可证。它只适用于明确随本协议
+提供的项目版本；此前已发布或取得的版本不因本协议而改变其原有许可。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+一、适用范围
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+本协议仅适用于 Little Tao Cat Mi Flash Tool 项目作者拥有或有权许可的主程序、
+原创源码、文档及发行包中的原创内容（下称“本项目”）。第三方组件、其他贡献者单独拥有
+权利的内容和另有许可声明的代码遵循各自许可证；本协议不限制这些许可证授予的权利。
+
+二、允许的使用
+
+在遵守本协议的前提下，你可以出于非营利目的下载、安装、运行、复制、研究、
+修改和编译本项目。制作个人副本或修改版时，须保留上述版权声明和本协议全文。
+
+三、上传与转载限制
+
+除下述 GitHub 平台功能所需的范围外，未经作者明确的书面许可，严禁将本项目的源码、
+安装包或衍生发布内容（包括便携包、修改版和重新打包的版本）上传、转载到其他网站或平台，
+即使免费提供也不例外。
+
+欢迎分享唯一官方仓库及其 Releases 的链接：
+https://github.com/TaoHu0715/LittleTaoCatMiFlashTool
+
+本协议不禁止 GitHub 用户依照 GitHub 服务条款使用 GitHub 提供的浏览、显示、Fork、
+克隆及相关协作功能；该例外仅限于 GitHub 平台功能及其条款要求的范围，不构成将项目
+上传到其他平台、另行发布发行包或商业使用的许可。
+
+四、禁止盈利
+
+严禁售卖、转售本项目或其衍生发布内容，严禁提供付费下载或以其他方式
+利用本项目或其衍生发布内容盈利。获得上传或转载许可不代表获得盈利许可。
+
+五、无担保与责任限制
+
+本项目按“现状”提供，不提供任何明示或默示的担保，包括适销性、特定用途适用性
+和不侵权担保。刷写、擦除或修改设备前请备份重要数据。在适用法律允许的范围内，
+作者和版权人不对因使用或无法使用本项目而产生的索赔、损失或其他责任负责，
+包括数据丢失、设备损坏或无法启动。

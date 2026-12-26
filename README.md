@@ -2,7 +2,7 @@
 
 面向小米设备用户的 Windows Android 工具箱，使用 WinUI 3、C# 和 .NET 10。集成设备连接、ROM 处理、刷写、Root、下载、文件管理与投屏等常用功能。
 
-> **官方渠道与使用限制**：本项目的官方 GitHub 仓库只有 [TaoHu0715/LittleTaoCatMiFlashTool](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool)。其他第三方网页或镜像提供的源码与安装包，发布者均未核实其真实性、完整性或安全性，请勿下载运行；请仅从官方仓库及其 Releases 获取。**未经作者明确许可，严禁将本项目的源码、安装包或衍生发布内容上传、转载到任何第三方网站或平台；本项目严禁用于售卖、转售、付费下载或以其他方式盈利。**
+> **官方渠道与使用限制**：本项目的官方 GitHub 仓库只有 [TaoHu0715/LittleTaoCatMiFlashTool](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool)。其他第三方网页或镜像提供的源码与安装包，发布者均未核实其真实性、完整性或安全性，请勿下载运行；请仅从官方仓库及其 Releases 获取。**除 GitHub 服务条款要求的平台内浏览、Fork 与协作功能外，未经作者明确的书面许可，严禁将源码、安装包或衍生发布内容转载到其他网站或平台；本项目严禁用于售卖、转售、付费下载或以其他方式盈利。** 详情见[项目专用使用许可](LICENSE)。
 
 [下载发行版](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool/releases) ·
 [问题反馈与功能建议](https://github.com/TaoHu0715/LittleTaoCatMiFlashTool/issues) ·
@@ -134,4 +134,4 @@ AI 协作工具：GPT、[Claude](https://github.com/claude)、[Codex](https://gi
 
 感谢 Android、Root、镜像处理、投屏和 Windows 开发领域的开源项目与维护者。第三方组件的来源、版本、许可和修改说明见 [`源码/THIRD-PARTY-NOTICES.md`](源码/THIRD-PARTY-NOTICES.md) 及 [`源码/licenses/`](源码/licenses/)。
 
-本项目主程序以 MIT 许可证发布，详见 [`LICENSE`](LICENSE)；随包第三方组件分别遵循其各自许可证。
+本项目主程序采用[项目专用使用许可](LICENSE)，不是开源许可证。它允许非营利的个人使用、修改和编译，并限制在 GitHub 平台功能例外之外的转载及盈利行为。此前按 MIT 等其他许可证发布或取得的版本继续适用其原许可证；第三方组件、其他贡献者单独拥有权利的内容及另有许可声明的代码遵循各自许可证。

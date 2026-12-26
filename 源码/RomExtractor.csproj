@@ -63,6 +63,7 @@
     <None Include="tools\**\*" Exclude="tools\native\**\*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="tools\native\arm64\**\*" Condition="'$(RuntimeIdentifier)' == 'win-arm64'" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="licenses\**\*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-arm64\native_uap\Microsoft.Web.WebView2.Core.dll" Condition="'$(RuntimeIdentifier)' == 'win-arm64'" Link="Microsoft.Web.WebView2.Core.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

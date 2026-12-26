@@ -1459,15 +1459,17 @@ public sealed partial class MainWindow : Window
 
         // 许可证
         AddHeader(stack, "许可证");
-        AddText(stack, "本项目以 MIT License 开源。");
+        AddText(stack, "主程序采用项目专用使用许可，不是开源许可证；仅限非营利使用。");
+        AddText(stack, "严禁售卖、转售、付费下载或以其他方式盈利。");
+        AddText(stack, "GitHub 平台内浏览、Fork 与协作功能按 GitHub 服务条款执行；其他平台转载须经作者书面许可。");
         AddText(stack, "使用本项目内的第三方工具须遵循原始许可证。");
-        AddText(stack, "完整项目见 LICENSE 文件。");
+        AddText(stack, "完整许可条款见随附的 LICENSE 文件。");
 
         AddSeparator(stack);
 
         // 免责声明
         AddHeader(stack, "免责声明");
-        AddText(stack, "本工具仅供学习、研究使用。刷机有风险，操作请谨慎。");
+        AddText(stack, "刷机有风险，请先备份重要数据，谨慎操作。");
         AddText(stack, "使用本工具造成的任何后果开发者不承担责任。");
 
         AddSeparator(stack);

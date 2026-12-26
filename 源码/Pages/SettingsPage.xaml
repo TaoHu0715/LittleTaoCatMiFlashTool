@@ -168,7 +168,7 @@
             <Border Style="{StaticResource SectionCardStyle}">
                 <StackPanel>
                     <Grid Margin="0,0,0,10">
-                        <TextBlock Text="开源许可" Style="{StaticResource SectionHeaderTextStyle}" Margin="0" VerticalAlignment="Center"/>
+                        <TextBlock Text="第三方许可证" Style="{StaticResource SectionHeaderTextStyle}" Margin="0" VerticalAlignment="Center"/>
                         <Button x:Name="OpenNoticesBtn" Content="查看完整许可 / 源码" HorizontalAlignment="Right"
                                 FontSize="11" Click="OnOpenNotices"/>
                     </Grid>
