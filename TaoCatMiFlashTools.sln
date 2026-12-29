@@ -67,6 +67,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "native-architecture", "test
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "xiaomi-gpt-restore", "tests\xiaomi-gpt-restore\xiaomi-gpt-restore.csproj", "{1EC371D1-63F7-493A-871C-5069C7F40F00}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "download-rate-meter", "tests\download-rate-meter\download-rate-meter.csproj", "{E0CB9EE0-92EB-4550-B158-570C21CE45A7}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -449,6 +451,18 @@ Global
 		{1EC371D1-63F7-493A-871C-5069C7F40F00}.Release|x64.Build.0 = Release|Any CPU
 		{1EC371D1-63F7-493A-871C-5069C7F40F00}.Release|x86.ActiveCfg = Release|Any CPU
 		{1EC371D1-63F7-493A-871C-5069C7F40F00}.Release|x86.Build.0 = Release|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Debug|x64.Build.0 = Debug|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Debug|x86.Build.0 = Debug|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Release|x64.ActiveCfg = Release|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Release|x64.Build.0 = Release|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Release|x86.ActiveCfg = Release|Any CPU
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -484,5 +498,6 @@ Global
 		{364CF950-CCBF-4EBE-97D3-ED2549212F12} = {6CD3FD7D-687E-4D62-BC41-86C362ED2E0A}
 		{62318929-4E8B-4ADD-B7FB-BACF61502688} = {6CD3FD7D-687E-4D62-BC41-86C362ED2E0A}
 		{1EC371D1-63F7-493A-871C-5069C7F40F00} = {6CD3FD7D-687E-4D62-BC41-86C362ED2E0A}
+		{E0CB9EE0-92EB-4550-B158-570C21CE45A7} = {6CD3FD7D-687E-4D62-BC41-86C362ED2E0A}
 	EndGlobalSection
 EndGlobal

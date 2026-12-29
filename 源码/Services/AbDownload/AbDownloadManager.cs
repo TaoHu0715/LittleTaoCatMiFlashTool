@@ -8,6 +8,7 @@
 using RomExtractor.AbDownload.Connection;
 using RomExtractor.AbDownload.DownloadItem.Http;
 using RomExtractor.AbDownload.Utils;
+using RomExtractor.Models;
 using ProxySettings = RomExtractor.Services.ProxySettings;
 using ProxyType = RomExtractor.Services.ProxyType;
 
@@ -19,6 +20,8 @@ namespace RomExtractor.AbDownload;
 /// </summary>
 public sealed class AbDownloadManager : IHttpJobHost
 {
+    public const int MaxConnectionsPerServer = DownloadTask.MaxWorkers;
+
     public DownloadSettings Settings { get; } = new();
     public EmptyFileCreator EmptyFileCreator { get; } = new();
 
@@ -88,7 +91,7 @@ public sealed class AbDownloadManager : IHttpJobHost
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = true,
-            MaxConnectionsPerServer = 256,
+            MaxConnectionsPerServer = MaxConnectionsPerServer,
             AutomaticDecompression = System.Net.DecompressionMethods.None,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             ConnectTimeout = TimeSpan.FromSeconds(30),
@@ -118,7 +121,7 @@ public sealed class AbDownloadManager : IHttpJobHost
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = true,
-            MaxConnectionsPerServer = 256,
+            MaxConnectionsPerServer = MaxConnectionsPerServer,
             AutomaticDecompression = System.Net.DecompressionMethods.None,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             ConnectTimeout = TimeSpan.FromSeconds(30),

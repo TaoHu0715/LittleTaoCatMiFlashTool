@@ -4,5 +4,6 @@
     <PackageReference Include="SharpCompress" Version="0.50.12" />
     <Compile Include="../../源码/Services/ArchiveExtractor.cs" Link="ArchiveExtractor.cs" />
     <Compile Include="../../源码/Services/MultiFormatArchiveExtractor.cs" Link="MultiFormatArchiveExtractor.cs" />
+    <Compile Include="../../源码/Services/ArchiveExtractionLimits.cs" Link="ArchiveExtractionLimits.cs" />
   </ItemGroup>
 </Project>

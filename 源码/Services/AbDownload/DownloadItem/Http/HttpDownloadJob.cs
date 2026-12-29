@@ -6,6 +6,7 @@
 // ------------------------------------------------------------------
 
 using System.Text.Json;
+using RomExtractor.Services;
 using RomExtractor.AbDownload.Connection;
 using RomExtractor.AbDownload.Destination;
 using RomExtractor.AbDownload.DownloadItem;
@@ -73,6 +74,7 @@ public sealed class HttpDownloadJob
     private readonly object _partsStateIoLock = new(); // 串行化断点文件读写，避免 Pause 与后台收尾并发写冲突
     private readonly Dictionary<long, HttpPartDownloader> _partDownloaders = new();
     private readonly SpeedLimiter _jobThrottler = new();
+    private readonly TransferRateMeter _rateMeter = new(1.5);
 
     private CancellationTokenSource? _activeCts;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
@@ -599,37 +601,58 @@ public sealed class HttpDownloadJob
         Check();
 
         // 周期检查（应对动态拆分新增的段）+ 速度计算
-        long lastBytes = GetDownloadedSize();
-        var lastTs = DateTime.UtcNow;
+        var rateClock = System.Diagnostics.Stopwatch.StartNew();
+        _rateMeter.Reset();
+        // The OS timer is not real-time; 16 ms is the closest stable cadence
+        // without burning a core on Windows when 512 workers are active.
+        const int PollMilliseconds = 16;
+        const double SmoothingSeconds = 1.2;
+        var lastSampleSeconds = 0.0;
+        var smoothedSpeed = 0.0;
+        var callbackBusy = 0;
         var timer = new System.Threading.Timer(_ =>
         {
-            if (ct.IsCancellationRequested) { tcs.TrySetResult(); return; }
-
-            // 僵尸连接看门狗：30 秒没有任何字节流动的活跃分段 → 踢掉（Stop 会取消其 ReadAsync
-            // 并释放槽位），下一轮 BeginDownloadParts 自动重连。没有它，一个静默断流的分段会
-            // 把整只下载挂死在「部分线程已完成、其余全部闲置」的状态（2026-10-14 用户实证）。
-            List<HttpPartDownloader> stalled;
-            lock (_partDownloaders)
-                stalled = _partDownloaders.Values.Where(d => d.Active && d.Stalled(30_000)).ToList();
-            foreach (var d in stalled)
+            if (Interlocked.Exchange(ref callbackBusy, 1) != 0) return;
+            try
             {
-                AbLog.W("job.Watchdog", $"分段 from={d.Part.From} 停滞超过 30 秒（僵尸连接），断开重连");
-                d.Stop();
-            }
+                if (ct.IsCancellationRequested) { tcs.TrySetResult(); return; }
 
-            BeginDownloadParts();
-            var nowBytes = GetDownloadedSize();
-            var now = DateTime.UtcNow;
-            var dt = (now - lastTs).TotalSeconds;
-            var speed = dt > 0.05 ? (nowBytes - lastBytes) / dt : 0;
-            var total = DownloadItem.ContentLength;
-            var eta = speed > 0 && total > 0 ? (total - nowBytes) / speed : 0;
-            ProgressChanged?.Invoke(GetPercent());
-            Progress?.Invoke(new DownloadProgress(GetPercent(), nowBytes, total, speed, eta));
-            lastBytes = nowBytes;
-            lastTs = now;
-            Check();
-        }, null, 500, 500);
+                // 僵尸连接看门狗：30 秒没有任何字节流动的活跃分段 → 踢掉（Stop 会取消其 ReadAsync
+                // 并释放槽位），下一轮 BeginDownloadParts 自动重连。
+                List<HttpPartDownloader> stalled;
+                lock (_partDownloaders)
+                    stalled = _partDownloaders.Values.Where(d => d.Active && d.Stalled(30_000)).ToList();
+                foreach (var d in stalled)
+                {
+                    AbLog.W("job.Watchdog", $"分段 from={d.Part.From} 停滞超过 30 秒（僵尸连接），断开重连");
+                    d.Stop();
+                }
+
+                BeginDownloadParts();
+                var nowBytes = GetDownloadedSize();
+                var sampleSeconds = rateClock.Elapsed.TotalSeconds;
+                var sampledSpeed = _rateMeter.Update(sampleSeconds, nowBytes);
+                var sampleDt = Math.Max(0, sampleSeconds - lastSampleSeconds);
+                if (sampleDt > 0)
+                {
+                    var smoothing = 1 - Math.Exp(-sampleDt / SmoothingSeconds);
+                    smoothedSpeed += smoothing * (sampledSpeed - smoothedSpeed);
+                }
+                lastSampleSeconds = sampleSeconds;
+                if (Math.Abs(smoothedSpeed) < 1 && sampledSpeed == 0) smoothedSpeed = 0;
+                var speed = smoothedSpeed;
+                var total = DownloadItem.ContentLength;
+                var eta = speed > 1 && total > 0 ? (total - nowBytes) / speed : 0;
+                var percent = GetPercent();
+                ProgressChanged?.Invoke(percent);
+                Progress?.Invoke(new DownloadProgress(percent, nowBytes, total, speed, eta));
+                Check();
+            }
+            finally
+            {
+                Volatile.Write(ref callbackBusy, 0);
+            }
+        }, null, PollMilliseconds, PollMilliseconds);
 
         return tcs.Task.ContinueWith(t =>
         {

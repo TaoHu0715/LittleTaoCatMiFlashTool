@@ -1614,20 +1614,19 @@ public sealed partial class DeviceInfoPage : Page
         {
             var spfx = $"-s {AndroidTools.OneArg(serial)} ";
             var su = await AndroidTools.DetectSuPrefix(adb, spfx);
-            const string command = """
-                setprop persist.security.adbinput 1
-                f=/data/user/0/com.miui.securitycenter/shared_prefs/remote_provider_preferences.xml
-                if [ -f "$f" ] && grep -q 'name="security_adb_install_enable"' "$f"; then
-                    sed -i '/security_adb_install_enable/s/false/true/' "$f" && chown system:system "$f" && chmod 660 "$f" && restorecon "$f"
-                elif [ -f "$f" ]; then
-                    sed -i '3a\    <boolean name="security_adb_install_enable" value="true" />' "$f" && chown system:system "$f" && chmod 660 "$f" && restorecon "$f"
-                else
-                    echo 'MISSING_PREFS'
-                fi
-                echo "adbinput=$(getprop persist.security.adbinput)"
-                grep 'security_adb_install_enable' "$f" 2>/dev/null || true
-                """;
-            var args = AndroidTools.SuCommand(spfx, command, style: su.EndsWith(" 0 ", StringComparison.Ordinal) ? "0" : "c");
+            // Keep this deliberately flat.  Android's toybox sh receives the
+            // command through several quoting layers; an if/elif block here
+            // was parsed differently on some HyperOS builds and silently
+            // failed before changing the security-center preference.
+            const string command = "setprop persist.security.adbinput 1; " +
+                "f=/data/data/com.miui.securitycenter/shared_prefs/remote_provider_preferences.xml; " +
+                "if grep -q security_adb_install_enable $f; then sed -i /security_adb_install_enable/s/false/true/ $f; " +
+                "else sed -i '3a\\    <boolean name=\"security_adb_install_enable\" value=\"true\" />' $f; fi; " +
+                "echo adbinput=$(getprop persist.security.adbinput); grep security_adb_install_enable $f";
+            // HyperOS/KSU handles this exact operation through `su -c`; forcing
+            // the -c form is important because `su 0 sh -c` can remain in the
+            // ksu SELinux domain and receive Permission denied for SecurityCenter.
+            var args = AndroidTools.SuCommand(spfx, command, style: "c");
             var lines = await AndroidTools.RunToolLines(adb, args, timeout: TimeSpan.FromSeconds(15));
             var output = string.Join(" | ", lines);
             var propertyOk = lines.Any(l => l.Trim() == "adbinput=1");

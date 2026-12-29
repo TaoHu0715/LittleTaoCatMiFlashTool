@@ -176,7 +176,8 @@ public static class DownloadManager
                         // 历史落盘失败时保留明确的完成任务，不能丢记录或退回暂停。
                         if (!TrySaveHistoryRecord(completed))
                         {
-                            var doneTask = new DownloadTask(r.Url, folder, queue, Math.Clamp(r.Workers, 1, 128), fileName)
+                            var doneTask = new DownloadTask(r.Url, folder, queue,
+                                Math.Clamp(r.Workers, DownloadTask.MinWorkers, DownloadTask.MaxWorkers), fileName)
                             {
                                 Status = "已完成",
                                 CompletedAt = completed.CompletedAt,
@@ -191,7 +192,8 @@ public static class DownloadManager
                         continue;
                     }
 
-                    var task = new DownloadTask(r.Url, folder, queue, Math.Clamp(r.Workers, 1, 128), fileName)
+                    var task = new DownloadTask(r.Url, folder, queue,
+                        Math.Clamp(r.Workers, DownloadTask.MinWorkers, DownloadTask.MaxWorkers), fileName)
                     {
                         // 历史暂不可读时，保留旧记录的迁移资格，避免把已删除成品的完成记录写死为暂停。
                         PersistenceVersion = _historyLoaded ? 1 : r.Version
@@ -788,9 +790,9 @@ public static class DownloadManager
 
         var workersBox = new NumberBox
         {
-            Header = "下载线程数（1-128）",
-            Minimum = 1,
-            Maximum = 128,
+            Header = $"下载线程数（{DownloadTask.MinWorkers}-{DownloadTask.MaxWorkers}）",
+            Minimum = DownloadTask.MinWorkers,
+            Maximum = DownloadTask.MaxWorkers,
             Value = Engine.Settings.DefaultThreadCount,
             SmallChange = 1,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
@@ -853,7 +855,7 @@ public static class DownloadManager
 
         var workers = double.IsNaN(workersBox.Value)
             ? Engine.Settings.DefaultThreadCount
-            : (int)Math.Clamp(Math.Round(workersBox.Value), 1, 128);
+            : (int)Math.Clamp(Math.Round(workersBox.Value), DownloadTask.MinWorkers, DownloadTask.MaxWorkers);
         var outDir = outBox.Text.Trim();
         var task = Add(url.Trim(), queue, workers, outDir.Length > 0 ? outDir : null);
         return (task is not null, false);

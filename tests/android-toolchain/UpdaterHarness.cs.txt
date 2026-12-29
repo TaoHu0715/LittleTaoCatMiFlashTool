@@ -97,7 +97,8 @@ public static class UpdaterChecks
         ToolsUpdateService.EnsureDirComplete("platform-tools");
         Check(!File.Exists(Path.Combine(target, "scrcpy-server")), "legacy directory repair no longer mixes bundled files into an updated scrcpy");
         var fallback = (await ToolsUpdateService.CheckAllAsync(null, CancellationToken.None)).Single();
-        Check(fallback.CurrentVersion == "3.1" && fallback.AppliedVersion is null && fallback.Error!.Contains("内置版本"),
+        var configuredBuiltinVersion = component.GetProperty("builtinVersion").GetString();
+        Check(fallback.CurrentVersion == configuredBuiltinVersion && fallback.AppliedVersion is null && fallback.Error!.Contains("内置版本"),
             "invalid legacy override reports the builtin runtime actually selected");
         ToolsUpdateService.RestoreBuiltin("scrcpy");
         Check(!Directory.Exists(target) && Snapshot(builtin) == builtinSnapshot &&

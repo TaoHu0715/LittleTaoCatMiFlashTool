@@ -6,6 +6,7 @@ namespace Microsoft.UI.Dispatching
     {
         private readonly Queue<Action> _pending = new();
         public bool HasThreadAccess { get; set; } = true;
+        public int PendingCount => _pending.Count;
         public bool TryEnqueue(Action callback)
         {
             _pending.Enqueue(callback);

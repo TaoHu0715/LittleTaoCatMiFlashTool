@@ -172,7 +172,7 @@
                                 <!-- 操作区 -->
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4"
                                             VerticalAlignment="Center">
-                                    <NumberBox Value="{x:Bind Workers, Mode=TwoWay}" Minimum="1" Maximum="128"
+                                    <NumberBox Value="{x:Bind Workers, Mode=TwoWay}" Minimum="1" Maximum="512"
                                                SmallChange="1" SpinButtonPlacementMode="Compact" Width="86"
                                                ValueChanged="OnTaskWorkersChanged"
                                                ToolTipService.ToolTip="下载线程数"/>

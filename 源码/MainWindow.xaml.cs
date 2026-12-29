@@ -690,7 +690,19 @@ public sealed partial class MainWindow : Window
     public void GoToExtract() => Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(x => x.Tag?.ToString() == "extract");
     public void GoToDownloads() => Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(x => x.Tag?.ToString() == "downloads");
     public void GoToAbk() => Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(x => x.Tag?.ToString() == "abk");
-    public void GoToPatch() => Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(x => x.Tag?.ToString() == "patch");
+
+    /// <summary>
+    /// 发送文件到修补：如果 PatchPage 已缓存，直接在当前页切标签并接收文件；
+    /// 如果尚未创建，则由 PatchPage.OnNavigatedTo / OnLoaded 完成同样的动作。
+    /// </summary>
+    public void GoToPatch()
+    {
+        var item = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(x => x.Tag?.ToString() == "patch");
+        if (item is not null && !ReferenceEquals(Nav.SelectedItem, item))
+            Nav.SelectedItem = item;
+        if (ContentFrame.Content is PatchPage page)
+            page.OpenRootPatchTab();
+    }
 
     public void UpdateSidebarDevice(string status, string codename, string blStatus, string abSlot)
     {

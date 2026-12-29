@@ -170,7 +170,7 @@ function Invoke-TestSuite {
 $defaultSuites = @(
     'adb-readback', 'android-toolchain', 'apps-uninstall', 'archive-extractor', 'archive-formats', 'boot-image',
     'device-detection', 'device-monitor', 'download-manager-completion',
-    'download-recovery', 'download-task-completion', 'edl-gpt', 'edl-power',
+    'download-rate-meter', 'download-recovery', 'download-task-completion', 'edl-gpt', 'edl-power',
     'edl-probe', 'edl-process', 'edl-progress', 'edl-readback-xml',
     'fastboot-progress', 'flash-script-analysis', 'flash-variants', 'partition-erase', 'process-runner',
     'xiaomi-gpt-restore',

@@ -214,8 +214,19 @@ await Check("Writer error surfaces promptly instead of waiting for full queue", 
 await Check("Plain tar extracts with nested directories and zero-byte file", async () =>
 {
     var file = Archive("plain.tar", TarEntryFormat.Pax, false, ("rom/images/empty.img", Array.Empty<byte>()));
+    if (await ArchiveExtractor.EstimateExpandedSizeAsync(file, null, CancellationToken.None) != 0) throw new Exception("Zero-byte TAR estimate mismatch.");
     var dest = Path.Combine(root, "plain"); await Extract(file, dest);
     if (new FileInfo(Path.Combine(dest, "rom/images/empty.img")).Length != 0) throw new Exception("Empty file missing.");
+});
+await Check("TAR and TGZ metadata scan estimates exact regular-file output size", async () =>
+{
+    var files = new[] { ("rom/one.img", new byte[513]), ("rom/zero.img", Array.Empty<byte>()), ("rom/two.img", new byte[12345]) };
+    foreach (var gzip in new[] { false, true })
+    {
+        var archive = Archive(gzip ? "estimate.tgz" : "estimate.tar", TarEntryFormat.Pax, gzip, files);
+        var estimated = await ArchiveExtractor.EstimateExpandedSizeAsync(archive, null, CancellationToken.None);
+        if (estimated != 513 + 12345) throw new Exception($"Expected 12858 bytes, got {estimated} (gzip={gzip}).");
+    }
 });
 await Check("Archive without extractable files does not report success", async () =>
 {

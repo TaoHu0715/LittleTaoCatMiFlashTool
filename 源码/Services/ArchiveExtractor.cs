@@ -37,8 +37,62 @@ public static class ArchiveExtractor
     public static bool IsSupported(string path) =>
         SupportedExtensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// Reads archive metadata (and scans TAR/TGZ headers) to estimate the logical output size
+    /// before creating any extracted files. TAR.GZ must be decompressed once for this scan.
+    /// </summary>
+    public static Task<long> EstimateExpandedSizeAsync(string archivePath, string? password, CancellationToken ct) =>
+        Task.Run(() => EstimateExpandedSize(archivePath, password, ct), ct);
+
+    private static long EstimateExpandedSize(string archivePath, string? password, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!File.Exists(archivePath)) throw new FileNotFoundException("压缩包不存在", archivePath);
+        var compressedSize = new FileInfo(archivePath).Length;
+        if (IsOtherFormat(archivePath))
+        {
+            using var archive = SharpCompress.Archives.ArchiveFactory.OpenArchive(archivePath,
+                new SharpCompress.Readers.ReaderOptions { Password = password, BufferSize = 1 << 20 });
+            if (!archive.IsComplete) throw new InvalidDataException("压缩包不完整或缺少分卷。");
+            long total = 0;
+            foreach (var entry in archive.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (entry.IsDirectory || entry.LinkTarget is not null) continue;
+                if (entry.Size > 0) total = SaturatingAdd(total, entry.Size);
+            }
+            ArchiveExtractionLimits.CheckDeclaredTotal(compressedSize, total);
+            return total;
+        }
+
+        using var fs = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+            1 << 20, FileOptions.SequentialScan);
+        Span<byte> signature = stackalloc byte[2];
+        var read = fs.Read(signature);
+        fs.Position = 0;
+        using Stream source = read == 2 && signature[0] == 0x1f && signature[1] == 0x8b
+            ? new GZipStream(fs, CompressionMode.Decompress)
+            : fs;
+        using var tar = new BulkTarInputStream(source);
+        long expanded = 0;
+        while (tar.GetNextEntry() is { } entry)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (entry.TarHeader.TypeFlag is TarHeader.LF_NORMAL or TarHeader.LF_OLDNORM)
+            {
+                if (entry.Size < 0) throw new InvalidDataException("TAR 条目声明了无效文件大小。");
+                expanded = SaturatingAdd(expanded, entry.Size);
+                ArchiveExtractionLimits.CheckDeclaredTotal(compressedSize, expanded);
+            }
+        }
+        return expanded;
+    }
+
     private static bool IsOtherFormat(string path) =>
         new[] { ".zip", ".7z", ".rar" }.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
+
+    private static long SaturatingAdd(long value, long addition) =>
+        addition <= 0 ? value : value > long.MaxValue - addition ? long.MaxValue : value + addition;
 
     /// <summary>默认解压目录：压缩包同名文件夹（去完整压缩后缀）。</summary>
     public static string DefaultDestDir(string archivePath)
@@ -87,13 +141,13 @@ public static class ArchiveExtractor
         Directory.CreateDirectory(stagingRoot);
         ProgressInfo? lastProgress = null;
 
-        void Log(string message)
-        {
-            try { onLog?.Invoke(message); } catch { }
-        }
         void Report(ProgressInfo progress)
         {
             try { onProgress(progress); } catch { }
+        }
+        void Log(string message)
+        {
+            try { onLog?.Invoke(message); } catch { }
         }
 
         try
@@ -262,6 +316,9 @@ public static class ArchiveExtractor
             catch { }
         }
 
+        var expandedLimit = ArchiveExtractionLimits.GetMaximumExpandedBytes(totalSize);
+        try { onLog?.Invoke($"[*] 解压输出限制：{expandedLimit / (1024.0 * 1024):0.###} MiB（最大压缩比 {ArchiveExtractionLimits.MaxExpansionRatio:0}：1）"); } catch { }
+
         // 并行写出线程：小条目落盘（≤8 线程，SSD 上 I/O 并行使尾部文件密集段明显提速）
         var workers = Math.Clamp(Environment.ProcessorCount, 2, 8);
         var workerTasks = Enumerable.Range(0, workers).Select(_ => Task.Run(async () =>
@@ -350,6 +407,7 @@ public static class ArchiveExtractor
                         await outFs.WriteAsync(buf.AsMemory(0, n), pipelineToken).ConfigureAwait(false);
                         copied += n;
                         Interlocked.Add(ref written, n);
+                        ArchiveExtractionLimits.CheckWritten(totalSize, Interlocked.Read(ref written));
                         Report(false);
                     }
                     if (copied != size)

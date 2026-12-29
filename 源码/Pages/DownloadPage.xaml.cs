@@ -177,10 +177,10 @@ public sealed partial class DownloadPage : Page
     {
         if (sender is not NumberBox nb || nb.DataContext is not DownloadTask task) return;
         if (double.IsNaN(e.NewValue)) return;
-        task.Workers = (int)Math.Clamp(Math.Round(e.NewValue), 1, 128);
+        task.Workers = (int)Math.Clamp(Math.Round(e.NewValue), DownloadTask.MinWorkers, DownloadTask.MaxWorkers);
         if (task.IsRunning)
         {
-            HintText.Text = $"任务「{task.FileName}」线程已改为 {task.Workers}，正在下载中，暂停后重新开始生效";
+            HintText.Text = $"任务「{task.FileName}」线程已改为 {task.Workers}，正在下载中，新增连接会立即补上";
         }
     }
 

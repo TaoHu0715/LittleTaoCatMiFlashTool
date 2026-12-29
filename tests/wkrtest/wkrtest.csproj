@@ -7,5 +7,6 @@
     <!-- 直接编译真实引擎源码（排掉依赖 ProxySettings 的管理器层） -->
     <Compile Include="..\..\源码\Services\AbDownload\**\*.cs"
              Exclude="..\..\源码\Services\AbDownload\AbDownloadManager.cs" />
+    <Compile Include="..\..\源码\Services\TransferRateMeter.cs" Link="TransferRateMeter.cs" />
   </ItemGroup>
 </Project>

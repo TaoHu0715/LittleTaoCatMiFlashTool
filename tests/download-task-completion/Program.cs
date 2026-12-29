@@ -10,6 +10,9 @@ TaoCatPaths.Root = sandbox;
 var tests = new (string Name, Action Run)[]
 {
     ("Finished snapshots final bytes and archives once", FinishedArchivesOnce),
+    ("Worker limits allow 512 concurrent connections", WorkerLimitAllows512),
+    ("Progress and speed keep three decimal MB places", ProgressUsesThousandthMegabyte),
+    ("Progress updates coalesce on the UI queue", ProgressCoalesces),
     ("Late events cannot regress completed state", LateEventsCannotRegress),
     ("Engine completion blocks pause and resume before UI finish", EngineCompletionBlocksControls),
     ("Paused 100 percent task can still resume", PausedFullProgressCanResume),
@@ -72,6 +75,42 @@ static void FinishedArchivesOnce()
     Assert(task.CompletedAt == completedAt, "Duplicate Finished changed completion time.");
     Assert(DownloadManager.Completed == 1 && DownloadManager.Archived == 1 && DownloadManager.Ended == 1,
         "Duplicate Finished repeated completion callbacks.");
+}
+
+static void WorkerLimitAllows512()
+{
+    var task = new DownloadTask("https://example.invalid/rom.zip", "", new(), fileName: "rom.zip");
+    task.Workers = 512;
+    Assert(task.Workers == 512, "A task could not be configured with 512 connections.");
+    task.Workers = 513;
+    Assert(task.Workers == 512, "Worker count exceeded the supported 512-connection cap.");
+    task.Workers = 0;
+    Assert(task.Workers == 1, "Worker count fell below the supported one-connection floor.");
+}
+
+static void ProgressUsesThousandthMegabyte()
+{
+    var (task, job) = CreateTask();
+    job.RaiseProgress(new(12, 123456, 1_000_000, 12_345, 71));
+    Assert(task.Progress == 12.3456, "Progress lost sub-percent precision.");
+    Assert(task.StateText == "12.346%", "Progress badge is not displayed to three decimals.");
+    Assert(task.Detail.StartsWith("123.456 KB / 1.000 MB", StringComparison.Ordinal),
+        "Downloaded size is not displayed to 0.001 MB precision.");
+    Assert(task.Speed == "▼ 0.012 MB/s", "Speed is not displayed to 0.001 MB/s precision.");
+}
+
+static void ProgressCoalesces()
+{
+    var queue = new DispatcherQueue { HasThreadAccess = false };
+    var (task, job) = CreateTask(queue);
+    job.RaiseProgress(new(10, 100, 1000, 100, 9));
+    job.RaiseProgress(new(20, 200, 1000, 100, 8));
+    job.RaiseProgress(new(30, 300, 1000, 100, 7));
+    Assert(queue.PendingCount == 1, "Rapid engine ticks enqueued more than one UI callback.");
+    queue.Drain();
+    Assert(task.Progress == 30 && task.DownloadedBytes == 300,
+        "The UI callback did not apply the newest coalesced progress snapshot.");
+    Assert(queue.PendingCount == 0, "Draining progress left a stale callback queued.");
 }
 
 static void LateEventsCannotRegress()

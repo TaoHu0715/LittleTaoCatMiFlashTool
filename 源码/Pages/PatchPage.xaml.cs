@@ -174,6 +174,8 @@ public sealed partial class PatchPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        if (!string.IsNullOrEmpty(App.PendingPatchFile))
+            OpenRootPatchTab();
         // 页面为缓存模式（Loaded 只触发一次）：每次导航回来时，若停在模块管理 tab 则刷新
         if (MainPivot.SelectedIndex == ModulesTab)
         {
@@ -183,6 +185,40 @@ public sealed partial class PatchPage : Page
     }
 
     private int _lastPivotIndex;
+
+    /// <summary>切到手动「Root 修补」标签，并接收外部页面发送过来的镜像 / AK3 文件。</summary>
+    public void OpenRootPatchTab()
+    {
+        MainPivot.SelectedIndex = RootPatchTab;
+        _lastPivotIndex = RootPatchTab;
+        ApplyPendingPatchFile();
+    }
+
+    private void ApplyPendingPatchFile()
+    {
+        if (string.IsNullOrEmpty(App.PendingPatchFile)) return;
+        var file = App.PendingPatchFile;
+        App.PendingPatchFile = null;
+        if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            for (var i = 0; i < ModeBox.Items.Count; i++)
+            {
+                if ((ModeBox.Items[i] as ComboBoxItem)?.Tag as string == "ak3")
+                {
+                    ModeBox.SelectedIndex = i;
+                    break;
+                }
+            }
+            Ak3Box.Text = file;
+        }
+        else
+        {
+            ModeBox.SelectedIndex = 0;
+            ImageBox.Text = file;
+        }
+        UpdatePanels();
+        Logs.Log("info", $"[*] 已接收文件: {file}");
+    }
 
     private async void OnPivotChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -206,27 +242,7 @@ public sealed partial class PatchPage : Page
     {
         Logs.Log("info", "[*] PatchPage.OnLoaded 已触发");
         if (!string.IsNullOrEmpty(App.PendingPatchFile))
-        {
-            var file = App.PendingPatchFile;
-            App.PendingPatchFile = null;
-            if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            {
-                for (var i = 0; i < ModeBox.Items.Count; i++)
-                {
-                    if ((ModeBox.Items[i] as ComboBoxItem)?.Tag as string == "ak3")
-                    {
-                        ModeBox.SelectedIndex = i;
-                        break;
-                    }
-                }
-                Ak3Box.Text = file;
-            }
-            else
-            {
-                ImageBox.Text = file;
-            }
-            Logs.Log("info", $"[*] 已接收文件: {file}");
-        }
+            OpenRootPatchTab();
     }
 
     private void OnFieldChanged(object sender, RoutedEventArgs? e)
@@ -287,6 +303,7 @@ public sealed partial class PatchPage : Page
 
     /// <summary>「模块管理」tab 下标（一键Root 插入到第 0 位后顺移）。</summary>
     private const int ModulesTab = 2;
+    private const int RootPatchTab = 1;
 
     private CancellationTokenSource? _rootCts;
     private bool _rootBusy;

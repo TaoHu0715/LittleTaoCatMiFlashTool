@@ -29,6 +29,9 @@ public enum DownloadPriority
 
 public sealed class DownloadTask : INotifyPropertyChanged
 {
+    public const int MinWorkers = 1;
+    public const int MaxWorkers = 512;
+
     public string Url { get; }
     // internal set：DownloadManager.Add 做"同输出路径去重"时给新任务改名（防互删），其余改名仍走本类
     public string FileName { get; internal set; }
@@ -48,13 +51,18 @@ public sealed class DownloadTask : INotifyPropertyChanged
 
     private readonly DispatcherQueue _queue;
     private int _workers;
+    private readonly object _progressLock = new();
+    private bool _hasPendingProgress;
+    private DownloadProgress _pendingProgress = default!;
+    private bool _progressQueued;
+    private long _lastPartsRefreshTicks;
 
     public DownloadTask(string url, string outDir, DispatcherQueue queue, int workers = 8, string? fileName = null)
     {
         Url = url;
         OutDir = outDir;
         _queue = queue;
-        _workers = Math.Clamp(workers, 1, 128);
+        _workers = Math.Clamp(workers, MinWorkers, MaxWorkers);
         if (!string.IsNullOrEmpty(fileName))
         {
             FileName = fileName;
@@ -72,13 +80,13 @@ public sealed class DownloadTask : INotifyPropertyChanged
         }
     }
 
-    /// <summary>本任务线程数（1-128），可随时改；正在下载时修改在下次启动（暂停后继续/重启）生效。</summary>
+    /// <summary>本任务线程数（1-512），可随时改；正在下载时修改会补足新连接，已有连接退出后收敛到新上限。</summary>
     public int Workers
     {
         get => _workers;
         set
         {
-            var v = Math.Clamp(value, 1, 128);
+            var v = Math.Clamp(value, MinWorkers, MaxWorkers);
             if (_workers == v) return;
             _workers = v;
             if (Job is not null)
@@ -164,15 +172,6 @@ public sealed class DownloadTask : INotifyPropertyChanged
             if (_speed == value) return;
             _speed = value;
             OnProp();
-            // 记录速度历史
-            if (double.TryParse(value?.Replace("▼ ", "").Replace(" MB/s", ""), out var mbps))
-            {
-                SpeedHistory.Add(mbps);
-                if (SpeedHistory.Count > 60) SpeedHistory.RemoveAt(0); // 保留最近60个点
-                OnProp(nameof(SpeedHistory));
-                OnProp(nameof(SpeedChartData));
-                OnProp(nameof(MaxSpeedInHistory));
-            }
         }
     }
 
@@ -269,7 +268,7 @@ public sealed class DownloadTask : INotifyPropertyChanged
             var s = _status;
             if (s.StartsWith("下载中", StringComparison.Ordinal))
             {
-                return $"{Progress:0}%";
+                return $"{Progress:0.000}%";
             }
             // 统一叫法：一处状态一个词（此前「等待中」在徽章上又显示成「排队中」，同一状态两个名字）
             return s;
@@ -653,32 +652,94 @@ public sealed class DownloadTask : INotifyPropertyChanged
 
     private void OnProgress(DownloadProgress u)
     {
-        RunOnUi(() =>
+        // A 10 ms engine tick must not enqueue 100 UI callbacks per second per
+        // task. Keep only the newest snapshot; the UI drains at its own pace.
+        lock (_progressLock)
         {
-            if (IsDownloadCompleted) return;
-            if (u.Percent >= 0)
+            _pendingProgress = u;
+            _hasPendingProgress = true;
+            if (_progressQueued) return;
+            _progressQueued = true;
+        }
+        RunOnUi(DrainPendingProgress);
+    }
+
+    private void DrainPendingProgress()
+    {
+        while (true)
+        {
+            DownloadProgress next;
+            lock (_progressLock)
             {
-                Progress = u.Percent;
-                var st = $"下载中 {u.Percent}%";
-                if (Status != st) Status = st;
+                if (!_hasPendingProgress)
+                {
+                    _progressQueued = false;
+                    return;
+                }
+                next = _pendingProgress;
+                _hasPendingProgress = false;
             }
-            _downloadedBytes = u.DownloadedBytes;
-            _totalBytes = u.TotalLength;
-            OnProp(nameof(DownloadedBytes));
-            OnProp(nameof(TotalBytes));
-            OnProp(nameof(ProgressText));
-            Speed = u.Speed > 0 ? $"▼ {u.Speed / 1e6:0.0} MB/s" : "";
-            var total = u.TotalLength > 0 ? Fmt(u.TotalLength) : "?";
-            var done = Fmt(u.DownloadedBytes);
-            var detail = u.EtaSec > 0 && u.Speed > 0
-                ? $"{done} / {total} · 剩余 {TimeSpan.FromSeconds(u.EtaSec):hh\\:mm\\:ss}"
-                : $"{done} / {total}";
-            // 已下载超出总长 = 布局/断点异常（进度条会被钳到 100% 掩盖，这里显式提示）
-            if (u.TotalLength > 0 && u.DownloadedBytes > u.TotalLength)
-                detail += " ⚠ 已超出总长（数据异常）";
-            if (Detail != detail) Detail = detail;
+            ApplyProgress(next);
+        }
+    }
+
+    private void ApplyProgress(DownloadProgress u)
+    {
+        if (IsDownloadCompleted) return;
+        if (u.TotalLength > 0)
+        {
+            Progress = Math.Clamp(u.DownloadedBytes * 100.0 / u.TotalLength, 0, 100);
+            var st = $"下载中 {Progress:0.0}%";
+            if (Status != st) Status = st;
+        }
+        else if (u.Percent >= 0)
+        {
+            Progress = u.Percent;
+            var st = $"下载中 {Progress:0.0}%";
+            if (Status != st) Status = st;
+        }
+        _downloadedBytes = u.DownloadedBytes;
+        _totalBytes = u.TotalLength;
+        OnProp(nameof(DownloadedBytes));
+        OnProp(nameof(TotalBytes));
+        OnProp(nameof(ProgressText));
+        if (u.Speed > 0)
+        {
+            Speed = $"▼ {u.Speed / 1e6:0.000} MB/s";
+            var mbps = u.Speed / 1e6;
+            if (SpeedHistory.Count > 0 && SpeedHistory[^1] == mbps)
+            {
+                // Keep the text current without adding duplicate chart points.
+            }
+            else
+            {
+                SpeedHistory.Add(mbps);
+                if (SpeedHistory.Count > 60) SpeedHistory.RemoveAt(0);
+                OnProp(nameof(SpeedChartData));
+                OnProp(nameof(MaxSpeedInHistory));
+            }
+        }
+        else
+        {
+            Speed = "";
+        }
+        var total = u.TotalLength > 0 ? Fmt(u.TotalLength) : "?";
+        var done = Fmt(u.DownloadedBytes);
+        var detail = u.EtaSec > 0 && u.Speed > 0
+            ? $"{done} / {total} · 剩余 {TimeSpan.FromSeconds(u.EtaSec):hh\\:mm\\:ss}"
+            : $"{done} / {total}";
+        // 已下载超出总长 = 布局/断点异常（进度条会被钳到 100% 掩盖，这里显式提示）
+        if (u.TotalLength > 0 && u.DownloadedBytes > u.TotalLength)
+            detail += " ⚠ 已超出总长（数据异常）";
+        if (Detail != detail) Detail = detail;
+        // A 10 ms top-level refresh stays cheap even for 512 workers. Rebuilding
+        // the 512-row part list does not need the same cadence.
+        var nowTicks = System.Environment.TickCount64;
+        if (nowTicks - _lastPartsRefreshTicks >= 100)
+        {
+            _lastPartsRefreshTicks = nowTicks;
             UpdateParts();
-        });
+        }
     }
 
     /// <summary>把引擎分段快照同步到 UI（供展开查看每段进度）。有变化的段才发通知；结构变化走增量 diff，不整体 Clear 重建。</summary>
@@ -832,9 +893,8 @@ public sealed class DownloadTask : INotifyPropertyChanged
 
     private static string Fmt(double bytes)
     {
-        if (bytes >= 1e9) return $"{bytes / 1e9:0.00} GB";
-        if (bytes >= 1e6) return $"{bytes / 1e6:0.0} MB";
-        if (bytes >= 1e3) return $"{bytes / 1e3:0.0} KB";
+        if (bytes >= 1e6) return $"{bytes / 1e6:0.000} MB";
+        if (bytes >= 1e3) return $"{bytes / 1e3:0.000} KB";
         return $"{bytes:0} B";
     }
 
@@ -872,9 +932,8 @@ public sealed class PartInfo : INotifyPropertyChanged
     public double Percent => To is null ? 0
         : Length > 0 ? Math.Clamp(Downloaded * 100.0 / Length, 0, 100) : 0;
     public bool IsCompleted => To.HasValue && Current >= To.Value + 1;
-    private static string Fmt(long b) => b >= 1 << 30 ? $"{b / 1073741824.0:0.##} GB"
-        : b >= 1 << 20 ? $"{b / 1048576.0:0.#} MB"
-        : b >= 1024 ? $"{b / 1024.0:0} KB" : $"{b} B";
+    private static string Fmt(long b) => b >= 1_000_000 ? $"{b / 1_000_000.0:0.000} MB"
+        : b >= 1_000 ? $"{b / 1_000.0:0.000} KB" : $"{b} B";
 
     /// <summary>人类可读标签（原样是字节区间 "0–104857600"，对用户无意义）。
     /// 盲段没有分母，只显示已下载量，不再拼 "1.2 GB / -1023 B"。</summary>

@@ -90,6 +90,8 @@ public static class MultiFormatArchiveExtractor
                 totalFiles++;
                 if (entry.Size > 0) totalUncompressed = SaturatingAdd(totalUncompressed, entry.Size);
             }
+            ArchiveExtractionLimits.CheckDeclaredTotal(compressedSize, totalUncompressed);
+            Log($"[*] 解压大小预检：压缩包 {compressedSize / (1024.0 * 1024):0.###} MiB，预计输出 {totalUncompressed / (1024.0 * 1024):0.###} MiB");
 
             long transferred = 0;
             archive.ReaderOptions.Progress = new InlineProgress(progress =>
@@ -143,6 +145,7 @@ public static class MultiFormatArchiveExtractor
                     if (entry.Size >= 0 && actualSize != entry.Size)
                         throw new InvalidDataException("Archive entry size mismatch");
                     if (actualSize > transferred) written = SaturatingAdd(written, actualSize - transferred);
+                    ArchiveExtractionLimits.CheckWritten(compressedSize, written);
                     completedFiles++;
                     Report(false);
                 }

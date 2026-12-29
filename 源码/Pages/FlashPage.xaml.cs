@@ -435,10 +435,42 @@ public sealed partial class FlashPage : Page
         if (archive.Length == 0 || !File.Exists(archive)) { Logs.Log("err", "[-] 请先选择压缩包"); return; }
         if (destination.Length == 0) { Logs.Log("err", "[-] 请先选择解压目录"); return; }
 
-        // 磁盘空间预检：线刷包解出后体积约为压缩包的 2 倍上下（镜像占比越高越接近 2 倍）。
-        // 解到 90% 盘满比一开始拒绝难受得多——低于 1.2 倍直接拒绝，低于 2.5 倍警告但放行
-        var archiveSize = new FileInfo(archive).Length;
+        // 预读归档条目真实声明大小，而不是用压缩包体积乘经验系数猜测。
         var destDrive = Path.GetPathRoot(Path.GetFullPath(destination));
+        TgzStartBtn.IsEnabled = false;
+        TgzPickBtn.IsEnabled = false;
+        TgzDestPickBtn.IsEnabled = false;
+        TgzProgressRow.Visibility = Visibility.Visible;
+        TgzProgress.Value = 0;
+        TgzProgressText.Text = "正在读取压缩包目录并估算解压大小…";
+        long expandedSize;
+        string? archivePassword = null;
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    expandedSize = await ArchiveExtractor.EstimateExpandedSizeAsync(archive, archivePassword, CancellationToken.None);
+                    break;
+                }
+                catch (ArchivePasswordException)
+                {
+                    archivePassword = await RequestArchivePasswordAsync(archive, archivePassword is not null);
+                    if (archivePassword is null) throw new OperationCanceledException("已取消输入解压密码");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logs.Log("err", $"[-] 无法预检压缩包：{ex.Message}");
+            TgzStartBtn.IsEnabled = true;
+            TgzPickBtn.IsEnabled = true;
+            TgzDestPickBtn.IsEnabled = true;
+            TgzProgressRow.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var expandedText = expandedSize / (1024.0 * 1024 * 1024);
         if (destDrive is not null)
         {
             try
@@ -447,17 +479,28 @@ public sealed partial class FlashPage : Page
                 if (drive.IsReady)
                 {
                     var free = drive.AvailableFreeSpace;
-                    if (free < archiveSize * 1.2)
+                    var required = expandedSize;
+                    Logs.Log("info", $"[*] 解压空间预检：压缩包 {new FileInfo(archive).Length / (1024.0 * 1024 * 1024):F2} GiB，条目预计输出 {expandedText:F2} GiB，目标盘可用 {free / (1024.0 * 1024 * 1024):F2} GiB");
+                    if (free < required)
                     {
-                        Logs.Log("err", $"[-] 目标盘剩余空间不足（剩 {free / 1073741824.0:F1} GB，包 {archiveSize / 1073741824.0:F1} GB，解出约需 {archiveSize * 2 / 1073741824.0:F0} GB+），已取消");
+                        Logs.Log("err", $"[-] 目标盘空间不足：预计需 {expandedText:F2} GiB，当前可用 {free / (1024.0 * 1024 * 1024):F2} GiB，已取消解压");
+                        TgzStartBtn.IsEnabled = true;
+                        TgzPickBtn.IsEnabled = true;
+                        TgzDestPickBtn.IsEnabled = true;
+                        TgzProgressRow.Visibility = Visibility.Collapsed;
                         return;
                     }
-                    if (free < archiveSize * 2.5)
-                        Logs.Log("warn", $"[!] 目标盘空间偏紧（剩 {free / 1073741824.0:F1} GB，解出约需 {archiveSize * 2 / 1073741824.0:F0} GB+），继续但请留意");
+                    if (free - required < 2L * 1024 * 1024 * 1024)
+                        Logs.Log("warn", "[!] 解压后目标盘预计剩余空间不足 2 GiB，实际还会受文件系统开销和其他程序写入影响");
                 }
             }
-            catch { }
+            catch (Exception ex) { Logs.Log("warn", $"[!] 无法读取目标盘剩余空间：{ex.Message}"); }
         }
+
+        TgzStartBtn.IsEnabled = true;
+        TgzPickBtn.IsEnabled = true;
+        TgzDestPickBtn.IsEnabled = true;
+        TgzProgressRow.Visibility = Visibility.Collapsed;
 
         // 目标目录已有内容 → 明确确认（覆盖同名文件）
         if (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any())
@@ -479,22 +522,17 @@ public sealed partial class FlashPage : Page
         oldCts?.Dispose();
         var ct = _ctsTgz!.Token;
 
-        TgzStartBtn.IsEnabled = false;
-        TgzPickBtn.IsEnabled = false;
-        TgzDestPickBtn.IsEnabled = false;
         TgzCancelBtn.Visibility = Visibility.Visible;
         TgzOpenBtn.Visibility = Visibility.Collapsed;
-        TgzProgressRow.Visibility = Visibility.Visible;
-        TgzProgress.Value = 0;
 
         var sizeGb = new FileInfo(archive).Length / (1024.0 * 1024.0 * 1024.0);
-        Logs.Log("info", $"[*] 解压线刷包：{Path.GetFileName(archive)}（{sizeGb:F2} GB）→ {destination}");
+        Logs.Log("info", $"[*] 解压线刷包：{Path.GetFileName(archive)}（{sizeGb:F2} GB，预计输出 {expandedText:F2} GiB）→ {destination}");
         try { EncryptedLogger.Log("INFO", "线刷包解压", $"archive={archive}, dest={destination}"); } catch { }
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            string? password = null;
+            string? password = archivePassword;
             while (true)
             {
                 try

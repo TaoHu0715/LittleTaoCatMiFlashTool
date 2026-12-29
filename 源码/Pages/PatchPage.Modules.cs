@@ -1168,16 +1168,21 @@ public sealed partial class PatchPage
         var download = await DownloadManager.AddAndWatchAsync(asset.BrowserDownloadUrl, _queue,
             dir, name, task =>
             {
-                if (asset.Size > 0 && task.DownloadedBytes > asset.Size)
-                    throw new InvalidDataException("APK 下载大小已超过 GitHub Release 记录值");
-                progress?.Report((task.DownloadedBytes, asset.Size));
+                // 进度快照在多线程分段合并时可能短暂高于 Release 大小。
+                // 回调抛错只会中断本方法的等待，不会停止底层下载，造成“报失败但文件后来下载成功”。
+                // 这里只汇报进度；完成后再按最终文件长度作权威校验。
+                var got = task.DownloadedBytes;
+                progress?.Report((asset.Size > 0 ? Math.Min(got, asset.Size) : got, asset.Size));
             }, ct);
         if (!download.ok || download.task is null)
             throw new IOException("内置多线程下载失败");
 
         var downloaded = download.task;
-        if (asset.Size > 0 && new FileInfo(downloaded.DestPath).Length != asset.Size)
-            throw new InvalidDataException("下载大小与 GitHub Release 记录不符");
+        var downloadedFile = new FileInfo(downloaded.DestPath);
+        if (!downloadedFile.Exists)
+            throw new FileNotFoundException("下载任务已完成，但目标 APK 文件不存在", downloaded.DestPath);
+        if (asset.Size > 0 && downloadedFile.Length != asset.Size)
+            throw new InvalidDataException($"下载大小与 GitHub Release 记录不符（实际 {downloadedFile.Length}，预期 {asset.Size} 字节）");
         if (!string.IsNullOrWhiteSpace(asset.Digest))
         {
             DownloadManager.ConfigureManagedTask(downloaded, asset.Digest);

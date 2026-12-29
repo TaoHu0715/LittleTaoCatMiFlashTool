@@ -46,8 +46,9 @@
 | `device-detection` | 设备探测策略 |
 | `device-monitor` | 使用桩实现的设备变化监控 |
 | `download-manager-completion` | 隔离目录内的下载完成与恢复状态 |
+| `download-rate-meter` | 下载速度窗口的平滑、衰减与重置 |
 | `download-recovery` | 下载文件恢复规则 |
-| `download-task-completion` | 下载任务模型的完成状态 |
+| `download-task-completion` | 下载任务模型的完成状态与单任务 1–512 连接上限 |
 | `edl-gpt` | 合成 GPT 几何数据 |
 | `edl-power` | EDL 电源响应解析 |
 | `edl-probe` | 合成协议数据及预先取消的串口探测 |
